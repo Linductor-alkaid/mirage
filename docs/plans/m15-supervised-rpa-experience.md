@@ -20,7 +20,7 @@
 - [x] M15-29e 在生产 ModelLayer 上联验已签名的 HTTP MCP 工具、会话授权与桌面工具共同投影。
 - [x] M15-29f 服务启动读取部署文件，验证真实 IPC 会话调用、授权、配置拒绝及关停。
 - [x] M15-29g 通过 Mira 离线摘要工具和临时签名验证从审批到真实服务的完整流程。
-- [ ] M15-29h 升级 Workflow 工具绑定，验证恢复、补丁及原生工具回归。
+- [x] M15-29h 升级 Workflow 工具绑定，验证恢复、补丁及原生工具回归。
 - [ ] 桌面原子动作、观察和验证接入受管入口，复核授权和观察生命周期。
 
 2026-12-15，Linux Debug，Mira `77e9e7a`。`basic_agent_toolset_test`、`desktop_image_supply_test` 和状态隔离夹具共 4/4 通过。
@@ -82,6 +82,8 @@ Linux Debug 私有桌面全量 142/142，格式与公共头检查通过。原生
 
 2026-12-15，M15-29g `40b3f88`、`909f65f`，核验 Mira `4b25e9b`。按[离线审批示例](../examples/deployment-tools.md)生成两页工具清单的摘要，用临时 Ed25519 密钥签署原始 32 字节。`deployment_tools_test`、`mcp_service_acceptance` 和 `mcp_offline_approval` 3/3 通过，临时密钥流程额外连续通过 3 次。真实服务仅向指定会话提供获批工具，回环模型收到调用结果。改签名、改结果预算或改未授权工具的描述均导致准入失败，远端仅完成发现与会话删除。阻塞调用在关停后写入取消经验，重启后可查询。
 Linux Debug 私有 HOME、XDG、Xvfb、Openbox 和 D-Bus 全量 143/143 通过。格式与 68 个公共头边界检查通过。原生工具服务与托盘回归覆盖三档权限各 19 页、重启恢复、X11 窗口激活和焦点复核。生产仍由 `ModelLayer` 装配 `ConversationLoop`，受管迁移由 Mirage 维护者在 M15-29 后续接线时验证。第三方服务与凭据、Windows、native frontend 待 Mirage 维护者在相应环境就绪后补验。
+
+2026-12-15，M15-29h `fc9b3f4`，禁用依赖抓取并核验 Mira `187176b`。Mira 的 `mira_workflow_catalog_test` 等 5/5 通过，覆盖恢复时工具版本、权限、替代补丁与中断写入复核。Mirage Linux Debug 在私有 HOME、XDG、Xvfb、Openbox 与 D-Bus 下全量 143/143 通过。格式检查通过，68 个公共头零违规，保留 DEC-096 两处已登记依赖。真实服务与托盘使用回环模型，原生工具三档权限各 19 页、重启恢复、X11 窗口激活与焦点复核通过。M15-29 生产受管入口、第三方部署、Windows 和 native frontend 仍由 Mirage 维护者在前述条件就绪后补验。
 
 ## M15-28 感知归属迁移
 
