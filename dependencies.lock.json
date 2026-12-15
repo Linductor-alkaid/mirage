@@ -9,8 +9,8 @@
       "source": "https://github.com/Linductor-alkaid/mira.git",
       "path": "third_party/mira",
       "version": "0.1.0",
-      "commit": "523c70629a15e088d0d95ddca84e704c502c8bf7",
-      "notes": "DEC-160: Mira owns Mirador sessions and pin. Local development pin; publish Mira before sharing.",
+      "commit": "bf88b6d3d66060686428dbfb23772b84d6ac6d19",
+      "notes": "DEC-160: Mira owns Mirador sessions and pin. Published revision from Linductor-alkaid/mira#134.",
       "license": "AGPL-3.0",
       "consumption": "add_subdirectory；Mirage::core 经由别名 Mira::core 链接",
       "nested_pins": [
