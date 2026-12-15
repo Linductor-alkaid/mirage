@@ -69,6 +69,7 @@ int run(kairo::Executor &executor, char **argv) {
     Json::Array rows, gates;
     bool pass = true;
     bool automatic_text_observed = false;
+    bool confirmed_change = false;
     std::uint64_t sequence = 0;
     const auto gate = [&](const char *name, bool ok) {
         gates.emplace_back(Json::Object{{"name", name}, {"pass", ok}});
@@ -100,6 +101,12 @@ int run(kairo::Executor &executor, char **argv) {
                                              {"y", e.y},
                                              {"width", e.width},
                                              {"height", e.height}});
+        if (name == "semantic-confirmation")
+            confirmed_change = sample.ok && std::any_of(
+                sample.events.begin(), sample.events.end(), [](const auto &event) {
+                    return event.confirmed && event.kind == "text_changed" &&
+                           event.text.find("SAVED") != std::string::npos;
+                });
         if (name == "text-change")
             automatic_text_observed =
                 sample.ok &&
@@ -209,6 +216,10 @@ int run(kairo::Executor &executor, char **argv) {
     timer.future.get();
     auto aged = tick(changed, "age-audit");
     gate("age_forces_full_scan", aged.recognize && !aged.work.roi);
+    const auto followup = tick(changed, "semantic-confirmation");
+    gate("automatic_content_confirmation", followup.reason == "confirmation_pending" &&
+                                               followup.recognize && !followup.work.roi &&
+                                               confirmed_change);
     // Verification of identical pixels must bypass the age and change gates.
     const auto frame = i::detail::sampled_frame(changed, "real-replay", ++sequence, Clock::now());
     auto fresh = sampler.sample(frame, 5s, {}, true);

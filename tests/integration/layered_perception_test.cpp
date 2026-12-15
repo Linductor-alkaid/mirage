@@ -102,6 +102,15 @@ void independent_baselines_age_media_and_cancel() {
     sampler.reset();
     sample = recognized();
     MIRAGE_CHECK(sampler.sample(frame, 2s, {}).ok());
+    // Content of an established identity can still be awaiting semantic debounce.
+    sample.events.emplace_back().kind = "visual_region_changed";
+    MIRAGE_CHECK(sampler.recognize(frame, sample, {}).ok());
+    auto verify = sampler.sample(detail::sampled_frame(original, "sample", 7, at + 100ms), 2s, {});
+    MIRAGE_CHECK(verify && verify.value().reason == "confirmation_pending" &&
+                 verify.value().recognize && !verify.value().work.roi);
+    sampler.reset();
+    sample.events.clear();
+    MIRAGE_CHECK(sampler.sample(frame, 2s, {}).ok());
     sample.media = {true, .25, .25, .5, .5};
     MIRAGE_CHECK(sampler.recognize(frame, sample, {}).ok());
     auto inside = pixels();

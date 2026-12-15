@@ -335,9 +335,7 @@ mirador::Result<void> LayeredVisualSampler::recognize(const mirador::Frame &fram
     source_width_ = frame.image.width;
     source_height_ = frame.image.height;
     recognized_at_ = frame.timestamp;
-    confirming_ = std::any_of(sample.objects.begin(), sample.objects.end(), [](const auto &o) {
-        return o.object.pending || !o.object.identity_confirmed;
-    });
+    confirming_ = mira::perception::needs_confirmation(sample);
     media_ = sample.media;
     epoch_ = sample.source_epoch;
     hints_.clear();
