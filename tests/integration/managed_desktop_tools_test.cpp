@@ -25,6 +25,10 @@ struct Trial {
     std::atomic_int requests{0}, reads{0}, replies{0};
     std::atomic_bool saw_content{false}, saw_window{false};
     bool discovery = false;
+    std::vector<TaskId> owners;
+    JsonValue old_input;
+    bool refused_stale = false, refreshed = false;
+    int input_grants = 0;
 };
 
 class Reader final : public IModelProvider {
@@ -43,10 +47,11 @@ class Reader final : public IModelProvider {
         };
         const int round = ++trial_.requests;
         const int read_round = trial_.discovery ? 3 : 1;
-        const int last_call = trial_.discovery ? 5 : 1;
+        const int last_call = round > 6 ? 10 : trial_.discovery ? 5 : 1;
         const bool expect_read = round >= read_round && round <= read_round + 1;
         if ((tool("read") != request.tools.end()) != expect_read ||
-            (tool("desktop.window.front") != request.tools.end()) != (round >= 5) ||
+            (tool("desktop.window.front") != request.tools.end()) !=
+                ((round >= 5 && round <= 6) || round >= 10) ||
             (tool("decide_follow_up") == request.tools.end()) !=
                 (profile().capabilities.limits.max_tools_per_request == 4) ||
             tool("write") != request.tools.end() || tool("edit") != request.tools.end() ||
@@ -57,15 +62,33 @@ class Reader final : public IModelProvider {
         for (const auto &input : request.input)
             for (const auto &part : input.content) {
                 const auto *result = std::get_if<ToolResultPart>(&part);
-                if (!result || result->failed)
+                if (!result)
                     continue;
+                if (result->failed) {
+                    if (round == 9 && result->provider_call_id.value == "call-8" &&
+                        result->safe_error_summary.find("stale_observation") != std::string::npos)
+                        trial_.refused_stale = true;
+                    continue;
+                }
                 const auto &value = result->result;
                 if (to_json_string(value).find("marker-420") != std::string::npos)
                     trial_.saw_content = true;
                 const auto *id = value.find("id");
                 if (id && id->as_string() && *id->as_string() == "window-420" &&
-                    value.find("observation_scope") && value.find("environment_epoch"))
+                    value.find("observation_scope") && value.find("environment_epoch")) {
                     trial_.saw_window = true;
+                    if (round == 6)
+                        trial_.old_input = JsonValue{JsonValue::Object{
+                            {"window_id", *id},
+                            {"text", "fixture"},
+                            {"observation_scope", *value.find("observation_scope")},
+                            {"environment_epoch", *value.find("environment_epoch")}}};
+                    if (round == 11 && result->provider_call_id.value == "call-10" &&
+                        trial_.old_input.find("observation_scope"))
+                        trial_.refreshed =
+                            to_json_string(*value.find("observation_scope")) !=
+                            to_json_string(*trial_.old_input.find("observation_scope"));
+                }
             }
         if (round <= last_call) {
             ToolCallOutput call;
@@ -76,19 +99,24 @@ class Reader final : public IModelProvider {
             } else if (round == 1) {
                 call.provider_name = "discover_tools";
                 call.arguments = JsonValue{JsonValue::Object{{"query", "read"}}};
-            } else if (round == 5) {
+            } else if (round == 8) {
+                call.provider_name = "desktop.input.type_text";
+                call.arguments = trial_.old_input;
+            } else if (round == 5 || round == 10) {
                 call.provider_name = "desktop.window.front";
                 call.arguments = JsonValue{JsonValue::Object{}};
             } else {
                 call.provider_name = "load_tools";
-                const auto name = round == 2 ? "read" : "desktop.window.front";
+                const auto name = round == 2   ? "read"
+                                  : round == 7 ? "desktop.input.type_text"
+                                               : "desktop.window.front";
                 call.arguments = JsonValue{JsonValue::Object{{"names", JsonValue::Array{name}}}};
             }
             const auto chosen = tool(call.provider_name);
             if (chosen == request.tools.end())
                 throw std::runtime_error("missing catalog member");
             call.tool_id = chosen->tool_id;
-            call.arguments_digest = canonical_json_digest(call.arguments);
+            call.arguments_digest = digest_string(to_json_string(call.arguments));
             response.value().output.clear();
             response.value().output.emplace_back(std::move(call));
         }
@@ -123,15 +151,16 @@ void exercise(kairo::Executor &executor, std::size_t slots) {
         return true;
     };
     integration::BasicToolSessionState session;
-    auto basic = integration::basic_agent_tool_module(desktop, session, {}, {});
     // Keep window observations deterministic without reading the user's desktop.
     auto simulated = std::make_shared<mirage::testing::FakeDesktopEnvironment>();
     simulated->windows = {{"window-420", "Target", {0, 0, 200, 100}, true}};
     auto window_context = desktop;
     window_context.environment = simulated;
     window_context.actions = std::make_shared<mirage::desktop::ActionCoordinator>();
-    const auto catalog =
-        integration::DesktopAtomToolset::harness_catalog(window_context, {}, {}, std::move(basic));
+    window_context.gate = [&](const auto &, const auto &, const auto &) {
+        ++trial.input_grants;
+        return false;
+    };
     PrincipalContext principal;
     principal.tenant_id = TenantId::generate();
     principal.user_id = UserId::generate();
@@ -155,12 +184,23 @@ void exercise(kairo::Executor &executor, std::size_t slots) {
     profile.capabilities.text =
         profile.capabilities.function_tools = {true, CapabilityEvidence::FixtureVerified, ""};
     profile.capabilities.limits.max_tools_per_request = slots;
+    const auto session_id = SessionId::generate();
+    ManagedToolBinding::Factory catalog =
+        [&](const auto &route, const OperationContext &ctx) -> Result<ManagedToolBinding::Catalog> {
+        if (route.principal.user_id != principal.user_id || ctx.session != session_id ||
+            ctx.task.is_nil())
+            throw std::runtime_error("unexpected desktop owner");
+        trial.owners.push_back(ctx.task);
+        auto basic = integration::basic_agent_tool_module(desktop, session, {}, {});
+        return integration::DesktopAtomToolset::harness_catalog(window_context, {}, {},
+                                                                std::move(basic));
+    };
     ManagedConversationConfig config{
         .executor = executor,
         .data_directory = state.root(),
         .agent_id = Id128::generate(),
         .route = {principal, "desktop", "local"},
-        .session = SessionId::generate(),
+        .session = session_id,
         .environment = std::make_shared<integration::MiraEnvironmentBinding>(environment),
         .create_model = [&]() -> Result<std::shared_ptr<IModelProvider>> {
             return std::shared_ptr<IModelProvider>(std::make_shared<Reader>(profile, trial));
@@ -170,7 +210,8 @@ void exercise(kairo::Executor &executor, std::size_t slots) {
                 if (route.principal.user_id != principal.user_id)
                     return false;
                 if (module == "mirage.desktop")
-                    return discovery && tool.name == "desktop.window.front";
+                    return discovery && (tool.name == "desktop.window.front" ||
+                                         tool.name == "desktop.input.type_text");
                 return module == "mirage.basic" && (discovery || tool.name == "read");
             }}};
     ConversationChannel channel{[](const auto &) { return true; },
@@ -193,11 +234,27 @@ void exercise(kairo::Executor &executor, std::size_t slots) {
     MIRAGE_CHECK(first && !first.value().duplicate);
     auto replay = receive();
     MIRAGE_CHECK(replay && replay.value().duplicate);
-    MIRAGE_CHECK(opened.value()->close());
     MIRAGE_CHECK(trial.requests == (discovery ? 6 : 2) && trial.saw_content);
     MIRAGE_CHECK(trial.saw_window == discovery && simulated->input_log.empty());
     MIRAGE_CHECK(trial.reads == 1 && trial.replies == 1);
     MIRAGE_CHECK(session.observation_of(workspace.root() / "note.txt").has_value());
+    MIRAGE_CHECK(trial.owners.size() == 1);
+    if (discovery) {
+        message.input_id = "input-2";
+        message.text = "Check the previous window scope, then observe again";
+        const auto second = receive();
+        if (!second)
+            std::fprintf(stderr, "second at %d failed %s\n", trial.requests.load(),
+                         second.error().safe_message.c_str());
+        MIRAGE_CHECK(second && !second.value().duplicate);
+        const auto repeated = receive();
+        MIRAGE_CHECK(repeated && repeated.value().duplicate);
+        MIRAGE_CHECK(trial.owners.size() == 2 && trial.owners.front() != trial.owners.back());
+        MIRAGE_CHECK(trial.refused_stale && trial.refreshed);
+        MIRAGE_CHECK(trial.input_grants == 0 && simulated->input_log.empty());
+        MIRAGE_CHECK(trial.requests == 11 && trial.reads == 1 && trial.replies == 2);
+    }
+    MIRAGE_CHECK(opened.value()->close());
 }
 } // namespace
 
