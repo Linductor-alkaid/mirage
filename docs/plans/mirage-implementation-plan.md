@@ -10,11 +10,11 @@ native-release 与 DEB 交付完成；Release 120/120、真实推理与包校验
 > 版本：0.1
 > 负责人：Mirage 维护者
 > 依据：[《Mirage：Linux - Windows 桌面端设计方案》](../design/Mirage：Linux%20-%20Windows%20桌面端设计方案.md)（下称"设计文档"）
-> 更新日期：2026-11-19（同步 Mira master 与记忆接线评估）
+> 更新日期：2026-12-15（同步宿主工具接入）
 
 ## 当前状态
 
-2026-12-15：[M15-29](m15-supervised-rpa-experience.md) 开始迁移宿主工具至 Mira 统一目录。
+2026-12-15：[M15-29](m15-supervised-rpa-experience.md) 已在生产 `ModelLayer` 联验桌面工具及签名 HTTP MCP 部署目录，生产受管会话迁移仍在进行。
 
 2026-11-19：Mira 旧分支的容量与恢复增量经
 [Mira #131](https://github.com/Linductor-alkaid/mira/pull/131) 合入上游 master，
