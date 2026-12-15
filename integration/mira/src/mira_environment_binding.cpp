@@ -184,7 +184,30 @@ std::optional<mira::Observation> resident_observation(PerceptionConnection lease
                                                       mira::Timestamp started) {
     if (!lease.session || !lease.feed)
         return {};
-    const auto view = lease.feed->view();
+    auto view = lease.feed->view();
+    if (request.mode == mira::ObservationMode::Verification || request.max_age.count() == 0) {
+        // A static scene need not emit another event. Recheck the frame on
+        // bounded subscription timeouts as well as on event notifications.
+        using namespace std::chrono;
+        const auto limit = started.monotonic + seconds(3);
+        const auto deadline = std::min(limit, context.deadline.value_or(limit));
+        const desktop::CancelToken cancel{[&] {
+            return context.cancelled() || steady_clock::now() >= deadline;
+        }};
+        const auto epoch = view.source_epoch;
+        const auto gap = view.scene_gap;
+        const auto pause = view.scene_pause;
+        while (view.scene_observed_at <= started.monotonic) {
+            if (cancel.cancelled() || view.state != "sampling" || !lease.session->reusable())
+                return {};
+            const auto status = lease.feed->wait(view.newest, milliseconds(50), cancel);
+            if (status != "event" && status != "timeout")
+                return {};
+            view = lease.feed->view();
+            if (view.source_epoch != epoch || view.scene_gap != gap || view.scene_pause != pause)
+                return {};
+        }
+    }
     const auto sample = resident_stamp(view, *lease.session);
     if (!sample.complete)
         return {};

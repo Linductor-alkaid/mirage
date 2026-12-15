@@ -354,8 +354,16 @@ void resident_environment_query() {
                          .satisfies_request);
     }
     request.mode = mira::ObservationMode::Verification;
+    ctx.deadline = std::chrono::steady_clock::now() + 20ms;
     MIRAGE_CHECK(!env.observe(request, ctx));
     MIRAGE_CHECK(state->calls.load() == calls);
+    ctx.deadline.reset();
+    const auto barrier = std::chrono::steady_clock::now();
+    auto fresh = env.observe(request, ctx);
+    MIRAGE_CHECK(fresh && fresh.value().aggregate_span.normalized_begin.monotonic > barrier);
+    ctx.cancellation_requested = [] { return true; };
+    MIRAGE_CHECK(!env.observe(request, ctx));
+    ctx.cancellation_requested = {};
     request.mode = mira::ObservationMode::Full;
     {
         auto pause = chat.feed->pause();
