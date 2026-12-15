@@ -22,15 +22,25 @@ class Model(BaseHTTPRequestHandler):
         base = dict(id='fixture', model='fixture', created=123)
         reading = 'Next excerpt\n' in str(body['messages'][-1]['content'])
         message = dict(role='assistant', content='private notes' if reading else 'answer')
+        finish = 'stop'
+        if getattr(self.server, 'next_tool', None):
+            name, arguments = self.server.next_tool
+            self.server.next_tool = None
+            call = dict(id='call_' + name, type='function', function=dict(
+                name=name, arguments=json.dumps(arguments)))
+            if body.get('stream'):
+                call['index'] = 0
+            message = dict(role='assistant', tool_calls=[call])
+            finish = 'tool_calls'
         if body.get('stream'):
             def chunk(delta, reason):
                 choice = dict(index=0, delta=delta, finish_reason=reason)
                 event = dict(base, object='chat.completion.chunk', choices=[choice])
                 return 'data: ' + json.dumps(event) + '\n\n'
-            data = (chunk(message, None) + chunk({}, 'stop') + 'data: [DONE]\n\n').encode()
+            data = (chunk(message, None) + chunk({}, finish) + 'data: [DONE]\n\n').encode()
             media = 'text/event-stream'
         else:
-            choice = dict(index=0, message=message, finish_reason='stop')
+            choice = dict(index=0, message=message, finish_reason=finish)
             data = json.dumps(dict(base, object='chat.completion', choices=[choice])).encode()
             media = 'application/json'
         self.send_response(200)
@@ -41,7 +51,7 @@ class Model(BaseHTTPRequestHandler):
 
 
 @contextlib.contextmanager
-def service(binary, root, server, window):
+def service(binary, root, server, window, *options):
     env = dict(HOME=str(root), PATH='/usr/bin:/bin', LANG='C.UTF-8', FIXTURE_TOKEN='synthetic')
     for name in ('CONFIG_HOME', 'DATA_HOME', 'CACHE_HOME', 'STATE_HOME', 'RUNTIME_DIR'):
         path = root / name
@@ -56,7 +66,7 @@ def service(binary, root, server, window):
     config.chmod(0o600)
     process = subprocess.Popen([binary, '--config', config, '--socket', endpoint, '--state-dir',
                                 root / 'STATE_HOME', '--no-recovery', '--confirm', 'deny',
-                                '--perm', 'process.execute=deny'], cwd=root, env=env)
+                                '--perm', 'process.execute=deny', *options], cwd=root, env=env)
     try:
         for _ in range(250):
             assert process.poll() is None
@@ -127,6 +137,33 @@ def run(binary, root, server):
             print(access, len(pages), 'pages, intact')
     with service(binary, root, server, 128000) as wire:
         assert latest(wire, sid)['user_text'] == original
+    workspace = root / 'workspace'
+    workspace.mkdir()
+    proof = 'M40-read-from-workspace'
+    (workspace / 'notes.txt').write_text(proof)
+    with service(binary, root, server, 128000, '--enable-basic-tools', '--workspace', workspace,
+                 '--read-root', workspace, '--write-root', workspace,
+                 '--perm', 'filesystem.read=allow', '--perm', 'filesystem.write=deny') as wire:
+        sid = wire.call('session.open')['session_id']
+        basic = {'read', 'write', 'edit', 'exec'}
+        for access, expected in [('default', {'read', 'write', 'edit'}),
+                                 ('read_only', {'read'}), ('chat_only', set())]:
+            if access == 'default':
+                server.next_tool = ('write', dict(path='denied.txt', content='denied'))
+            elif access == 'read_only':
+                server.next_tool = ('read', dict(path='notes.txt'))
+            calls = chat(server, wire, sid, 'Check workspace access', access=access)
+            for request in calls:
+                names = {tool['function']['name'] for tool in request.get('tools', [])}
+                assert names & basic == expected, (access, names)
+            if access == 'default':
+                assert len(calls) == 2 and not (workspace / 'denied.txt').exists()
+                results = [m for m in calls[1]['messages'] if m.get('tool_call_id') == 'call_write']
+                assert len(results) == 1 and 'permission denied' in results[0]['content'], results
+            if access == 'read_only':
+                assert len(calls) == 2 and proof not in json.dumps(calls[0]['messages'])
+                results = [m for m in calls[1]['messages'] if m.get('tool_call_id') == 'call_read']
+                assert len(results) == 1 and proof in results[0]['content'], results
     print('Unified conversation acceptance passed')
 
 

@@ -23,6 +23,11 @@ Linux Debug 不含 native frontend。首轮 138/139，私有总线激活了系�
 
 2026-12-15，Mira `9ecc7c8`。关闭自动抓取后 CMake 核对 Mira 与嵌套依赖锁成功。沿用上述隔离环境，Linux Debug 全量 140/140 通过。该依赖版本允许宿主提供已建立的 MCP 连接，本次 Mirage 只使用原生模块，未配置外部服务器。
 
+2026-12-15，执行 `python3 -B tests/manual/unified_conversation_acceptance.py build/debug/apps/mirage-service` 通过。
+真实 Linux 服务使用临时 HOME、独立工作区和回环模型，同一会话从默认权限切到只读和仅对话，依次暴露三项文件工具、仅 `read` 和零项基础工具。
+默认轮模型提出写入，平台拒绝后未生成文件且模型收到拒绝回执。只读轮读取的文件标记只在工具返回后进入请求。未启用 `exec`。
+三种权限下的长文分段、历史恢复与会话隔离一并通过。脚本需等服务链接完成后执行。
+
 ## M15-28 感知归属迁移
 
 按 [DEC-160](../decisions/DEC-160-agent-perception.md) 分步消费 Mira M39。
