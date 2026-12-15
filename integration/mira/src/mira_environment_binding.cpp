@@ -175,13 +175,14 @@ mira::perception::SceneStamp resident_stamp(const PerceptionView &v,
         if (current <= v.scene_source_sequence || original.gap != v.scene_gap)
             return {};
         scene = &original.scene;
-    } else if (current != v.scene_source_sequence || v.recognition_deferred || !v.scene_error.empty())
+    } else if (current != v.scene_source_sequence || v.recognition_deferred ||
+               !v.scene_error.empty())
         return {};
     if (!scene || !scene->ok || !scene->reset || !scene->frame_sequence ||
         scene->context_revision != v.source_epoch || scene->updated.size() > 256)
         return {};
-    return {scene->source_session, v.source_epoch, v.scene_source_sequence, v.scene_gap,
-            v.scene_observed_at, true};
+    return {scene->source_session, v.source_epoch,      v.scene_source_sequence,
+            v.scene_gap,           v.scene_observed_at, true};
 }
 
 // No historical preview, executable handle or global desktop coordinate is
@@ -200,9 +201,8 @@ std::optional<mira::Observation> resident_observation(PerceptionConnection lease
         using namespace std::chrono;
         const auto limit = started.monotonic + seconds(3);
         const auto deadline = std::min(limit, context.deadline.value_or(limit));
-        const desktop::CancelToken cancel{[&] {
-            return context.cancelled() || steady_clock::now() >= deadline;
-        }};
+        const desktop::CancelToken cancel{
+            [&] { return context.cancelled() || steady_clock::now() >= deadline; }};
         const auto epoch = view.source_epoch;
         const auto gap = view.scene_gap;
         const auto pause = view.scene_pause;

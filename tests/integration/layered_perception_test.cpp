@@ -257,7 +257,8 @@ void resident_exact_pixels() {
                 sample.source_epoch = generation;
                 sample.frame_sequence = image.source_sequence;
                 return sample;
-            }, 5s);
+            },
+            5s);
     });
     MiraEnvironmentBinding env(std::make_shared<mirage::testing::FakeDesktopEnvironment>());
     env.bind_resident([&] { return resident.attach(false, {}); });
@@ -274,7 +275,8 @@ void resident_exact_pixels() {
     MIRAGE_CHECK(!before.scene && before.recognition_deferred && before.recognized);
     auto evidence = env.observe(query, ctx);
     MIRAGE_CHECK(evidence && evidence.value().perception.front().value.label == "button" &&
-                 evidence.value().aggregate_span.normalized_end.monotonic == before.scene_observed_at);
+                 evidence.value().aggregate_span.normalized_end.monotonic ==
+                     before.scene_observed_at);
     state->intensity = 101;
     MIRAGE_CHECK(until([&] { return chat.feed->view().frames >= before.frames + 2; }));
     MIRAGE_CHECK(chat.feed->view().analyzed == before.analyzed);

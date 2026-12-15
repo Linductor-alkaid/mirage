@@ -103,8 +103,9 @@ int run(kairo::Executor &executor, char **argv, std::chrono::seconds recognition
                                              {"width", e.width},
                                              {"height", e.height}});
         if (name == "semantic-confirmation")
-            confirmed_change = sample.ok && std::any_of(
-                sample.events.begin(), sample.events.end(), [](const auto &event) {
+            confirmed_change =
+                sample.ok &&
+                std::any_of(sample.events.begin(), sample.events.end(), [](const auto &event) {
                     return event.confirmed && event.kind == "text_changed" &&
                            event.text.find("SAVED") != std::string::npos;
                 });

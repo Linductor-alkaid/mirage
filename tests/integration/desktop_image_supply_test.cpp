@@ -1,7 +1,7 @@
 #include "../../integration/mira/src/conversation_capture.hpp"
-#include "../../integration/mira/src/ime_pinyin_planner.hpp"
 #include "../../integration/mira/src/desktop_action_verification.hpp"
 #include "../../integration/mira/src/desktop_image_supply.hpp"
+#include "../../integration/mira/src/ime_pinyin_planner.hpp"
 #include "../../integration/mira/src/perception_event_batch.hpp"
 #include "../../integration/mirador/src/perception_journal.hpp"
 #include "../../integration/mirador/src/task_attention.hpp"

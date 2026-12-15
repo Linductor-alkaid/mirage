@@ -202,12 +202,12 @@ LayeredVisualSampler::sample(const mirador::Frame &frame, std::chrono::milliseco
                            b.y + b.height <= (media_.y + media_.height) * frame.image.height;
                 }));
     };
-    const auto plan = mira::perception::schedule_recognition({
-        frame.timestamp, recognized_ ? std::optional{recognized_at_} : std::nullopt,
-        refresh, confirming_, out.tracking && out.tracking->requires_recognition,
-        out.cumulative.classification != mirador::ChangeClassification::kNone,
-        media_.active && inside_media(out.adjacent) && inside_media(out.cumulative),
-        fresh_requested});
+    const auto plan = mira::perception::schedule_recognition(
+        {frame.timestamp, recognized_ ? std::optional{recognized_at_} : std::nullopt, refresh,
+         confirming_, out.tracking && out.tracking->requires_recognition,
+         out.cumulative.classification != mirador::ChangeClassification::kNone,
+         media_.active && inside_media(out.adjacent) && inside_media(out.cumulative),
+         fresh_requested});
     out.recognize = plan.recognize;
     out.reason = plan.reason;
     if (plan.allow_region &&

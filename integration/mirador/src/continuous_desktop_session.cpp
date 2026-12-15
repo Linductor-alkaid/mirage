@@ -571,8 +571,7 @@ desktop::CaptureOutcome sample(const std::shared_ptr<Core> &c, const desktop::Ca
                                       std::max(1, int(raw_focus.height * sy))};
     }
     if (c->recognition) {
-        layered_sample(c, std::move(analysis), captured.frame, roi,
-                       captured_at, cancel,
+        layered_sample(c, std::move(analysis), captured.frame, roi, captured_at, cancel,
                        fresh_until > Clock::now() && c->capture_pause == requested_pause);
         return captured;
     }

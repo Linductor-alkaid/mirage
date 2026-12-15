@@ -7,9 +7,9 @@
 #include <kairo/comm/mailbox.hpp>
 #include <kairo/stop_token.hpp>
 
+#include <mira/adapters/mirador/visual_session.hpp>
 #include <mirador/crop.hpp>
 #include <mirador/evidence.hpp>
-#include <mira/adapters/mirador/visual_session.hpp>
 #include <mirador/status.hpp>
 
 #include <mirage/integration/visual_frame.hpp>
@@ -157,7 +157,8 @@ mirador::Result<mirador::ImageBuffer> crop_patch(const mirador::Frame &frame,
 /// through the lock (AGENTS.md rule 4).
 struct detail::VisualSessionCore {
     VisualSessionCore(std::string host_source_id, VisualSessionConfig host_config,
-                      mira::perception::VisualSession perception, VisualTemplateIndex template_index)
+                      mira::perception::VisualSession perception,
+                      VisualTemplateIndex template_index)
         : source_id(std::move(host_source_id)), config(std::move(host_config)),
           vision(std::move(perception)), templates(std::move(template_index)) {}
 
@@ -455,8 +456,8 @@ plan_spatial(detail::VisualSessionCore &core, const VisualAnalysisRequest &reque
     unobserved.coordinate_space = mirador::CoordinateSpaceId::kOriented;
     unobserved.regions = std::move(fused.value().regions);
     unobserved.change = change;
-    auto planned = core.vision.continuous()->plan_attention(unobserved, request.frame,
-                                                    request.continuous->importance, context);
+    auto planned = core.vision.continuous()->plan_attention(
+        unobserved, request.frame, request.continuous->importance, context);
     if (!planned)
         return planned.status();
     const auto &limits = *core.config.continuous;
@@ -571,7 +572,8 @@ void execute_sample(detail::VisualSessionCore &core, RequestState &state,
     result.cache_stats.result_cache_entries = core.vision.compute().result_cache().entry_count();
     result.cache_stats.template_index_bytes = core.templates.byte_size();
     result.cache_stats.template_index_entries = core.templates.entry_count();
-    result.cache_stats.continuous_coordination_bytes = core.vision.continuous()->coordination_owned_bytes();
+    result.cache_stats.continuous_coordination_bytes =
+        core.vision.continuous()->coordination_owned_bytes();
     result.outcome.kind = VisualAnalysisOutcome::Kind::kSampled;
     result.outcome.message = "CV sampled; recognition and semantic state not advanced";
     if (interrupted())
@@ -630,8 +632,8 @@ void execute(detail::VisualSessionCore &core, RequestState &state) {
     if (request.regional_only) {
         VisualAnalysisResult result;
         if (request.run_ocr) {
-            auto text =
-                core.vision.compute().run_ocr(request.frame, core.config.ocr_backend, request.ocr, context);
+            auto text = core.vision.compute().run_ocr(request.frame, core.config.ocr_backend,
+                                                      request.ocr, context);
             if (!text) {
                 settle_failed(state, text.status());
                 return;
@@ -644,8 +646,8 @@ void execute(detail::VisualSessionCore &core, RequestState &state) {
             }
         }
         if (request.run_detector) {
-            auto detections = core.vision.compute().run_detector(request.frame, core.config.detector_backend,
-                                                        request.detector, context);
+            auto detections = core.vision.compute().run_detector(
+                request.frame, core.config.detector_backend, request.detector, context);
             if (!detections) {
                 settle_failed(state, detections.status());
                 return;
@@ -668,7 +670,8 @@ void execute(detail::VisualSessionCore &core, RequestState &state) {
         result.cache_stats.frame_cache_bytes = core.vision.compute().frame_cache().byte_size();
         result.cache_stats.frame_cache_entries = core.vision.compute().frame_cache().entry_count();
         result.cache_stats.result_cache_bytes = core.vision.compute().result_cache().byte_size();
-        result.cache_stats.result_cache_entries = core.vision.compute().result_cache().entry_count();
+        result.cache_stats.result_cache_entries =
+            core.vision.compute().result_cache().entry_count();
         result.cache_stats.template_index_bytes = core.templates.byte_size();
         result.cache_stats.template_index_entries = core.templates.entry_count();
         if (core.background_baseline)
@@ -905,9 +908,12 @@ void execute(detail::VisualSessionCore &core, RequestState &state) {
             result.outcome.kind = VisualAnalysisOutcome::Kind::kSkippedUnchanged;
             result.outcome.message = "unchanged background screen; no current analysis evidence";
             result.cache_stats.frame_cache_bytes = core.vision.compute().frame_cache().byte_size();
-            result.cache_stats.frame_cache_entries = core.vision.compute().frame_cache().entry_count();
-            result.cache_stats.result_cache_bytes = core.vision.compute().result_cache().byte_size();
-            result.cache_stats.result_cache_entries = core.vision.compute().result_cache().entry_count();
+            result.cache_stats.frame_cache_entries =
+                core.vision.compute().frame_cache().entry_count();
+            result.cache_stats.result_cache_bytes =
+                core.vision.compute().result_cache().byte_size();
+            result.cache_stats.result_cache_entries =
+                core.vision.compute().result_cache().entry_count();
             result.cache_stats.template_index_bytes = core.templates.byte_size();
             result.cache_stats.template_index_entries = core.templates.entry_count();
             if (core.vision.continuous())
@@ -934,8 +940,8 @@ void execute(detail::VisualSessionCore &core, RequestState &state) {
                 auto ocr = request.ocr;
                 ocr.roi = work.roi;
                 ocr.roi_space = work.space;
-                auto regions =
-                    core.vision.compute().run_ocr(request.frame, core.config.ocr_backend, ocr, context);
+                auto regions = core.vision.compute().run_ocr(request.frame, core.config.ocr_backend,
+                                                             ocr, context);
                 if (!regions) {
                     fail_result(result, regions.status());
                     settle(state, std::move(result));
@@ -1050,8 +1056,9 @@ void execute(detail::VisualSessionCore &core, RequestState &state) {
             budgeted.finalize_reserve = request.ocr_budget->finalize_reserve;
             budgeted.priorities = request.ocr_budget->priorities;
             budgeted.priority_space = request.ocr_budget->priority_space;
-            mirador::Result<mirador::BudgetedOcrReport> report = core.vision.compute().run_ocr_budgeted(
-                request.frame, core.config.budgeted_ocr_backend, budgeted, context);
+            mirador::Result<mirador::BudgetedOcrReport> report =
+                core.vision.compute().run_ocr_budgeted(
+                    request.frame, core.config.budgeted_ocr_backend, budgeted, context);
             if (!report.ok()) {
                 result.outcome = map_status(report.status());
                 settle(state, std::move(result));
@@ -1081,7 +1088,8 @@ void execute(detail::VisualSessionCore &core, RequestState &state) {
             result.ocr_batch = std::move(diagnostics);
         } else {
             mirador::Result<std::vector<mirador::TextRegion>> regions =
-                core.vision.compute().run_ocr(request.frame, core.config.ocr_backend, request.ocr, context);
+                core.vision.compute().run_ocr(request.frame, core.config.ocr_backend, request.ocr,
+                                              context);
             if (!regions.ok()) {
                 result.outcome = map_status(regions.status());
                 settle(state, std::move(result));
@@ -1113,7 +1121,7 @@ void execute(detail::VisualSessionCore &core, RequestState &state) {
                 per_region.roi_space = mirador::CoordinateSpaceId::kOriented;
                 mirador::Result<std::vector<mirador::DetectionRegion>> regions =
                     core.vision.compute().run_detector(request.frame, core.config.detector_backend,
-                                              per_region, context);
+                                                       per_region, context);
                 if (!regions.ok()) {
                     fail_result(result, regions.status());
                     settle(state, std::move(result));
@@ -1127,7 +1135,7 @@ void execute(detail::VisualSessionCore &core, RequestState &state) {
         } else {
             mirador::Result<std::vector<mirador::DetectionRegion>> regions =
                 core.vision.compute().run_detector(request.frame, core.config.detector_backend,
-                                          request.detector, context);
+                                                   request.detector, context);
             if (!regions.ok()) {
                 result.outcome = map_status(regions.status());
                 settle(state, std::move(result));
@@ -1259,7 +1267,7 @@ void execute(detail::VisualSessionCore &core, RequestState &state) {
         // Legacy display facts and opt-in image-space background observations
         // are separate host configurations. No guessed display transform.
         options.target_space = core.vision.continuous() ? mirador::CoordinateSpaceId::kOriented
-                                                : mirador::CoordinateSpaceId::kDisplay;
+                                                        : mirador::CoordinateSpaceId::kDisplay;
         if (core.config.continuous)
             options.max_regions = core.config.continuous->max_entities;
         options.display_transform = request.display_transform;
@@ -1339,9 +1347,9 @@ void execute(detail::VisualSessionCore &core, RequestState &state) {
         }
         if (interrupted())
             return;
-        auto plan = core.vision.continuous()->plan_cycle(*result.snapshot, request.frame,
-                                                 request.continuous->importance,
-                                                 evidence_digest(*request.continuous), context);
+        auto plan = core.vision.continuous()->plan_cycle(
+            *result.snapshot, request.frame, request.continuous->importance,
+            evidence_digest(*request.continuous), context);
         if (!plan) {
             result.snapshot.reset();
             fail_result(result, plan.status());
@@ -1658,7 +1666,8 @@ bool VisualSessionHost::start(std::string &error) {
     options.source_id = source_id_;
     options.frame_cache_bytes = config_.frame_cache_bytes;
     options.result_cache_bytes = config_.result_cache_bytes;
-    auto session = mira::perception::VisualSession::create(std::move(options), std::move(continuous));
+    auto session =
+        mira::perception::VisualSession::create(std::move(options), std::move(continuous));
     if (!session.ok()) {
         lifecycle_.store(Lifecycle::New, std::memory_order_release);
         error = "perception session creation failed: " + session.status().message();
