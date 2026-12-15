@@ -21,6 +21,7 @@ namespace integration = mirage::integration;
 struct Trial {
     std::atomic_int requests{0}, reads{0}, replies{0};
     std::atomic_bool saw_content{false};
+    bool discovery = false;
 };
 
 class Reader final : public IModelProvider {
@@ -38,15 +39,30 @@ class Reader final : public IModelProvider {
             return std::ranges::find(request.tools, name, &ExposedToolSpec::wire_name);
         };
         const auto read = tool("read");
-        if (read == request.tools.end() || tool("decide_follow_up") == request.tools.end() ||
-            tool("write") != request.tools.end() || tool("exec") != request.tools.end())
+        const int round = ++trial_.requests;
+        const int read_round = trial_.discovery ? 3 : 1;
+        if ((read != request.tools.end()) != (round >= read_round) ||
+            (tool("decide_follow_up") == request.tools.end()) !=
+                (profile().capabilities.limits.max_tools_per_request == 4) ||
+            tool("write") != request.tools.end() || tool("edit") != request.tools.end() ||
+            tool("exec") != request.tools.end() ||
+            request.tools.size() > profile().capabilities.limits.max_tools_per_request)
             throw std::runtime_error("unexpected managed tool exposure");
-        if (++trial_.requests == 1) {
+        if (round <= read_round) {
+            const auto chosen =
+                round == read_round ? read : tool(round == 1 ? "discover_tools" : "load_tools");
+            if (chosen == request.tools.end())
+                throw std::runtime_error("missing catalog control");
             ToolCallOutput call;
-            call.provider_call_id = ProviderToolCallId{"read-1"};
-            call.tool_id = read->tool_id;
-            call.provider_name = read->wire_name;
-            call.arguments = JsonValue{JsonValue::Object{{"path", "note.txt"}}};
+            call.provider_call_id = ProviderToolCallId{"call-" + std::to_string(round)};
+            call.tool_id = chosen->tool_id;
+            call.provider_name = chosen->wire_name;
+            if (round == read_round)
+                call.arguments = JsonValue{JsonValue::Object{{"path", "note.txt"}}};
+            else if (round == 1)
+                call.arguments = JsonValue{JsonValue::Object{{"query", "read"}}};
+            else
+                call.arguments = JsonValue{JsonValue::Object{{"names", JsonValue::Array{"read"}}}};
             call.arguments_digest = canonical_json_digest(call.arguments);
             response.value().output.clear();
             response.value().output.emplace_back(std::move(call));
@@ -67,10 +83,12 @@ class Reader final : public IModelProvider {
     mirage::testing::ScriptedModelProvider reply_{"done"};
 };
 
-void exercise(kairo::Executor &executor) {
+void exercise(kairo::Executor &executor, std::size_t slots) {
+    const bool discovery = slots <= 10;
     mirage::testing::TempDir workspace, state;
     std::ofstream(workspace.root() / "note.txt") << "marker-420\n";
     Trial trial;
+    trial.discovery = discovery;
     namespace linux_backend = mirage::platform::linux_backend;
     auto environment = std::make_shared<linux_backend::LinuxDesktopEnvironment>(
         std::vector{workspace.root()}, linux_backend::X11Options{}, linux_backend::AtspiOptions{},
@@ -113,6 +131,7 @@ void exercise(kairo::Executor &executor) {
     profile.credential = SecretRef{"fixture"};
     profile.capabilities.text =
         profile.capabilities.function_tools = {true, CapabilityEvidence::FixtureVerified, ""};
+    profile.capabilities.limits.max_tools_per_request = slots;
     ManagedConversationConfig config{
         .executor = executor,
         .data_directory = state.root(),
@@ -126,7 +145,7 @@ void exercise(kairo::Executor &executor) {
         .tools = ManagedToolBinding{
             catalog, [&](const auto &route, auto module, const auto &tool, const auto *) {
                 return route.principal.user_id == principal.user_id && module == "mirage.basic" &&
-                       tool.name == "read";
+                       (discovery || tool.name == "read");
             }}};
     ConversationChannel channel{[](const auto &) { return true; },
                                 [&](const auto &, const auto &reply, const auto &) {
@@ -149,7 +168,7 @@ void exercise(kairo::Executor &executor) {
     auto replay = receive();
     MIRAGE_CHECK(replay && replay.value().duplicate);
     MIRAGE_CHECK(opened.value()->close());
-    MIRAGE_CHECK(trial.requests == 2 && trial.saw_content);
+    MIRAGE_CHECK(trial.requests == (discovery ? 4 : 2) && trial.saw_content);
     MIRAGE_CHECK(trial.reads == 1 && trial.replies == 1);
     MIRAGE_CHECK(session.observation_of(workspace.root() / "note.txt").has_value());
 }
@@ -159,7 +178,9 @@ int main() {
     kairo::Executor executor;
     if (!executor.initialize(kairo::ExecutorConfig{}))
         return 1;
-    exercise(executor);
+    exercise(executor, 64); // Only read granted.
+    exercise(executor, 10); // Seven builtins + two controls + read.
+    exercise(executor, 4);  // Builtins are also discoverable.
     (void)executor.shutdown(true);
     return mirage::testing::finish("managed_desktop_tools_test");
 }
