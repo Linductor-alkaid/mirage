@@ -1,8 +1,10 @@
-// M15-29: run the production Mirage file tool through Mira's managed entry point.
+// M15-29: switch between a real file and a simulated window in one managed turn.
+#include "../support/fake_desktop_environment.hpp"
 #include "../support/ipc_io.hpp"
 #include "../support/scripted_model_provider.hpp"
 #include "../support/test.hpp"
 
+#include <mirage/desktop/action_coordinator.hpp>
 #include <mirage/integration/basic_agent_toolset.hpp>
 #include <mirage/integration/desktop_atom_toolset.hpp>
 #include <mirage/integration/mira_environment_binding.hpp>
@@ -21,7 +23,7 @@ namespace integration = mirage::integration;
 
 struct Trial {
     std::atomic_int requests{0}, reads{0}, replies{0};
-    std::atomic_bool saw_content{false};
+    std::atomic_bool saw_content{false}, saw_window{false};
     bool discovery = false;
 };
 
@@ -39,42 +41,56 @@ class Reader final : public IModelProvider {
         const auto tool = [&](std::string_view name) {
             return std::ranges::find(request.tools, name, &ExposedToolSpec::wire_name);
         };
-        const auto read = tool("read");
         const int round = ++trial_.requests;
         const int read_round = trial_.discovery ? 3 : 1;
-        if ((read != request.tools.end()) != (round >= read_round) ||
+        const int last_call = trial_.discovery ? 5 : 1;
+        const bool expect_read = round >= read_round && round <= read_round + 1;
+        if ((tool("read") != request.tools.end()) != expect_read ||
+            (tool("desktop.window.front") != request.tools.end()) != (round >= 5) ||
             (tool("decide_follow_up") == request.tools.end()) !=
                 (profile().capabilities.limits.max_tools_per_request == 4) ||
             tool("write") != request.tools.end() || tool("edit") != request.tools.end() ||
             tool("exec") != request.tools.end() ||
+            tool("desktop.input.key") != request.tools.end() ||
             request.tools.size() > profile().capabilities.limits.max_tools_per_request)
             throw std::runtime_error("unexpected managed tool exposure");
-        if (round <= read_round) {
-            const auto chosen =
-                round == read_round ? read : tool(round == 1 ? "discover_tools" : "load_tools");
-            if (chosen == request.tools.end())
-                throw std::runtime_error("missing catalog control");
+        for (const auto &input : request.input)
+            for (const auto &part : input.content) {
+                const auto *result = std::get_if<ToolResultPart>(&part);
+                if (!result || result->failed)
+                    continue;
+                const auto &value = result->result;
+                if (to_json_string(value).find("marker-420") != std::string::npos)
+                    trial_.saw_content = true;
+                const auto *id = value.find("id");
+                if (id && id->as_string() && *id->as_string() == "window-420" &&
+                    value.find("observation_scope") && value.find("environment_epoch"))
+                    trial_.saw_window = true;
+            }
+        if (round <= last_call) {
             ToolCallOutput call;
             call.provider_call_id = ProviderToolCallId{"call-" + std::to_string(round)};
-            call.tool_id = chosen->tool_id;
-            call.provider_name = chosen->wire_name;
-            if (round == read_round)
+            if (round == read_round) {
+                call.provider_name = "read";
                 call.arguments = JsonValue{JsonValue::Object{{"path", "note.txt"}}};
-            else if (round == 1)
+            } else if (round == 1) {
+                call.provider_name = "discover_tools";
                 call.arguments = JsonValue{JsonValue::Object{{"query", "read"}}};
-            else
-                call.arguments = JsonValue{JsonValue::Object{{"names", JsonValue::Array{"read"}}}};
+            } else if (round == 5) {
+                call.provider_name = "desktop.window.front";
+                call.arguments = JsonValue{JsonValue::Object{}};
+            } else {
+                call.provider_name = "load_tools";
+                const auto name = round == 2 ? "read" : "desktop.window.front";
+                call.arguments = JsonValue{JsonValue::Object{{"names", JsonValue::Array{name}}}};
+            }
+            const auto chosen = tool(call.provider_name);
+            if (chosen == request.tools.end())
+                throw std::runtime_error("missing catalog member");
+            call.tool_id = chosen->tool_id;
             call.arguments_digest = canonical_json_digest(call.arguments);
             response.value().output.clear();
             response.value().output.emplace_back(std::move(call));
-        } else {
-            for (const auto &input : request.input)
-                for (const auto &part : input.content) {
-                    const auto *result = std::get_if<ToolResultPart>(&part);
-                    if (result && !result->failed &&
-                        to_json_string(result->result).find("marker-420") != std::string::npos)
-                        trial_.saw_content = true;
-                }
         }
         return response;
     }
@@ -108,8 +124,14 @@ void exercise(kairo::Executor &executor, std::size_t slots) {
     };
     integration::BasicToolSessionState session;
     auto basic = integration::basic_agent_tool_module(desktop, session, {}, {});
+    // Keep window observations deterministic without reading the user's desktop.
+    auto simulated = std::make_shared<mirage::testing::FakeDesktopEnvironment>();
+    simulated->windows = {{"window-420", "Target", {0, 0, 200, 100}, true}};
+    auto window_context = desktop;
+    window_context.environment = simulated;
+    window_context.actions = std::make_shared<mirage::desktop::ActionCoordinator>();
     const auto catalog =
-        integration::DesktopAtomToolset::harness_catalog(desktop, {}, {}, std::move(basic));
+        integration::DesktopAtomToolset::harness_catalog(window_context, {}, {}, std::move(basic));
     PrincipalContext principal;
     principal.tenant_id = TenantId::generate();
     principal.user_id = UserId::generate();
@@ -145,8 +167,11 @@ void exercise(kairo::Executor &executor, std::size_t slots) {
         },
         .tools = ManagedToolBinding{
             catalog, [&](const auto &route, auto module, const auto &tool, const auto *) {
-                return route.principal.user_id == principal.user_id && module == "mirage.basic" &&
-                       (discovery || tool.name == "read");
+                if (route.principal.user_id != principal.user_id)
+                    return false;
+                if (module == "mirage.desktop")
+                    return discovery && tool.name == "desktop.window.front";
+                return module == "mirage.basic" && (discovery || tool.name == "read");
             }}};
     ConversationChannel channel{[](const auto &) { return true; },
                                 [&](const auto &, const auto &reply, const auto &) {
@@ -169,7 +194,8 @@ void exercise(kairo::Executor &executor, std::size_t slots) {
     auto replay = receive();
     MIRAGE_CHECK(replay && replay.value().duplicate);
     MIRAGE_CHECK(opened.value()->close());
-    MIRAGE_CHECK(trial.requests == (discovery ? 4 : 2) && trial.saw_content);
+    MIRAGE_CHECK(trial.requests == (discovery ? 6 : 2) && trial.saw_content);
+    MIRAGE_CHECK(trial.saw_window == discovery && simulated->input_log.empty());
     MIRAGE_CHECK(trial.reads == 1 && trial.replies == 1);
     MIRAGE_CHECK(session.observation_of(workspace.root() / "note.txt").has_value());
 }
