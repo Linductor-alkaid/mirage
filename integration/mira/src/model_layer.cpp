@@ -891,7 +891,6 @@ DialogCompletion ModelLayer::complete_turn(
             conversation::retain_terminal_reply(completion.parts, completion.reply_text);
         return completion;
     };
-    auto registry = std::make_shared<mira::BuiltinToolRegistry>();
     const DesktopAtomToolset::Decorator decorate = [&capture, &verification, &controlled_input,
                                                     &tracker = impl_->failure_tracker, session_key,
                                                     screen_capability, &tools_attempted,
@@ -981,21 +980,17 @@ DialogCompletion ModelLayer::complete_turn(
             return result;
         };
     };
+    auto registry =
+        desktop_allowed && turn_desktop.basic_tools.enabled
+            ? basic_agent_tool_view(turn_desktop, impl_->basic_state(session_key),
+                                    turn_desktop.basic_tools, cancel, decorate, tools_allowed)
+            : std::make_shared<mira::BuiltinToolRegistry>();
     if (desktop_allowed) {
         DesktopAtomToolset::register_harness_tools(*registry, turn_desktop, tools_allowed, cancel,
                                                    decorate);
         detail::register_ocr_tool(*registry, turn_desktop, cancel, decorate);
         if (tools_allowed)
             controlled_input.register_tools(*registry, decorate);
-        // M10-07 (DEC-095): the four basic tools ride the same capture /
-        // verification decorator; enablement is the service's decision
-        // (desktop.basic_tools), and registration is capability-honest.
-        // `tools_allowed` carries the turn's session access mode (DEC-080):
-        // read rides every agent-capable mode, write/edit/exec need full access.
-        if (turn_desktop.basic_tools.enabled) {
-            register_basic_agent_tools(*registry, turn_desktop, impl_->basic_state(session_key),
-                                       turn_desktop.basic_tools, cancel, decorate, tools_allowed);
-        }
         if (tools_allowed)
             verification.register_tool(*registry, decorate);
     }

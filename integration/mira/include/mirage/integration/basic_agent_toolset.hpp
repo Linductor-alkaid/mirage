@@ -49,8 +49,8 @@ class BasicToolSessionState {
     std::unique_ptr<Impl> impl_;
 };
 
-/// M10-07 (DEC-095): registers `exec`, `read`, `write` and `edit` on a
-/// session registry. Capability honesty governs registration: `read` needs a
+/// DEC-161: create the turn-scoped view of mirage.basic. The view borrows
+/// the session and desktop providers for this turn only. `read` needs a
 /// windowed-read provider, `write`/`edit` need write/edit capabilities (an
 /// empty write scope reports no capability at all), `exec` needs a process
 /// provider with working-directory support plus an enabled workspace.
@@ -65,10 +65,10 @@ class BasicToolSessionState {
 /// `write` / `edit` / `exec` are only exposed when the turn runs with full
 /// access — a read-only session never sees them at all.
 /// Registration failure throws; callers settle it as a failed turn.
-void register_basic_agent_tools(mira::BuiltinToolRegistry &registry,
-                                const DesktopToolContext &desktop, BasicToolSessionState &session,
-                                const BasicAgentToolsOptions &options,
-                                const mirage::desktop::CancelToken &cancel,
-                                const Decorator &decorate, bool full_access);
+[[nodiscard]] std::shared_ptr<mira::BuiltinToolRegistry>
+basic_agent_tool_view(const DesktopToolContext &desktop, BasicToolSessionState &session,
+                      const BasicAgentToolsOptions &options,
+                      const mirage::desktop::CancelToken &cancel, const Decorator &decorate,
+                      bool full_access);
 
 } // namespace mirage::integration

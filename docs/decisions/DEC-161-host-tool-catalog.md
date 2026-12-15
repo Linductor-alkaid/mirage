@@ -1,8 +1,8 @@
 # DEC-161 通过 Mira 工具目录接入宿主原生工具
 
-> 状态：Accepted  
-> 日期：2026-12-15  
-> 负责人：Mirage 维护者  
+> 状态：Accepted
+> 日期：2026-12-15
+> 负责人：Mirage 维护者
 > 工作项：[M15-29](../plans/m15-supervised-rpa-experience.md)，对应 Mira DEC-293
 
 首先迁移 DEC-095 的文件与进程工具。Mirage 提供 HostProvided 清单、处理函数和会话授权。
