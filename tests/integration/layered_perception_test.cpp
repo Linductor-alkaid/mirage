@@ -270,6 +270,18 @@ void resident_exact_pixels() {
     MIRAGE_CHECK(until([&] { return chat.feed->view().frames >= before.frames + 2; }));
     MIRAGE_CHECK(chat.feed->view().analyzed == before.analyzed);
     MIRAGE_CHECK(!env.observe(query, ctx));
+    // Both changed and static pixels need a later full scan within the verification budget.
+    query.mode = mira::ObservationMode::Verification;
+    query.max_age = 0ms;
+    for (int n = 0; n < 2; ++n) {
+        const auto analyzed = chat.feed->view().analyzed;
+        ctx.started_at = mira::Timestamp::now();
+        ctx.deadline = ctx.started_at.monotonic + 2s;
+        auto fresh = env.observe(query, ctx);
+        MIRAGE_CHECK(fresh && fresh.value().aggregate_span.normalized_begin.monotonic >
+                                  ctx.started_at.monotonic);
+        MIRAGE_CHECK(chat.feed->view().analyzed > analyzed);
+    }
     resident.stop();
 }
 struct Ocr final : m::OcrBackend {

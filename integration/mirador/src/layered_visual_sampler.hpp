@@ -43,7 +43,7 @@ class LayeredVisualSampler {
     void reset();
     mirador::Result<void> mark_submitted();
     mirador::Result<Probe> sample(const mirador::Frame &, std::chrono::milliseconds refresh,
-                                  const mirador::ExecutionContext &);
+                                  const mirador::ExecutionContext &, bool fresh_requested = false);
     // Accept only actual complete recognition on these exact original pixels.
     mirador::Result<void> recognize(const mirador::Frame &, const PerceptionSample &,
                                     const mirador::ExecutionContext &);

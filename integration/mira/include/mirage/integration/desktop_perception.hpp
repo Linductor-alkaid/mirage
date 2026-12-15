@@ -144,6 +144,8 @@ class DesktopPerceptionFeed {
     virtual PerceptionView view() const = 0;
     virtual bool acknowledge(std::uint64_t cursor) = 0;
     virtual bool acknowledge_frame(const std::string &) = 0;
+    // Request one full scan on a subsequent capture. Admission does not certify freshness.
+    virtual bool request_fresh(std::chrono::steady_clock::time_point) { return false; }
     virtual void focus(const desktop::WindowGeometry &) = 0;
     // The caller authenticates model provenance; the feed rechecks observation versions.
     virtual bool focus_object(const desktop::VisualSemanticBinding &) { return false; }

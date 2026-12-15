@@ -19,6 +19,8 @@ using Clock = std::chrono::steady_clock;
 struct Command {
     std::uint64_t cursor = 0;
     std::string frame;
+    Clock::time_point fresh_until{};
+    std::uint64_t pause = 0;
 };
 struct Core {
     explicit Core(const std::string &source) : journal(source) {}
@@ -182,7 +184,8 @@ bool same_focus(const std::optional<desktop::WindowGeometry> &a,
 }
 void layered_sample(const std::shared_ptr<Core> &c, desktop::ImageFrame analysis,
                     const desktop::ImageFrame &raw, std::optional<desktop::WindowGeometry> focus,
-                    Clock::time_point captured_at, const desktop::CancelToken &cancel) {
+                    Clock::time_point captured_at, const desktop::CancelToken &cancel,
+                    bool fresh_requested) {
     const int source_width = raw.width, source_height = raw.height;
     // Platform focus can be partly outside a resized source. Intersect before
     // passing a trusted in-image ROI to the recognition dispatcher.
@@ -295,7 +298,7 @@ void layered_sample(const std::shared_ptr<Core> &c, desktop::ImageFrame analysis
         }
     }
     auto frame = detail::sampled_frame(analysis, c->options.source_id, c->frames, captured_at);
-    auto sampled = c->sampler->sample(frame, c->recognition_refresh, context);
+    auto sampled = c->sampler->sample(frame, c->recognition_refresh, context, fresh_requested);
     if (!sampled) {
         ++c->failed;
         c->sampler->reset();
@@ -329,7 +332,7 @@ void layered_sample(const std::shared_ptr<Core> &c, desktop::ImageFrame analysis
                                    c->last_submitted_work->ocr == probe.work.ocr &&
                                    c->last_submitted_work->detector == probe.work.detector &&
                                    same_focus(c->last_submitted_work->roi, probe.work.roi);
-    if (probe.recognize && !duplicate_pending && !cancel.cancelled()) {
+    if (probe.recognize && (fresh_requested || !duplicate_pending) && !cancel.cancelled()) {
         detail::ContinuousRecognitionHost::Input input;
         if (!probe.work.roi && !focus && raw.source_sequence) {
             input.raw_digest = mira::digest_bytes(std::as_bytes(std::span(raw.pixels))).to_string();
@@ -367,8 +370,15 @@ void layered_sample(const std::shared_ptr<Core> &c, desktop::ImageFrame analysis
 desktop::CaptureOutcome sample(const std::shared_ptr<Core> &c, const desktop::CaptureLimits &limits,
                                const desktop::CancelToken &host_cancel) {
     const auto now = Clock::now();
+    Clock::time_point fresh_until{};
+    const auto requested_pause = c->pause_serial.load();
     Command command;
     while (c->commands.try_receive(command)) {
+        if (command.fresh_until != Clock::time_point{}) {
+            if (command.pause == requested_pause)
+                fresh_until = std::max(fresh_until, command.fresh_until);
+            continue;
+        }
         if (command.frame.empty())
             c->journal.acknowledge(command.cursor, now);
         else
@@ -458,7 +468,8 @@ desktop::CaptureOutcome sample(const std::shared_ptr<Core> &c, const desktop::Ca
     }
     if (c->recognition) {
         layered_sample(c, std::move(analysis), captured.frame, roi,
-                       captured_at, cancel);
+                       captured_at, cancel,
+                       fresh_until > Clock::now() && c->capture_pause == requested_pause);
         return captured;
     }
     auto observed = c->observer(analysis, c->options.source_id, roi, cancel,
@@ -550,6 +561,11 @@ class Feed final : public DesktopPerceptionFeed {
     bool acknowledge_frame(const std::string &id) override {
         auto c = core_.lock();
         return id.size() <= 64 && c && c->valid() && c->commands.try_send(Command{0, id});
+    }
+    bool request_fresh(Clock::time_point deadline) override {
+        auto c = core_.lock();
+        return c && c->valid() && c->recognition && !c->paused.load() && Clock::now() < deadline &&
+               c->commands.try_send(Command{0, {}, deadline, c->pause_serial.load()});
     }
     void focus(const desktop::WindowGeometry &r) override {
         if (auto c = core_.lock(); c && c->valid() && r.width > 0 && r.height > 0)

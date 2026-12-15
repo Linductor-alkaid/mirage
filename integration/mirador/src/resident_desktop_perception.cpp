@@ -180,6 +180,9 @@ class FeedLease final : public DesktopPerceptionFeed {
     bool acknowledge_frame(const std::string &id) override {
         return consumer_.acknowledge_frame(view(), id);
     }
+    bool request_fresh(std::chrono::steady_clock::time_point deadline) override {
+        return access_.valid() && access_.resource->feed->request_fresh(deadline);
+    }
     void focus(const desktop::WindowGeometry &region) override {
         // Focus is consumer-local; one task must not suppress another task's
         // events. A non-positive extent clears the attention region (DEC-118).

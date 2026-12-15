@@ -206,6 +206,10 @@ std::optional<mira::Observation> resident_observation(PerceptionConnection lease
         const auto epoch = view.source_epoch;
         const auto gap = view.scene_gap;
         const auto pause = view.scene_pause;
+        if (view.recognition_deferred && view.scene_observed_at <= started.monotonic &&
+            (cancel.cancelled() || view.state != "sampling" || !lease.session->reusable() ||
+             !lease.feed->request_fresh(deadline)))
+            return {};
         while (view.scene_observed_at <= started.monotonic) {
             if (cancel.cancelled() || view.state != "sampling" || !lease.session->reusable())
                 return {};
