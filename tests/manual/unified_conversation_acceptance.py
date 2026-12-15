@@ -25,6 +25,8 @@ class Model(BaseHTTPRequestHandler):
         finish = 'stop'
         if getattr(self.server, 'tool_sequence', None):
             name, arguments = self.server.tool_sequence.pop(0)
+            if callable(arguments):
+                arguments = arguments(body)
             call = dict(id='call_' + name, type='function', function=dict(
                 name=name, arguments=json.dumps(arguments)))
             if body.get('stream'):
