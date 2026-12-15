@@ -984,16 +984,6 @@ DialogCompletion ModelLayer::complete_turn(
     if (desktop_allowed && turn_desktop.basic_tools.enabled)
         basic = basic_agent_tool_module(turn_desktop, impl_->basic_state(session_key), cancel,
                                         decorate);
-    auto catalog =
-        DesktopAtomToolset::harness_catalog(turn_desktop, cancel, decorate, std::move(basic));
-    auto registry = DesktopAtomToolset::harness_view(catalog, tools_allowed);
-    if (desktop_allowed) {
-        detail::register_ocr_tool(*registry, turn_desktop, cancel, decorate);
-        if (tools_allowed)
-            controlled_input.register_tools(*registry, decorate);
-        if (tools_allowed)
-            verification.register_tool(*registry, decorate);
-    }
     const bool native_ocr = turn_desktop.ocr_image && turn_desktop.environment &&
                             turn_desktop.environment->screen() &&
                             turn_desktop.environment->screen()->desktop_observation_only();
@@ -1013,12 +1003,29 @@ DialogCompletion ModelLayer::complete_turn(
         image_turn->set_budget_remaining([&observed = impl_->observed, session_key] {
             return observed ? observed->anchored_remaining(session_key) : std::nullopt;
         });
-        image_turn->register_tool(*registry, decorate, tools_allowed);
         verification.set_shared_observation(
             [&image_turn](const auto &kind, const auto &text, const auto &ctx) {
                 return image_turn->observe_shared(kind, text, ctx);
             });
     }
+    const auto supply_turn = [&](DesktopToolSink sink) {
+        if (!desktop_allowed)
+            return;
+        detail::register_ocr_tool(sink, turn_desktop, cancel, decorate);
+        controlled_input.register_tools(sink, decorate);
+        verification.register_tool(sink, decorate);
+        if (image_turn)
+            image_turn->register_tool(sink, decorate, tools_allowed);
+        if (tools_allowed && image_turn)
+            image_turn->register_ime_tool(
+                sink,
+                detail::make_ime_planner(*impl_->gateway, impl_->profile->id,
+                                         impl_->profile->capabilities.limits.max_output_tokens),
+                decorate);
+    };
+    auto catalog = DesktopAtomToolset::harness_catalog(turn_desktop, cancel, decorate,
+                                                       std::move(basic), supply_turn);
+    auto registry = DesktopAtomToolset::harness_view(catalog, tools_allowed);
     std::uint64_t active_offer = 0, next_offer = 0;
     impl_->observed->consumed = [&](const auto &request, const auto &ctx) {
         if (!image_turn)
@@ -1072,12 +1079,6 @@ DialogCompletion ModelLayer::complete_turn(
             return finish();
         }
     }
-    if (tools_allowed && image_turn)
-        image_turn->register_ime_tool(
-            *registry,
-            detail::make_ime_planner(*impl_->gateway, impl_->profile->id,
-                                     impl_->profile->capabilities.limits.max_output_tokens),
-            decorate);
     mira::ConversationLoopConfig config;
     // M9-03 (DEC-090, MIRA-20261015-002): normal desktop tasks no longer
     // stop at an accumulated model-step or tool-call count. Continuous mode

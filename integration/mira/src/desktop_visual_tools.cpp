@@ -56,7 +56,7 @@ Json integer_schema(std::int64_t low, std::int64_t high) {
 }
 } // namespace
 
-void DesktopImageTurn::register_mark_tools(mira::BuiltinToolRegistry &registry,
+void DesktopImageTurn::register_mark_tools(DesktopToolSink registry,
                                            const DesktopAtomToolset::Decorator &decorate,
                                            bool allow_mutations) {
     if (!desktop_.mark || !desktop_.with_visual_reference)

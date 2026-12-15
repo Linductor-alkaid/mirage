@@ -62,7 +62,7 @@ class DesktopImageTurn {
     ~DesktopImageTurn();
     DesktopImageTurn(const DesktopImageTurn &) = delete;
     DesktopImageTurn &operator=(const DesktopImageTurn &) = delete;
-    void register_tool(mira::BuiltinToolRegistry &, const DesktopAtomToolset::Decorator &,
+    void register_tool(DesktopToolSink, const DesktopAtomToolset::Decorator &,
                        bool allow_mutations = true);
     /// DEC-088 capability 5: supply-time context-budget signal, anchored on
     /// the last provider-reported input of the session (DEC-087). A nullopt
@@ -81,8 +81,7 @@ class DesktopImageTurn {
     mira::Result<void> validate_request(const mira::ModelRequest &, const mira::OperationContext &);
     mira::Result<mira::JsonValue> observe_shared(const std::string &, const std::string &,
                                                  const mira::OperationContext &);
-    void register_ime_tool(mira::BuiltinToolRegistry &, ImePlanner,
-                           const DesktopAtomToolset::Decorator &);
+    void register_ime_tool(DesktopToolSink, ImePlanner, const DesktopAtomToolset::Decorator &);
     PerceptionAcknowledgement perception_consumed(const mira::ModelRequest &,
                                                   const mira::OperationContext &);
     bool perception_in_request(const mira::ModelRequest &) const;
@@ -122,10 +121,8 @@ class DesktopImageTurn {
                           const desktop::WindowGeometry &area, const std::string &kind,
                           const std::string &kind_id, std::uint64_t source_sequence,
                           std::uint64_t epoch);
-    void register_mark_tools(mira::BuiltinToolRegistry &, const DesktopAtomToolset::Decorator &,
-                             bool);
-    void register_region_tool(mira::BuiltinToolRegistry &, const DesktopAtomToolset::Decorator &,
-                              bool);
+    void register_mark_tools(DesktopToolSink, const DesktopAtomToolset::Decorator &, bool);
+    void register_region_tool(DesktopToolSink, const DesktopAtomToolset::Decorator &, bool);
     mira::Result<mira::JsonValue> pointer_region(const mira::JsonValue &,
                                                  const mira::OperationContext &,
                                                  const std::string &operation);
@@ -139,22 +136,18 @@ class DesktopImageTurn {
         std::string window, scope;
         std::int32_t image_width = 0, image_height = 0;
     };
-    void register_shared_input(mira::BuiltinToolRegistry &, const DesktopAtomToolset::Decorator &);
+    void register_shared_input(DesktopToolSink, const DesktopAtomToolset::Decorator &);
     mira::Result<mira::JsonValue> shared_input(const std::string &, const mira::JsonValue &,
                                                const mira::OperationContext &);
-    void register_native_ocr(mira::BuiltinToolRegistry &, const DesktopAtomToolset::Decorator &);
+    void register_native_ocr(DesktopToolSink, const DesktopAtomToolset::Decorator &);
     mira::Result<mira::JsonValue> native_ocr(const mira::JsonValue &,
                                              const mira::OperationContext &);
     void clear();
     std::vector<mira::ModelInputItem> supply_perception();
-    void register_perception_tool(mira::BuiltinToolRegistry &,
-                                  const DesktopAtomToolset::Decorator &);
-    void register_annotation_tool(mira::BuiltinToolRegistry &,
-                                  const DesktopAtomToolset::Decorator &);
-    void register_storyboard_tool(mira::BuiltinToolRegistry &,
-                                  const DesktopAtomToolset::Decorator &);
-    void register_content_task_tool(mira::BuiltinToolRegistry &,
-                                    const DesktopAtomToolset::Decorator &);
+    void register_perception_tool(DesktopToolSink, const DesktopAtomToolset::Decorator &);
+    void register_annotation_tool(DesktopToolSink, const DesktopAtomToolset::Decorator &);
+    void register_storyboard_tool(DesktopToolSink, const DesktopAtomToolset::Decorator &);
+    void register_content_task_tool(DesktopToolSink, const DesktopAtomToolset::Decorator &);
     void maybe_supply_content_storyboard();
     mira::Result<mira::JsonValue> publish_storyboard(const PerceptionView &,
                                                      const std::vector<std::string> &,

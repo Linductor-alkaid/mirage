@@ -1535,12 +1535,32 @@ std::shared_ptr<DesktopAtomToolset> DesktopAtomToolset::build(const DesktopToolC
 
 DesktopAtomToolset::~DesktopAtomToolset() = default;
 
+mira::Result<void> DesktopToolSink::register_tool(mira::BuiltinToolSpec spec,
+                                                  mira::BuiltinToolHandler handler) const {
+    if (registry_)
+        return registry_->register_tool(std::move(spec), std::move(handler));
+    mira::ModuleToolSpec member;
+    member.name = std::move(spec.wire_name);
+    member.version = spec.version;
+    member.description = std::move(spec.description);
+    member.arguments_schema = std::move(spec.parameters_schema);
+    member.result_schema.root = JsonValue{JsonValue::Object{{"type", "object"}}};
+    member.side_effect =
+        spec.has_side_effects ? mira::ActionRisk::R3Sensitive : mira::ActionRisk::R0ReadOnly;
+    if (!handler || !module_->handlers.emplace(member.name, std::move(handler)).second) {
+        mira::Error error;
+        error.code = mira::ErrorCode::InvalidArgument;
+        error.safe_message = "missing or duplicate desktop tool handler";
+        return error;
+    }
+    module_->manifest.tools.push_back(std::move(member));
+    return {};
+}
+
 namespace {
 mira::HostToolModule desktop_module(const DesktopToolContext &desktop,
                                     const mirage::desktop::CancelToken &cancel,
                                     const Decorator &decorate) {
-    if (!desktop.environment)
-        return {};
     mira::HostToolModule source;
     auto &manifest = source.manifest;
     manifest.module_id = "mirage.desktop";
@@ -1548,6 +1568,8 @@ mira::HostToolModule desktop_module(const DesktopToolContext &desktop,
     manifest.origin = mira::ToolModuleOrigin::HostProvided;
     manifest.signer = "mirage";
     manifest.resources = {1, mira::kDefaultToolBridgeLimits.max_result_bytes};
+    if (!desktop.environment)
+        return source;
     auto observation = std::make_shared<HarnessObservation>();
     auto application_observation = std::make_shared<HarnessObservation>();
     const auto add = [&](AtomRegistration candidate, bool observes = false) {
@@ -1624,17 +1646,9 @@ mira::HostToolModule desktop_module(const DesktopToolContext &desktop,
             detail::DesktopActionVerification::configure_policy(candidate.spec);
             candidate.handler = decorate(candidate.spec.wire_name, std::move(candidate.handler));
         }
-        auto &spec = candidate.spec;
-        mira::ModuleToolSpec member;
-        member.name = std::move(spec.wire_name);
-        member.version = spec.version;
-        member.description = std::move(spec.description);
-        member.arguments_schema = std::move(spec.parameters_schema);
-        member.result_schema.root = JsonValue{JsonValue::Object{{"type", "object"}}};
-        member.side_effect =
-            spec.has_side_effects ? mira::ActionRisk::R3Sensitive : mira::ActionRisk::R0ReadOnly;
-        source.handlers.emplace(member.name, std::move(candidate.handler));
-        manifest.tools.push_back(std::move(member));
+        if (!DesktopToolSink(source).register_tool(std::move(candidate.spec),
+                                                   std::move(candidate.handler)))
+            throw std::logic_error("desktop atom registration rejected");
     };
     if (auto *provider = desktop.environment->input_method())
         add(input_method_state(*provider, cancel));
@@ -1674,11 +1688,14 @@ mira::HostToolModule desktop_module(const DesktopToolContext &desktop,
 std::shared_ptr<const mira::ToolCatalog>
 DesktopAtomToolset::harness_catalog(const DesktopToolContext &desktop,
                                     const mirage::desktop::CancelToken &cancel,
-                                    const Decorator &decorate, mira::HostToolModule basic) {
+                                    const Decorator &decorate, mira::HostToolModule basic,
+                                    const std::function<void(DesktopToolSink)> &supply_turn) {
     std::vector<mira::HostToolModule> modules;
     if (!basic.manifest.tools.empty())
         modules.push_back(std::move(basic));
     auto atoms = desktop_module(desktop, cancel, decorate);
+    if (supply_turn)
+        supply_turn(DesktopToolSink(atoms));
     if (!atoms.manifest.tools.empty())
         modules.push_back(std::move(atoms));
     if (modules.empty())
@@ -1698,7 +1715,7 @@ DesktopAtomToolset::harness_view(const std::shared_ptr<const mira::ToolCatalog> 
         return std::make_shared<mira::BuiltinToolRegistry>();
     auto view =
         catalog->view({}, [full_access](std::string_view module, const mira::ModuleToolSpec &member,
-                                        const JsonValue *) {
+                                        const JsonValue *arguments) {
             if (module != "mirage.basic" && module != "mirage.desktop")
                 return false;
             if (full_access)
@@ -1708,9 +1725,18 @@ DesktopAtomToolset::harness_view(const std::shared_ptr<const mira::ToolCatalog> 
             const auto &name = member.name;
             if (module == "mirage.basic")
                 return name == "read";
+            // A full catalog may also offer consent for pointer and keyboard sharing.
+            if (name == "desktop.screen.capture" && arguments && arguments->find("interaction"))
+                return false;
             return name == "desktop.input.state" || name == "desktop.window.list" ||
                    name == "desktop.window.front" || name == "desktop.application.list" ||
-                   name == "desktop.accessibility.semantic_snapshot";
+                   name == "desktop.accessibility.semantic_snapshot" ||
+                   name == "desktop.screen.list_displays" || name == "desktop.screen.capture" ||
+                   name == "desktop.vision.ocr" || name == "desktop.vision.state" ||
+                   name == "desktop.vision.content" || name == "desktop.vision.mark" ||
+                   name == "desktop.vision.wait" || name == "desktop.vision.focus" ||
+                   name == "desktop.vision.event_frame" || name == "desktop.vision.annotate" ||
+                   name == "desktop.vision.storyboard";
         });
     if (!view)
         throw std::runtime_error("desktop tool projection failed: " + view.error().safe_message);

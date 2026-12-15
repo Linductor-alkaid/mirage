@@ -14,7 +14,9 @@
 2026-12-15，按 [DEC-161](../decisions/DEC-161-host-tool-catalog.md) 将会话桌面原子与文件、进程工具合并准入。
 `basic_agent_tool_module` 从平台构造 `mirage.basic`，`DesktopAtomToolset::harness_catalog` 添加 `mirage.desktop`。
 生产 `ModelLayer` 每轮构造一次目录，以 `harness_view` 绑定当轮权限。观察引用随轮次过期，工具身份由 Mira 按模块清单派生。
-图像供应、OCR、受控输入与动作验证仍使用当轮装配，受管会话的生产生命周期迁移由 M15-29 跟踪。
+图像供应、OCR、受控输入、输入法和动作验证通过 `DesktopToolSink` 向同一桌面模块提交规格和处理函数。
+只读会话仅允许明确列出的观察与文件读取。原生截图规格移除交互请求参数，执行视图也会拒绝带 `interaction` 的调用。
+动作回执与采集资源由当轮持有，`wait` 由 Mira 提供。受管会话的生产生命周期迁移由 M15-29 跟踪。
 
 2026-10-22 后续：M9-05/07/18 消费 Mirador master `2a9f483` 的 Experimental
 关系、token/覆盖采纳与时间状态/事件，复用视觉 worker，对共享帧的当前 oriented

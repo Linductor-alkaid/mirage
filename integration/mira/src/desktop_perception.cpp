@@ -355,7 +355,7 @@ PerceptionAcknowledgement DesktopImageTurn::perception_consumed(const mira::Mode
         }
     return acknowledgement;
 }
-void DesktopImageTurn::register_perception_tool(mira::BuiltinToolRegistry &registry,
+void DesktopImageTurn::register_perception_tool(DesktopToolSink registry,
                                                 const DesktopAtomToolset::Decorator &decorate) {
     if (!desktop_.continuous_session)
         return;
@@ -695,7 +695,7 @@ void DesktopImageTurn::register_perception_tool(mira::BuiltinToolRegistry &regis
     if (!registry.register_tool(std::move(spec), std::move(read)))
         throw std::logic_error("event frame registration failed");
 }
-void DesktopImageTurn::register_annotation_tool(mira::BuiltinToolRegistry &registry,
+void DesktopImageTurn::register_annotation_tool(DesktopToolSink registry,
                                                 const DesktopAtomToolset::Decorator &decorate) {
     mira::BuiltinToolSpec spec;
     spec.wire_name = "desktop.vision.annotate";

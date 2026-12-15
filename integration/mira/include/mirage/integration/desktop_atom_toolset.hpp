@@ -5,6 +5,7 @@
 #include <mirage/desktop/desktop_environment.hpp>
 #include <mirage/desktop/overlay_surface.hpp>
 #include <mirage/integration/desktop_tool_context.hpp>
+#include <mirage/integration/desktop_tool_sink.hpp>
 
 #include <functional>
 #include <memory>
@@ -66,11 +67,12 @@ class DesktopAtomToolset final {
 
     /// DEC-161. Admit all available conversation atoms and the optional file/process
     /// module together. The catalog and its views borrow this serialized turn's
-    /// providers and verification state. An empty environment returns null if there
-    /// are no basic tools either. Admission or projection errors fail the turn.
+    /// providers and verification state. supply_turn adds the remaining per-turn
+    /// registrations before admission. Returns null only when all sources are empty.
     [[nodiscard]] static std::shared_ptr<const mira::ToolCatalog>
     harness_catalog(const DesktopToolContext &desktop, const mirage::desktop::CancelToken &cancel,
-                    const Decorator &decorate, mira::HostToolModule basic = {});
+                    const Decorator &decorate, mira::HostToolModule basic = {},
+                    const std::function<void(DesktopToolSink)> &supply_turn = {});
     [[nodiscard]] static std::shared_ptr<mira::BuiltinToolRegistry>
     harness_view(const std::shared_ptr<const mira::ToolCatalog> &catalog, bool full_access);
 

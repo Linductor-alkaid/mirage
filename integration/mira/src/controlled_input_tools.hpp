@@ -1,12 +1,13 @@
 #pragma once
 #include "controlled_input_session.hpp"
 #include <mirage/integration/desktop_tool_context.hpp>
+#include <mirage/integration/desktop_tool_sink.hpp>
 namespace mirage::integration::detail {
 class ControlledInputTools {
   public:
     ControlledInputTools(kairo::Executor &, DesktopToolContext, mira::OperationContext,
                          desktop::CancelToken, std::shared_ptr<ControlledInputWorker> = {});
-    void register_tools(mira::BuiltinToolRegistry &, const Decorator &);
+    void register_tools(DesktopToolSink, const Decorator &);
     mira::JsonValue snapshot() const;
     desktop::ProviderError finish();
     void note_observation(std::uint64_t observed_epoch);

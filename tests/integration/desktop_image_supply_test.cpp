@@ -1591,6 +1591,53 @@ auto execute_native_tool(mira::BuiltinToolRegistry &registry, const mira::Operat
     return registry.execute(call, ctx);
 }
 
+void shared_catalog_grants() {
+    auto env = std::make_shared<NativeEnvironment>();
+    env->interactive = true;
+    env->provide_windows = true;
+    auto tools = desktop();
+    tools.environment = env;
+    int permissions = 0;
+    tools.gate = [&](const auto &, const auto &, const auto &) {
+        ++permissions;
+        return true;
+    };
+    tools.ocr_image = [](const auto &, const auto &, const auto &) {
+        return integration::ImageOcrOutcome{};
+    };
+    const auto ctx = context();
+    mirage::desktop::CancelToken stop;
+    detail::DesktopImageTurn turn(std::make_shared<detail::DesktopImageSource>(), tools, ctx, stop);
+    detail::DesktopActionVerification verification(tools, ctx, stop);
+    const auto catalog = integration::DesktopAtomToolset::harness_catalog(
+        tools, stop, {}, {}, [&](integration::DesktopToolSink sink) {
+            turn.register_tool(sink, {}, true);
+            verification.register_tool(sink, {});
+        });
+    const auto full = integration::DesktopAtomToolset::harness_view(catalog, true);
+    const auto restricted = integration::DesktopAtomToolset::harness_view(catalog, false);
+    const auto visible = [](const auto &view, const auto &name) {
+        const auto specs = view->exposed_tools();
+        return std::any_of(specs.begin(), specs.end(),
+                           [&](const auto &spec) { return spec.wire_name == name; });
+    };
+    for (const auto *name : {"desktop.session.click", "desktop.action.verify"})
+        check(visible(full, name) && !visible(restricted, name));
+    check(visible(restricted, "desktop.vision.ocr"));
+    for (const auto *args : {R"({"source":"desktop","interaction":true})",
+                             R"({"source":"desktop","interaction":false})"}) {
+        const auto denied = execute_native_tool(*restricted, ctx, "desktop.screen.capture", args);
+        check(denied && denied.value().failed &&
+              denied.value().safe_error_summary == "tool permission denied");
+    }
+    check(permissions == 0 && env->created == 0 && env->inputs == 0);
+    const auto capture =
+        execute_native_tool(*restricted, ctx, "desktop.screen.capture", R"({"source":"desktop"})");
+    check(capture && !capture.value().failed &&
+          capture.value().result.find("input_actionable")->as_boolean() == false);
+    check(permissions > 0 && env->created == 1 && env->captures == 1 && env->inputs == 0);
+}
+
 void native_text_only_and_state_wiring() {
     auto env = std::make_shared<NativeEnvironment>();
     env->interactive = true;
@@ -6379,6 +6426,7 @@ int main(int argc, char **argv) {
         executor.submit_auto([] { multi_focus_tool_provenance_and_supply(); }).get();
         task_feed_model_layer(executor, true);
         shared_registration_rejection();
+        shared_catalog_grants();
         contracts(executor);
         budget_degradation();
         anchored_remaining_unit();

@@ -4,7 +4,7 @@
 #include <stdexcept>
 
 namespace mirage::integration::detail {
-void DesktopImageTurn::register_storyboard_tool(mira::BuiltinToolRegistry &registry,
+void DesktopImageTurn::register_storyboard_tool(DesktopToolSink registry,
                                                 const DesktopAtomToolset::Decorator &decorate) {
     using Json = mira::JsonValue;
     mira::BuiltinToolSpec spec;

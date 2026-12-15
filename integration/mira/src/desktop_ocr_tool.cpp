@@ -13,7 +13,7 @@ mira::Error failure(mira::ErrorCode code, const char *message) {
     return e;
 }
 } // namespace
-void register_ocr_tool(mira::BuiltinToolRegistry &registry, const DesktopToolContext &desktop,
+void register_ocr_tool(DesktopToolSink registry, const DesktopToolContext &desktop,
                        const desktop::CancelToken &parent,
                        const DesktopAtomToolset::Decorator &decorate) {
     // DEC-075: a native frame has no configured global display. The owned

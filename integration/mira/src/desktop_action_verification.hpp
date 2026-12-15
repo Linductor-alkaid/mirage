@@ -29,7 +29,7 @@ class DesktopActionVerification {
     void set_shared_observation(SharedObservation callback) {
         shared_observation_ = std::move(callback);
     }
-    void register_tool(mira::BuiltinToolRegistry &, const DesktopAtomToolset::Decorator &);
+    void register_tool(DesktopToolSink, const DesktopAtomToolset::Decorator &);
     mira::Result<std::vector<mira::ModelInputItem>> supply(const mira::AgentLoopSpec &) const;
     bool settle();
     bool no_effect_rejection() const;

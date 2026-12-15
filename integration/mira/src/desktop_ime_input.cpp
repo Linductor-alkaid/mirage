@@ -67,7 +67,7 @@ mira::Error failed(const std::string &code, bool effects, bool released,
     return error;
 }
 } // namespace
-void DesktopImageTurn::register_ime_tool(mira::BuiltinToolRegistry &registry, ImePlanner planner,
+void DesktopImageTurn::register_ime_tool(DesktopToolSink registry, ImePlanner planner,
                                          const DesktopAtomToolset::Decorator &decorate) {
     auto *screen = desktop_.environment ? desktop_.environment->screen() : nullptr;
     if (!screen || !screen->desktop_observation_only() ||
