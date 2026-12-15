@@ -20,3 +20,5 @@ Mirage 保留授权、桌面采集、坐标与输入、产品界面及生命周�
 Linux `8c5632d` 开发工作树含原有未提交修改，启用 PP-OCR 和 YOLO。`cmake --build build/native-release -j7` 和 `ctest --test-dir build/native-release -j5 --output-on-failure` 149/149 通过。隔离的 `mirage-service` 使用本地模拟模型，三种权限配置均完整读取 19 页。另从 `8c5632d` 导出提交源码，复用锁定依赖，关闭 PP-OCR、YOLO 和模型打包，独立配置并编译视觉会话、连续桌面采集和媒体门控测试对象通过。Mira 全量 236/236 通过，随后仅更新说明与证据，锁定至 `f7559a2` 后离线配置通过。真实视觉成本和跨入口共用待 M39-05～06 在同源观察接通后由两仓维护者联验。
 
 2026-12-15，M15-28，Mira `84e84de`。常驻源保留平台授权和等待，任务投影、注意力失效、唤醒及交付确认交给 Mira。Linux native-release 开发工作树 `task_perception_test`、`desktop_image_supply_test`、`continuous_perception_consumer_test` 及隔离夹具 5/5 通过。工作树有交付代次扩展，提交基线按累计丢失数判断断档。
+
+2026-12-15，M15-28，Mira `24769d8`。服务从现有授权源附加只读租约。完整识别沿用原采集时间和物理帧号，交付前重核来源、代次和暂停状态。仅提供观察内几何和文字，禁止生成输入句柄。Linux 开发工作树编译服务通过，`mira_binding_test`、`task_perception_test` 和夹具 4/4 通过，覆盖无新增采集、旧帧验证拒绝、暂停恢复和撤权。分层异步识别与动作后等待仍待联验。

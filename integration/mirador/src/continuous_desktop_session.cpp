@@ -47,6 +47,7 @@ struct Core {
     std::string notice_state, notice_error;
     kairo::comm::LatestMailbox<desktop::WindowGeometry> focus{"task-perception-focus"};
     kairo::comm::MpscChannel<Command> commands{{.capacity = 64, .name = "task-perception-ack"}};
+    std::uint64_t capture_pause = 0, scene_pause = 0, scene_sequence = 0;
     detail::PerceptionJournal journal; // capture worker is its sole owner
     std::uint64_t frames = 0, analyzed = 0, skipped = 0, failed = 0, deferred = 0;
     bool valid() const {
@@ -59,6 +60,8 @@ struct Core {
     }
     void publish(const char *state, std::string error = {}) {
         auto view = journal.view();
+        view.scene_source_sequence = scene_sequence;
+        view.scene_pause = scene_pause;
         view.state = state;
         view.error = std::move(error);
         view.frames = frames;
@@ -161,7 +164,10 @@ void append_observation(const std::shared_ptr<Core> &c, PerceptionSample observe
         if (!scaled(pixels, 640, 1u << 20, preview->image))
             preview.reset();
     }
-    c->journal.append(std::move(observed), std::move(preview), captured_at);
+    if (c->journal.append(std::move(observed), std::move(preview), captured_at)) {
+        c->scene_pause = c->capture_pause;
+        c->scene_sequence = pixels.source_sequence;
+    }
 }
 
 bool same_focus(const std::optional<desktop::WindowGeometry> &a,
@@ -361,6 +367,8 @@ desktop::CaptureOutcome sample(const std::shared_ptr<Core> &c, const desktop::Ca
     }
     desktop::CancelToken cancel{
         [c, host_cancel] { return host_cancel.cancelled() || !c->valid() || c->paused.load(); }};
+    const auto captured_at = Clock::now();
+    c->capture_pause = c->pause_serial.load();
     desktop::CaptureOutcome captured;
     {
         std::unique_lock lock(c->resource, std::try_to_lock);
@@ -410,7 +418,6 @@ desktop::CaptureOutcome sample(const std::shared_ptr<Core> &c, const desktop::Ca
                 {},
                 {"invalid_capture", "background frame layout or byte budget invalid"}};
     }
-    const auto captured_at = Clock::now();
     ++c->frames;
     desktop::ImageFrame analysis;
     if (!scaled(captured.frame, 1600, 10u << 20, analysis)) {
@@ -495,6 +502,9 @@ class Feed final : public DesktopPerceptionFeed {
             return v;
         }
         (void)c->reports.try_load(v);
+        if (c->paused.load() || v.scene_pause != c->pause_serial.load()) {
+            v.scene_source_sequence = 0;
+        }
         if (c->recognition && c->paused.load()) {
             v.scene.reset();
             v.recognition_deferred = true;

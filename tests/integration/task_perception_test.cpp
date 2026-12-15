@@ -7,6 +7,7 @@
 #include <limits>
 #include <mirage/integration/continuous_desktop_session.hpp>
 #include <mirage/integration/fake_visual_backend.hpp>
+#include <mirage/integration/mira_environment_binding.hpp>
 #include <mirage/integration/visual_observation_pipeline.hpp>
 #include <stdexcept>
 #include <thread>
@@ -300,6 +301,77 @@ class Raw final : public d::DesktopCaptureSession {
         return {true, false, {}, true, true};
     }
 };
+void resident_environment_query() {
+    Owner owner;
+    auto state = std::make_shared<SessionState>();
+    std::atomic<bool> allowed{true};
+    ResidentDesktopPerception resident([&](auto raw, auto options) {
+        return connect_continuous_desktop(
+            owner.executor, std::move(raw), std::move(options),
+            [](const auto &image, const auto &, const auto &, const auto &, const auto &) {
+                auto sample = event();
+                sample.frame_sequence = image.source_sequence;
+                sample.objects_complete = true;
+                sample.objects.push_back({{7,
+                                           1,
+                                           1,
+                                           d::VisualRegionSource::kOcr,
+                                           {1, 2, 5, 6},
+                                           "Search",
+                                           "",
+                                           .9,
+                                           true,
+                                           false},
+                                          true,
+                                          false});
+                return sample;
+            });
+    });
+    MiraEnvironmentBinding env(std::make_shared<mirage::testing::FakeDesktopEnvironment>());
+    env.bind_resident([&] { return resident.attach(false, {}); });
+    MIRAGE_CHECK(!env.capabilities().perception_sources);
+    PerceptionSessionOptions options;
+    options.authorized = [&] { return allowed.load(); };
+    options.sample_period = 500ms;
+    MIRAGE_CHECK(resident.adopt(std::make_unique<Raw>(state), options));
+    auto chat = resident.attach(false, {});
+    MIRAGE_CHECK(until([&] { return chat.feed->view().scene.has_value(); }));
+    const auto sample = chat.feed->view();
+    const auto calls = state->calls.load();
+    MIRAGE_CHECK(env.capabilities().perception_sources == 1 && !env.capabilities().screen_capture);
+    mira::ObservationRequest request;
+    request.required.perception = 1;
+    auto ctx = mira::make_control_context();
+    ctx.session = mira::SessionId::generate();
+    auto result = env.observe(request, ctx);
+    MIRAGE_CHECK(result && result.value().perception.size() == 1);
+    if (result && !result.value().perception.empty() && sample.scene) {
+        const auto &item = result.value().perception.front();
+        MIRAGE_CHECK(item.value.label == "Search" &&
+                     item.provenance.source == sample.scene->source_session);
+        MIRAGE_CHECK(item.capture.normalized_end.monotonic == sample.scene_observed_at);
+        MIRAGE_CHECK(mira::evaluate_observation(result.value(), request, mira::Timestamp::now())
+                         .satisfies_request);
+    }
+    request.mode = mira::ObservationMode::Verification;
+    MIRAGE_CHECK(!env.observe(request, ctx));
+    MIRAGE_CHECK(state->calls.load() == calls);
+    request.mode = mira::ObservationMode::Full;
+    {
+        auto pause = chat.feed->pause();
+        MIRAGE_CHECK(!env.observe(request, ctx));
+    }
+    MIRAGE_CHECK(!env.observe(request, ctx));
+    MIRAGE_CHECK(until([&] { return bool(env.observe(request, ctx)); }));
+    allowed = false;
+    MIRAGE_CHECK(!env.observe(request, ctx));
+    MIRAGE_CHECK(!env.capabilities().perception_sources);
+    resident.invalidate();
+    allowed = true;
+    MIRAGE_CHECK(!env.observe(request, ctx));
+    MIRAGE_CHECK(chat.feed->view().state == "stopped");
+    resident.stop();
+}
 void resident_lifetime_and_consumers() {
     Owner owner;
     auto state = std::make_shared<SessionState>();
@@ -978,6 +1050,7 @@ void cancellation_exception_and_shutdown() {
 } // namespace
 int main() {
     try {
+        resident_environment_query();
         resident_lifetime_and_consumers();
         feed_focus_clear_semantics();
         versioned_attention_and_task_isolation();

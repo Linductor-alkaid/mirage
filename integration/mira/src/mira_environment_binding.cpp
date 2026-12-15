@@ -1,5 +1,6 @@
 #include <mirage/integration/mira_environment_binding.hpp>
 
+#include <mira/resident_observation.hpp>
 #include <mirage/desktop/observation_assembler.hpp>
 
 #include <cmath>
@@ -160,6 +161,72 @@ mira::PerceptionEvidence project_region(const mirage::desktop::VisualRegionEntry
                     static_cast<double>(region.bounds.y + region.bounds.height)};
     evidence.space = space;
     return evidence;
+}
+
+mira::perception::SceneStamp resident_stamp(const PerceptionView &v,
+                                            const desktop::DesktopCaptureSession &source) {
+    if (v.state != "sampling" || !v.scene || !v.scene->ok || !v.scene->reset ||
+        !v.scene->frame_sequence || v.scene->context_revision != v.source_epoch ||
+        v.scene->updated.size() > 256 || v.recognition_deferred || !v.scene_error.empty() ||
+        !source.reusable() || source.source_sequence() != v.scene_source_sequence)
+        return {};
+    return {v.scene->source_session, v.source_epoch,
+            v.scene_source_sequence, v.scene_gap,
+            v.scene_observed_at,     true};
+}
+
+// No historical preview, executable handle or global desktop coordinate is
+// produced here. All bounds belong to one observation-local image space.
+std::optional<mira::Observation> resident_observation(PerceptionConnection lease,
+                                                      const mira::ObservationRequest &request,
+                                                      const mira::OperationContext &context,
+                                                      mira::ClockDomainId domain,
+                                                      mira::Timestamp started) {
+    if (!lease.session || !lease.feed)
+        return {};
+    const auto view = lease.feed->view();
+    const auto sample = resident_stamp(view, *lease.session);
+    if (!sample.complete)
+        return {};
+    mira::Observation result;
+    result.id = mira::ObservationId::generate();
+    result.session_id = context.session;
+    result.environment_epoch = sample.epoch;
+    result.atomicity = mira::ObservationAtomicity::Atomic;
+    auto captured = started;
+    captured.wall += std::chrono::duration_cast<mira::WallTimePoint::duration>(sample.captured -
+                                                                               started.monotonic);
+    captured.monotonic = sample.captured;
+    result.aggregate_span = span_between(captured, captured, domain);
+    const auto space = mira::CoordinateSpaceId::generate();
+    for (const auto &entry : view.scene->updated) {
+        const auto &o = entry.object;
+        if (!o.identity_confirmed || o.pending || !o.id || !o.incarnation || !o.content_revision ||
+            o.bounds.x < 0 || o.bounds.y < 0 || o.bounds.width <= 0 || o.bounds.height <= 0 ||
+            std::int64_t(o.bounds.x) + o.bounds.width > 65535 ||
+            std::int64_t(o.bounds.y) + o.bounds.height > 65535)
+            continue;
+        desktop::VisualRegionEntry region;
+        region.source = o.source;
+        region.bounds = o.bounds;
+        region.text = o.text.empty() ? o.label : o.text;
+        region.template_id = o.label;
+        auto &item = result.perception.emplace_back();
+        item.value = project_region(region, space);
+        item.capture = result.aggregate_span;
+        item.environment_epoch = sample.epoch;
+        item.provenance.source = sample.source;
+        item.provenance.method = "resident-scene/" + std::to_string(sample.sequence);
+    }
+    if (result.perception.empty() || result.perception.size() < request.required.perception)
+        return {};
+    const auto live = resident_stamp(lease.feed->view(), *lease.session);
+    const auto now = mira::Timestamp::now();
+    if (context.cancelled_or_expired(now) ||
+        !mira::perception::can_reuse(sample, live, request, started.monotonic, now.monotonic))
+        return {};
+    result.quality.overall = mira::ComponentQuality::Good;
+    return result;
 }
 
 /// Projects the frozen mirage role vocabulary onto the pinned coarse role
@@ -336,6 +403,11 @@ mira::EnvironmentCapabilities MiraEnvironmentBinding::capabilities() const {
         capabilities.screen_capture = true;
         capabilities.perception_sources = 1;
     }
+    if (resident_ && !capabilities.perception_sources) {
+        const auto lease = resident_();
+        if (lease.session && lease.feed && lease.session->reusable())
+            capabilities.perception_sources = 1;
+    }
     return capabilities;
 }
 
@@ -374,6 +446,20 @@ MiraEnvironmentBinding::observe(const mira::ObservationRequest &request,
     const bool want_foreground = need_foreground || request.optional.foreground;
     const bool want_screen = need_screen || request.optional.screen;
     const bool want_perception = need_perception > 0 || request.optional.perception > 0;
+
+    if (resident_ && want_perception && !want_screen && !want_foreground && !want_structure &&
+        !request.required.device && !request.optional.device) {
+        if (auto recent =
+                resident_observation(resident_(), request, context, clock_domain_, started))
+            return std::move(*recent);
+        const auto now = mira::Timestamp::now();
+        if (context.cancelled_or_expired(now))
+            return pinned_error(context.expired(now) ? mira::ErrorCode::DeadlineExceeded
+                                                     : mira::ErrorCode::Cancelled,
+                                "resident observation interrupted");
+        if (!visual_wiring_.pipeline && need_perception)
+            return pinned_error(mira::ErrorCode::NotFound, "no current authorized recognition");
+    }
 
     // Visual refresh first (M3-05): capture, and — when perception evidence
     // is requested — analysis and registry publication. The binding holds no

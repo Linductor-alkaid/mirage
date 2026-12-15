@@ -62,12 +62,12 @@ class PerceptionJournal {
     void acknowledge_frame(const std::string &id) { history_.acknowledge_frame(id); }
     void collect(Clock::time_point now) { history_.collect(now); }
     // Preview is already <=1 MiB; there is no retained full-size image here.
-    void append(PerceptionSample sample, std::shared_ptr<const PerceptionPreview> preview,
+    bool append(PerceptionSample sample, std::shared_ptr<const PerceptionPreview> preview,
                 Clock::time_point now) {
         const auto status =
             history_.begin_sample(sample.source_epoch, sample.dropped, sample.resync);
         if (!status.accepted)
-            return;
+            return false;
         if (status.changed_source)
             clear_scene();
         media_ = sample.media;
@@ -126,6 +126,7 @@ class PerceptionJournal {
                                                        : "incomplete_object_projection";
         }
         (void)append_events(std::move(sample.events), std::move(preview), now);
+        return true;
     }
     PerceptionView view() const {
         PerceptionView out;
@@ -144,6 +145,7 @@ class PerceptionJournal {
         out.preview_bytes = snapshot.preview_bytes;
         out.scene_error = scene_error_;
         out.scene_observed_at = scene_at_;
+        out.scene_gap = snapshot.gap_generation;
         if (scene_valid_)
             out.scene = scene_.snapshot();
         out.events = std::move(snapshot.events);

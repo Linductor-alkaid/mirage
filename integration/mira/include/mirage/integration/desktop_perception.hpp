@@ -119,6 +119,8 @@ struct PerceptionView {
     std::optional<desktop::VisualSceneDelta> scene;
     std::string scene_error;
     std::chrono::steady_clock::time_point scene_observed_at{};
+    // Physical capture identity, separate from recognition and event counters.
+    std::uint64_t scene_source_sequence = 0, scene_pause = 0, scene_gap = 0;
     // Weak handles prevent old mailbox generations from pinning retired pixels.
     std::vector<std::pair<std::string, std::weak_ptr<const PerceptionPreview>>> previews;
 };

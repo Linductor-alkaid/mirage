@@ -5,6 +5,7 @@
 
 #include <mirage/desktop/observation_assembler.hpp>
 #include <mirage/integration/continuous_desktop_session.hpp>
+#include <mirage/integration/mira_environment_binding.hpp>
 #include <mirage/integration/model_catalog.hpp>
 #include <mirage/integration/session_journal.hpp>
 #include <mirage/runtime/ipc/endpoint.hpp>
@@ -4412,6 +4413,15 @@ RuntimeService::start(std::shared_ptr<mirage::integration::DesktopEnvironmentBin
         }
     }
 
+    if (auto desktop = std::dynamic_pointer_cast<integration::MiraEnvironmentBinding>(binding);
+        desktop && impl_->resident_perception) {
+        std::weak_ptr<integration::ResidentDesktopPerception> resident = impl_->resident_perception;
+        desktop->bind_resident([resident] {
+            if (auto source = resident.lock())
+                return source->attach(false, {});
+            return integration::PerceptionConnection{};
+        });
+    }
     const HostOutcome hosted = impl_->core->host.start(binding);
     if (!hosted.ok) {
         impl_->publish_host_status(HostStatus::Failed);

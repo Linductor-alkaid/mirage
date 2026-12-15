@@ -1,5 +1,6 @@
 #pragma once
 
+#include <functional>
 #include <memory>
 #include <string>
 
@@ -8,6 +9,7 @@
 #include <mira/artifact_store.hpp>
 #include <mira/environment.hpp>
 
+#include <mirage/integration/desktop_perception.hpp>
 #include <mirage/integration/environment_visual_pipeline.hpp>
 #include <mirage/integration/mira_adapter.hpp>
 
@@ -90,6 +92,10 @@ class MiraEnvironmentBinding final : public DesktopEnvironmentBinding, public mi
     MiraEnvironmentBinding(std::shared_ptr<mirage::desktop::DesktopEnvironment> environment,
                            const VisualWiring &visual_wiring);
 
+    /// Install once before host startup. The callback may only attach a read-only
+    /// lease to an already authorized source. It never prompts or captures.
+    void bind_resident(std::function<PerceptionConnection()> read) { resident_ = std::move(read); }
+
     const char *binding_name() const override;
 
     std::shared_ptr<mirage::desktop::DesktopEnvironment> bound_environment() const override {
@@ -106,6 +112,7 @@ class MiraEnvironmentBinding final : public DesktopEnvironmentBinding, public mi
   private:
     std::shared_ptr<mirage::desktop::DesktopEnvironment> environment_;
     VisualWiring visual_wiring_;
+    std::function<PerceptionConnection()> resident_;
     mira::ClockDomainId clock_domain_;
     std::string name_;
 };
