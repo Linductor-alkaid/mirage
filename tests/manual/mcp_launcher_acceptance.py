@@ -14,6 +14,7 @@ from http.server import HTTPServer
 from mcp_service_acceptance import mcp, reviewed_deployment
 from native_desktop_launch import AdoptedProcess, start_watcher
 from unified_conversation_acceptance import Model, Wire, chat, stop
+from unified_desktop_acceptance import NAVIGATION_REPLY, result as tool_result
 
 
 def exercise(cli, root, endpoint, mode):
@@ -63,15 +64,19 @@ def exercise(cli, root, endpoint, mode):
             with contextlib.closing(wire.sock):
                 owner = wire.call('session.open')['session_id']
                 model.tool_sequence = [('remote_read', {})]
-                calls = chat(model, wire, owner, 'Read status', access='read_only')
-                assert len(calls) == 2
+                if mode == 'tray':
+                    model.tool_sequence += [('desktop_vision_content', {'action': 'navigation'}),
+                                            ('desktop_window_list', {})]
+                calls = chat(model, wire, owner, 'Read status', access='read_only',
+                             expected_reply=NAVIGATION_REPLY if mode == 'tray' else 'answer')
+                assert len(calls) == (4 if mode == 'tray' else 2)
                 names = {tool['function']['name'] for tool in calls[0]['tools']}
                 assert 'remote_read' in names and 'hidden' not in names
                 if mode == 'tray':
                     assert 'desktop_window_list' in names, names
-                results = [m for m in calls[-1]['messages'] if m.get('tool_call_id') == 'call_remote_read']
-                assert len(results) == 1 and json.loads(results[0]['content']) == {
-                    'status': 'ok', 'result': {'remote': True}}, results
+                    listing = tool_result(calls[-1], 'desktop_window_list')
+                    assert listing['observation_scope'] and listing['environment_epoch'] > 0
+                assert tool_result(calls[1], 'remote_read') == {'remote': True}
                 chat_calls = chat(model, wire, owner, 'Hello', access='chat_only')
                 assert not any(call.get('tools') for call in chat_calls)
             assert 'mcp-config' not in settings.read_text() and signature not in settings.read_text()
