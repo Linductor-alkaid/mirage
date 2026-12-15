@@ -1,5 +1,6 @@
 #include <mirage/integration/mira_environment_binding.hpp>
 
+#include <mira/event_store.hpp>
 #include <mira/resident_observation.hpp>
 #include <mirage/desktop/observation_assembler.hpp>
 
@@ -165,14 +166,22 @@ mira::PerceptionEvidence project_region(const mirage::desktop::VisualRegionEntry
 
 mira::perception::SceneStamp resident_stamp(const PerceptionView &v,
                                             const desktop::DesktopCaptureSession &source) {
-    if (v.state != "sampling" || !v.scene || !v.scene->ok || !v.scene->reset ||
-        !v.scene->frame_sequence || v.scene->context_revision != v.source_epoch ||
-        v.scene->updated.size() > 256 || v.recognition_deferred || !v.scene_error.empty() ||
-        !source.reusable() || source.source_sequence() != v.scene_source_sequence)
+    if (v.state != "sampling" || !source.reusable() || !v.scene_source_sequence)
         return {};
-    return {v.scene->source_session, v.source_epoch,
-            v.scene_source_sequence, v.scene_gap,
-            v.scene_observed_at,     true};
+    const auto current = source.source_sequence();
+    const auto *scene = v.scene ? &*v.scene : nullptr;
+    if (v.recognized && v.recognition_deferred && !scene) {
+        const auto &original = *v.recognized;
+        if (current <= v.scene_source_sequence || original.gap != v.scene_gap)
+            return {};
+        scene = &original.scene;
+    } else if (current != v.scene_source_sequence || v.recognition_deferred || !v.scene_error.empty())
+        return {};
+    if (!scene || !scene->ok || !scene->reset || !scene->frame_sequence ||
+        scene->context_revision != v.source_epoch || scene->updated.size() > 256)
+        return {};
+    return {scene->source_session, v.source_epoch, v.scene_source_sequence, v.scene_gap,
+            v.scene_observed_at, true};
 }
 
 // No historical preview, executable handle or global desktop coordinate is
@@ -211,6 +220,20 @@ std::optional<mira::Observation> resident_observation(PerceptionConnection lease
     const auto sample = resident_stamp(view, *lease.session);
     if (!sample.complete)
         return {};
+    std::uint64_t checked_sequence = 0;
+    if (!view.scene) {
+        const auto &original = *view.recognized;
+        const auto latest = lease.session->latest_frame();
+        if (!latest.image || latest.image->width != original.width ||
+            latest.image->height != original.height || latest.image->stride != original.stride ||
+            latest.image->format != desktop::ImageFormat::Bgra8 ||
+            latest.image->source_sequence <= sample.sequence ||
+            latest.image->source_sequence != lease.session->source_sequence() ||
+            mira::digest_bytes(std::as_bytes(std::span(latest.image->pixels))).to_string() !=
+                original.digest)
+            return {};
+        checked_sequence = latest.image->source_sequence;
+    }
     mira::Observation result;
     result.id = mira::ObservationId::generate();
     result.session_id = context.session;
@@ -222,7 +245,8 @@ std::optional<mira::Observation> resident_observation(PerceptionConnection lease
     captured.monotonic = sample.captured;
     result.aggregate_span = span_between(captured, captured, domain);
     const auto space = mira::CoordinateSpaceId::generate();
-    for (const auto &entry : view.scene->updated) {
+    const auto &scene = view.scene ? *view.scene : view.recognized->scene;
+    for (const auto &entry : scene.updated) {
         const auto &o = entry.object;
         if (!o.identity_confirmed || o.pending || !o.id || !o.incarnation || !o.content_revision ||
             o.bounds.x < 0 || o.bounds.y < 0 || o.bounds.width <= 0 || o.bounds.height <= 0 ||
@@ -243,7 +267,11 @@ std::optional<mira::Observation> resident_observation(PerceptionConnection lease
     }
     if (result.perception.empty() || result.perception.size() < request.required.perception)
         return {};
-    const auto live = resident_stamp(lease.feed->view(), *lease.session);
+    const auto latest_view = lease.feed->view();
+    const auto live = resident_stamp(latest_view, *lease.session);
+    if (checked_sequence && (latest_view.recognized != view.recognized ||
+                             checked_sequence != lease.session->source_sequence()))
+        return {};
     const auto now = mira::Timestamp::now();
     if (context.cancelled_or_expired(now) ||
         !mira::perception::can_reuse(sample, live, request, started.monotonic, now.monotonic))

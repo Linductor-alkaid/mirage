@@ -7,6 +7,7 @@
 #include <kairo/executor.hpp>
 #include <mirage/integration/continuous_desktop_session.hpp>
 #include <mirage/integration/fake_visual_backend.hpp>
+#include <mirage/integration/mira_environment_binding.hpp>
 #include <mirage/integration/visual_observation_pipeline.hpp>
 #include <thread>
 
@@ -235,6 +236,42 @@ class Raw final : public d::DesktopCaptureSession {
         return {true, false, std::move(image), {}};
     }
 };
+void resident_exact_pixels() {
+    Owner owner;
+    auto state = std::make_shared<SourceState>();
+    ResidentDesktopPerception resident([&](auto raw, auto options) {
+        return connect_layered_desktop(
+            owner.executor, std::move(raw), std::move(options),
+            [](const auto &image, const auto &, const auto &, const auto &, auto, auto,
+               std::uint64_t generation, const auto &) {
+                auto sample = recognized();
+                sample.source_epoch = generation;
+                sample.frame_sequence = image.source_sequence;
+                return sample;
+            }, 5s);
+    });
+    MiraEnvironmentBinding env(std::make_shared<mirage::testing::FakeDesktopEnvironment>());
+    env.bind_resident([&] { return resident.attach(false, {}); });
+    PerceptionSessionOptions options;
+    options.sample_period = 100ms;
+    MIRAGE_CHECK(resident.adopt(std::make_unique<Raw>(state), options));
+    auto chat = resident.attach(false, {});
+    mira::ObservationRequest query;
+    query.required.perception = 1;
+    auto ctx = mira::make_control_context();
+    ctx.session = mira::SessionId::generate();
+    MIRAGE_CHECK(until([&] { return bool(env.observe(query, ctx)); }));
+    const auto before = chat.feed->view();
+    MIRAGE_CHECK(!before.scene && before.recognition_deferred && before.recognized);
+    auto evidence = env.observe(query, ctx);
+    MIRAGE_CHECK(evidence && evidence.value().perception.front().value.label == "button" &&
+                 evidence.value().aggregate_span.normalized_end.monotonic == before.scene_observed_at);
+    state->intensity = 101;
+    MIRAGE_CHECK(until([&] { return chat.feed->view().frames >= before.frames + 2; }));
+    MIRAGE_CHECK(chat.feed->view().analyzed == before.analyzed);
+    MIRAGE_CHECK(!env.observe(query, ctx));
+    resident.stop();
+}
 struct Ocr final : m::OcrBackend {
     FakeOcrBackend identity;
     std::atomic<unsigned> calls{0}, cancelled{0};
@@ -989,6 +1026,7 @@ int main() {
     capture_owner_routes_real_regional_work_and_suppresses_equal_content();
     regional_gates_select_capabilities_without_renewing_full_baseline();
     actual_regional_backend_execution_preserves_global_state();
+    resident_exact_pixels();
     independent_baselines_age_media_and_cancel();
     confirmed_recognition_seeds_live_cv_tracking();
     production_pipeline_cv_progresses_during_ocr_and_preserves_history();

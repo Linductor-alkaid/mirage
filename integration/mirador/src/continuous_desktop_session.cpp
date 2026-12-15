@@ -5,6 +5,7 @@
 #include <cmath>
 #include <cstring>
 #include <kairo/comm.hpp>
+#include <mira/event_store.hpp>
 #include <mira/model_digest.hpp>
 #include <mirador/resize.hpp>
 #include <mirador/status.hpp>
@@ -48,6 +49,7 @@ struct Core {
     kairo::comm::LatestMailbox<desktop::WindowGeometry> focus{"task-perception-focus"};
     kairo::comm::MpscChannel<Command> commands{{.capacity = 64, .name = "task-perception-ack"}};
     std::uint64_t capture_pause = 0, scene_pause = 0, scene_sequence = 0;
+    std::shared_ptr<const RecognizedFrame> recognized;
     detail::PerceptionJournal journal; // capture worker is its sole owner
     std::uint64_t frames = 0, analyzed = 0, skipped = 0, failed = 0, deferred = 0;
     bool valid() const {
@@ -62,6 +64,9 @@ struct Core {
         auto view = journal.view();
         view.scene_source_sequence = scene_sequence;
         view.scene_pause = scene_pause;
+        if (recognized && recognized->gap == view.scene_gap &&
+            recognized->scene.context_revision == view.source_epoch)
+            view.recognized = recognized;
         view.state = state;
         view.error = std::move(error);
         view.frames = frames;
@@ -175,9 +180,10 @@ bool same_focus(const std::optional<desktop::WindowGeometry> &a,
     return a.has_value() == b.has_value() &&
            (!a || (a->x == b->x && a->y == b->y && a->width == b->width && a->height == b->height));
 }
-void layered_sample(const std::shared_ptr<Core> &c, desktop::ImageFrame analysis, int source_width,
-                    int source_height, std::optional<desktop::WindowGeometry> focus,
+void layered_sample(const std::shared_ptr<Core> &c, desktop::ImageFrame analysis,
+                    const desktop::ImageFrame &raw, std::optional<desktop::WindowGeometry> focus,
                     Clock::time_point captured_at, const desktop::CancelToken &cancel) {
+    const int source_width = raw.width, source_height = raw.height;
     // Platform focus can be partly outside a resized source. Intersect before
     // passing a trusted in-image ROI to the recognition dispatcher.
     if (focus) {
@@ -199,6 +205,7 @@ void layered_sample(const std::shared_ptr<Core> &c, desktop::ImageFrame analysis
         (void)c->recognition->invalidate();
         c->sampler->reset();
         c->journal.clear();
+        c->recognized.reset();
         c->last_submitted_work.reset();
         c->analysis_error.clear();
         c->source_width = source_width;
@@ -214,6 +221,7 @@ void layered_sample(const std::shared_ptr<Core> &c, desktop::ImageFrame analysis
     };
     context.deadline = Clock::now() + std::chrono::milliseconds(100);
     if (auto result = c->recognition->take()) {
+        c->recognized.reset();
         using Kind = detail::ContinuousRecognitionHost::Result::Kind;
         if (result->kind == Kind::completed && result->sample.recognition &&
             result->sample.recognition->roi && result->input->work.roi) {
@@ -269,6 +277,14 @@ void layered_sample(const std::shared_ptr<Core> &c, desktop::ImageFrame analysis
             append_observation(c, result->sample, original.image, original.image.width,
                                original.image.height, original.source_width, original.source_height,
                                original.sampling_sequence, original.captured_at);
+            if (seeded && !original.raw_digest.empty() && !original.focus &&
+                c->scene_sequence == original.image.source_sequence) {
+                auto snapshot = c->journal.view();
+                if (snapshot.scene && snapshot.scene_observed_at == original.captured_at)
+                    c->recognized = std::make_shared<RecognizedFrame>(RecognizedFrame{
+                        std::move(*snapshot.scene), original.raw_digest, source_width,
+                        source_height, original.raw_stride, snapshot.scene_gap});
+            }
         } else if (result->kind == Kind::cancelled || result->sample.skipped)
             ++c->skipped;
         else {
@@ -315,6 +331,10 @@ void layered_sample(const std::shared_ptr<Core> &c, desktop::ImageFrame analysis
                                    same_focus(c->last_submitted_work->roi, probe.work.roi);
     if (probe.recognize && !duplicate_pending && !cancel.cancelled()) {
         detail::ContinuousRecognitionHost::Input input;
+        if (!probe.work.roi && !focus && raw.source_sequence) {
+            input.raw_digest = mira::digest_bytes(std::as_bytes(std::span(raw.pixels))).to_string();
+            input.raw_stride = raw.stride;
+        }
         input.image = std::move(analysis);
         input.source_width = source_width;
         input.source_height = source_height;
@@ -387,6 +407,7 @@ desktop::CaptureOutcome sample(const std::shared_ptr<Core> &c, const desktop::Ca
         return {false, true, {}, {"cancelled", "capture host stopped or timed out"}};
     }
     if (!captured.ok) {
+        c->recognized.reset();
         if (c->valid() && c->paused.load()) {
             ++c->skipped;
             c->publish("paused");
@@ -436,7 +457,7 @@ desktop::CaptureOutcome sample(const std::shared_ptr<Core> &c, const desktop::Ca
                                       std::max(1, int(raw_focus.height * sy))};
     }
     if (c->recognition) {
-        layered_sample(c, std::move(analysis), captured.frame.width, captured.frame.height, roi,
+        layered_sample(c, std::move(analysis), captured.frame, roi,
                        captured_at, cancel);
         return captured;
     }
@@ -504,6 +525,7 @@ class Feed final : public DesktopPerceptionFeed {
         (void)c->reports.try_load(v);
         if (c->paused.load() || v.scene_pause != c->pause_serial.load()) {
             v.scene_source_sequence = 0;
+            v.recognized.reset();
         }
         if (c->recognition && c->paused.load()) {
             v.scene.reset();

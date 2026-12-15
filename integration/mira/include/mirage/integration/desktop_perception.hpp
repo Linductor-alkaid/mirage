@@ -100,6 +100,15 @@ struct PerceptionAttention {
     std::uint64_t entity = 0, instance_generation = 0, content_revision = 0;
     std::vector<PerceptionAttentionTarget> targets; // DEC-131: at most four, objects mode only.
 };
+// An asynchronous full-frame recognition is historical until the binding
+// checks its raw image digest against the authorized immutable latest frame.
+struct RecognizedFrame {
+    desktop::VisualSceneDelta scene;
+    std::string digest;
+    int width = 0, height = 0;
+    std::size_t stride = 0;
+    std::uint64_t gap = 0;
+};
 struct PerceptionView {
     std::string state = "starting", error;
     std::uint64_t newest = 0, oldest = 0, dropped = 0, filtered = 0, source_epoch = 0;
@@ -119,6 +128,7 @@ struct PerceptionView {
     std::optional<desktop::VisualSceneDelta> scene;
     std::string scene_error;
     std::chrono::steady_clock::time_point scene_observed_at{};
+    std::shared_ptr<const RecognizedFrame> recognized;
     // Physical capture identity, separate from recognition and event counters.
     std::uint64_t scene_source_sequence = 0, scene_pause = 0, scene_gap = 0;
     // Weak handles prevent old mailbox generations from pinning retired pixels.

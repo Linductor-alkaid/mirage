@@ -21,6 +21,8 @@ class ContinuousRecognitionHost {
         std::optional<desktop::WindowGeometry> focus;
         desktop::CancelToken cancel;
         PerceptionRecognitionWork work;
+        std::string raw_digest;
+        std::size_t raw_stride = 0;
     };
     // Capture provenance is available BEFORE invoking OCR/fusion, so the
     // adapter can preserve the original timestamp in Mirador Frame/WorkPlan.
