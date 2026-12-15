@@ -47,7 +47,7 @@ def main():
         gallery.append(f'<section><h2>{html.escape(name)}</h2><p>{len(refs)} fused regions; one real YOLO call</p>'
                        f'<div><img src="{relative}/raw.png"><img src="{relative}/marked.png"></div></section>')
     form = json.loads((a.root / a.results_dir / 'form-light/report.json').read_text())
-    annotations = json.loads((repo / 'third_party/mirador/integrations/detector_yolo/eval/annotations.json').read_text())
+    annotations = json.loads((repo / 'third_party/mira/third_party/mirador/integrations/detector_yolo/eval/annotations.json').read_text())
     ox, oy, _, _ = form['image_geometry']
     coordinates, used = [], set()
     for target in annotations['ui-form-light']['targets']:

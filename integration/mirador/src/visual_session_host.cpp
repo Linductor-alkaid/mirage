@@ -9,7 +9,7 @@
 
 #include <mirador/crop.hpp>
 #include <mirador/evidence.hpp>
-#include <mirador/perception_session.hpp>
+#include <mira/adapters/mirador/visual_session.hpp>
 #include <mirador/status.hpp>
 
 #include <mirage/integration/visual_frame.hpp>
@@ -157,24 +157,19 @@ mirador::Result<mirador::ImageBuffer> crop_patch(const mirador::Frame &frame,
 /// through the lock (AGENTS.md rule 4).
 struct detail::VisualSessionCore {
     VisualSessionCore(std::string host_source_id, VisualSessionConfig host_config,
-                      mirador::PerceptionSession perception_session,
-                      VisualTemplateIndex template_index,
-                      std::optional<mirador::ContinuousPerception> continuous_state)
+                      mira::perception::VisualSession perception, VisualTemplateIndex template_index)
         : source_id(std::move(host_source_id)), config(std::move(host_config)),
-          session(std::move(perception_session)), templates(std::move(template_index)),
-          coordinator(std::move(continuous_state)) {}
+          vision(std::move(perception)), templates(std::move(template_index)) {}
 
     std::unique_ptr<VisualSessionCore> image_core, background_core;
     const std::string source_id;
     const VisualSessionConfig config;
     /// Only ever touched on the worker thread: one session, one scheduling
     /// context (DEC-016 decision 4).
-    mirador::PerceptionSession session;
+    mira::perception::VisualSession vision;
     /// The template index shares the session's serial context (plan item
     /// `M3-04`); it dies with the core when the host stops.
     VisualTemplateIndex templates;
-    /// Experimental coordination remains on this same worker. It stores no pixels.
-    std::optional<mirador::ContinuousPerception> coordinator;
     // DEC-123: worker-only state, private Experimental dependency boundary.
     detail::VisualObjectTracking tracking;
     std::uint64_t tracking_policy_revision = 0;
@@ -313,18 +308,14 @@ mirador::Result<bool> prepare_continuous(detail::VisualSessionCore &core,
     if (input.attention.conditions.size() > static_cast<std::size_t>(limits.max_focus_conditions))
         return mirador::Status{mirador::ErrorCode::kBudgetExceeded,
                                "attention condition cap exceeded"};
-    auto &coordinator = *core.coordinator;
+    auto &coordinator = *core.vision.continuous();
     const auto previous_policy = coordinator.policy_revision();
     if (const auto applied = coordinator.set_attention_policy(input.attention); !applied)
         return applied.status();
     const bool new_source = core.source_revision != input.source_revision;
     if (new_source && core.source_revision != 0) {
-        auto session = mirador::PerceptionSession::create(
-            {core.source_id, core.config.frame_cache_bytes, core.config.result_cache_bytes});
-        if (!session)
-            return session.status();
-        core.session = session.take_value();
-        (void)coordinator.notify_source_reset();
+        if (auto reset = core.vision.reset_source(); !reset)
+            return reset.status();
     }
     if (new_source) {
         core.last_analyzed_frame = 0;
@@ -420,29 +411,29 @@ void execute_query(detail::VisualSessionCore &core, RequestState &state) {
     if (interrupted())
         return;
     if (query.attention) {
-        const auto previous = core.coordinator->policy_revision();
-        auto applied = core.coordinator->set_attention_policy(*query.attention);
+        const auto previous = core.vision.continuous()->policy_revision();
+        auto applied = core.vision.continuous()->set_attention_policy(*query.attention);
         if (!applied) {
             settle_failed(state, applied.status());
             return;
         }
-        if (previous != core.coordinator->policy_revision())
+        if (previous != core.vision.continuous()->policy_revision())
             core.background_baseline.reset();
     }
     // Bounded synchronous commit: queries do not advance observations. Once a
     // policy has applied / a drain can happen, late cancellation cannot discard it.
     VisualContinuousQueryView view;
     view.source_revision = core.source_revision;
-    view.source_epoch = core.coordinator->source_epoch();
-    view.policy_revision = core.coordinator->policy_revision();
+    view.source_epoch = core.vision.continuous()->source_epoch();
+    view.policy_revision = core.vision.continuous()->policy_revision();
     view.last_analyzed_frame = core.last_analyzed_frame;
     if (core.last_analyzed_at)
         view.analysis_age = std::chrono::steady_clock::now() - *core.last_analyzed_at;
-    view.temporal = core.coordinator->query_temporal_state();
-    view.focus = core.coordinator->query_focus_states();
+    view.temporal = core.vision.continuous()->query_temporal_state();
+    view.focus = core.vision.continuous()->query_focus_states();
     if (query.drain_events)
-        view.events = core.coordinator->drain_events().take_value();
-    view.coordination_owned_bytes = core.coordinator->coordination_owned_bytes();
+        view.events = core.vision.continuous()->drain_events().take_value();
+    view.coordination_owned_bytes = core.vision.continuous()->coordination_owned_bytes();
     view.state_owned_bytes =
         state_owned_bytes(view.temporal, view.focus, view.events ? &*view.events : nullptr);
     VisualAnalysisResult result;
@@ -464,7 +455,7 @@ plan_spatial(detail::VisualSessionCore &core, const VisualAnalysisRequest &reque
     unobserved.coordinate_space = mirador::CoordinateSpaceId::kOriented;
     unobserved.regions = std::move(fused.value().regions);
     unobserved.change = change;
-    auto planned = core.coordinator->plan_attention(unobserved, request.frame,
+    auto planned = core.vision.continuous()->plan_attention(unobserved, request.frame,
                                                     request.continuous->importance, context);
     if (!planned)
         return planned.status();
@@ -523,7 +514,7 @@ void execute_sample(detail::VisualSessionCore &core, RequestState &state,
     };
     if (interrupted())
         return;
-    if (!core.coordinator || !core.background_baseline || !core.last_analyzed_frame ||
+    if (!core.vision.continuous() || !core.background_baseline || !core.last_analyzed_frame ||
         core.source_revision != input.source_revision ||
         request.frame.sequence <= core.last_continuous_sequence ||
         request.frame.image.width != core.last_width ||
@@ -532,11 +523,11 @@ void execute_sample(detail::VisualSessionCore &core, RequestState &state,
         request.analysis_policy_revision != core.background_baseline->policy_revision ||
         !core.importance || *core.importance != input.importance || core.spatial_mode ||
         core.evidence_digest == 0 || core.evidence_digest != input.full_frame_evidence_digest ||
-        !core.coordinator->has_attention_policy() ||
+        !core.vision.continuous()->has_attention_policy() ||
         input.attention.conditions.size() >
             static_cast<std::size_t>(core.config.continuous->max_focus_conditions) ||
         !query_policy_fits(input.attention, *core.config.continuous) ||
-        core.coordinator->attention_policy() != input.attention) {
+        core.vision.continuous()->attention_policy() != input.attention) {
         settle_rejected(state, "CV sample requires matching completed full-frame bootstrap");
         return;
     }
@@ -566,7 +557,7 @@ void execute_sample(detail::VisualSessionCore &core, RequestState &state,
     VisualAnalysisResult result;
     result.change = adjacent.take_value();
     result.sampled = VisualAnalysisResult::SampledFrame{
-        core.source_revision, core.coordinator->source_epoch(), request.frame.sequence,
+        core.source_revision, core.vision.continuous()->source_epoch(), request.frame.sequence,
         request.analysis_policy_revision, request.frame.timestamp};
     result.sampling_baseline_sequence = baseline.sequence;
     result.admission_change = cumulative.take_value();
@@ -574,13 +565,13 @@ void execute_sample(detail::VisualSessionCore &core, RequestState &state,
     result.cache_stats.background_signature_bytes =
         core.background_baseline->signature.thumbnail.byte_size();
     result.cache_stats.sampling_signature_bytes = signature.value().thumbnail.byte_size();
-    result.cache_stats.frame_cache_bytes = core.session.frame_cache().byte_size();
-    result.cache_stats.frame_cache_entries = core.session.frame_cache().entry_count();
-    result.cache_stats.result_cache_bytes = core.session.result_cache().byte_size();
-    result.cache_stats.result_cache_entries = core.session.result_cache().entry_count();
+    result.cache_stats.frame_cache_bytes = core.vision.compute().frame_cache().byte_size();
+    result.cache_stats.frame_cache_entries = core.vision.compute().frame_cache().entry_count();
+    result.cache_stats.result_cache_bytes = core.vision.compute().result_cache().byte_size();
+    result.cache_stats.result_cache_entries = core.vision.compute().result_cache().entry_count();
     result.cache_stats.template_index_bytes = core.templates.byte_size();
     result.cache_stats.template_index_entries = core.templates.entry_count();
-    result.cache_stats.continuous_coordination_bytes = core.coordinator->coordination_owned_bytes();
+    result.cache_stats.continuous_coordination_bytes = core.vision.continuous()->coordination_owned_bytes();
     result.outcome.kind = VisualAnalysisOutcome::Kind::kSampled;
     result.outcome.message = "CV sampled; recognition and semantic state not advanced";
     if (interrupted())
@@ -595,7 +586,7 @@ void execute_sample(detail::VisualSessionCore &core, RequestState &state,
         }
         result.tracking = tracked.take_value();
         map_tracks(*result.tracking, cv_frame.image, request.frame.image);
-        result.tracking->source_epoch = core.coordinator->source_epoch();
+        result.tracking->source_epoch = core.vision.continuous()->source_epoch();
     }
     if (interrupted()) {
         core.tracking.reset();
@@ -640,7 +631,7 @@ void execute(detail::VisualSessionCore &core, RequestState &state) {
         VisualAnalysisResult result;
         if (request.run_ocr) {
             auto text =
-                core.session.run_ocr(request.frame, core.config.ocr_backend, request.ocr, context);
+                core.vision.compute().run_ocr(request.frame, core.config.ocr_backend, request.ocr, context);
             if (!text) {
                 settle_failed(state, text.status());
                 return;
@@ -653,7 +644,7 @@ void execute(detail::VisualSessionCore &core, RequestState &state) {
             }
         }
         if (request.run_detector) {
-            auto detections = core.session.run_detector(request.frame, core.config.detector_backend,
+            auto detections = core.vision.compute().run_detector(request.frame, core.config.detector_backend,
                                                         request.detector, context);
             if (!detections) {
                 settle_failed(state, detections.status());
@@ -674,10 +665,10 @@ void execute(detail::VisualSessionCore &core, RequestState &state) {
             return;
         }
         result.outcome.kind = VisualAnalysisOutcome::Kind::kCompleted;
-        result.cache_stats.frame_cache_bytes = core.session.frame_cache().byte_size();
-        result.cache_stats.frame_cache_entries = core.session.frame_cache().entry_count();
-        result.cache_stats.result_cache_bytes = core.session.result_cache().byte_size();
-        result.cache_stats.result_cache_entries = core.session.result_cache().entry_count();
+        result.cache_stats.frame_cache_bytes = core.vision.compute().frame_cache().byte_size();
+        result.cache_stats.frame_cache_entries = core.vision.compute().frame_cache().entry_count();
+        result.cache_stats.result_cache_bytes = core.vision.compute().result_cache().byte_size();
+        result.cache_stats.result_cache_entries = core.vision.compute().result_cache().entry_count();
         result.cache_stats.template_index_bytes = core.templates.byte_size();
         result.cache_stats.template_index_entries = core.templates.entry_count();
         if (core.background_baseline)
@@ -686,9 +677,9 @@ void execute(detail::VisualSessionCore &core, RequestState &state) {
         if (core.sampling_baseline)
             result.cache_stats.sampling_signature_bytes =
                 core.sampling_baseline->signature.thumbnail.byte_size();
-        if (core.coordinator)
+        if (core.vision.continuous())
             result.cache_stats.continuous_coordination_bytes =
-                core.coordinator->coordination_owned_bytes();
+                core.vision.continuous()->coordination_owned_bytes();
         settle(state, std::move(result));
         return;
     }
@@ -757,12 +748,12 @@ void execute(detail::VisualSessionCore &core, RequestState &state) {
         } else {
             return false;
         }
-        if (core.coordinator)
+        if (core.vision.continuous())
             result.snapshot.reset();
         settle(state, std::move(result));
         return true;
     };
-    if (core.coordinator) {
+    if (core.vision.continuous()) {
         if (interrupted())
             return;
         const auto prepared = prepare_continuous(core, request);
@@ -843,7 +834,7 @@ void execute(detail::VisualSessionCore &core, RequestState &state) {
             return;
         }
         mirador::Result<mirador::ChangeReport> change =
-            core.session.analyze_change(cv.value(), {}, context);
+            core.vision.compute().analyze_change(cv.value(), {}, context);
         if (!change.ok()) {
             result.outcome = map_status(change.status());
             settle(state, std::move(result));
@@ -913,15 +904,15 @@ void execute(detail::VisualSessionCore &core, RequestState &state) {
                     core.sampling_baseline->signature.thumbnail.byte_size();
             result.outcome.kind = VisualAnalysisOutcome::Kind::kSkippedUnchanged;
             result.outcome.message = "unchanged background screen; no current analysis evidence";
-            result.cache_stats.frame_cache_bytes = core.session.frame_cache().byte_size();
-            result.cache_stats.frame_cache_entries = core.session.frame_cache().entry_count();
-            result.cache_stats.result_cache_bytes = core.session.result_cache().byte_size();
-            result.cache_stats.result_cache_entries = core.session.result_cache().entry_count();
+            result.cache_stats.frame_cache_bytes = core.vision.compute().frame_cache().byte_size();
+            result.cache_stats.frame_cache_entries = core.vision.compute().frame_cache().entry_count();
+            result.cache_stats.result_cache_bytes = core.vision.compute().result_cache().byte_size();
+            result.cache_stats.result_cache_entries = core.vision.compute().result_cache().entry_count();
             result.cache_stats.template_index_bytes = core.templates.byte_size();
             result.cache_stats.template_index_entries = core.templates.entry_count();
-            if (core.coordinator)
+            if (core.vision.continuous())
                 result.cache_stats.continuous_coordination_bytes =
-                    core.coordinator->coordination_owned_bytes();
+                    core.vision.continuous()->coordination_owned_bytes();
             settle(state, std::move(result));
             return;
         }
@@ -944,7 +935,7 @@ void execute(detail::VisualSessionCore &core, RequestState &state) {
                 ocr.roi = work.roi;
                 ocr.roi_space = work.space;
                 auto regions =
-                    core.session.run_ocr(request.frame, core.config.ocr_backend, ocr, context);
+                    core.vision.compute().run_ocr(request.frame, core.config.ocr_backend, ocr, context);
                 if (!regions) {
                     fail_result(result, regions.status());
                     settle(state, std::move(result));
@@ -966,7 +957,7 @@ void execute(detail::VisualSessionCore &core, RequestState &state) {
                 auto detector = request.detector;
                 detector.roi = work.roi;
                 detector.roi_space = work.space;
-                auto regions = core.session.run_detector(
+                auto regions = core.vision.compute().run_detector(
                     request.frame, core.config.detector_backend, detector, context);
                 if (!regions) {
                     fail_result(result, regions.status());
@@ -1059,7 +1050,7 @@ void execute(detail::VisualSessionCore &core, RequestState &state) {
             budgeted.finalize_reserve = request.ocr_budget->finalize_reserve;
             budgeted.priorities = request.ocr_budget->priorities;
             budgeted.priority_space = request.ocr_budget->priority_space;
-            mirador::Result<mirador::BudgetedOcrReport> report = core.session.run_ocr_budgeted(
+            mirador::Result<mirador::BudgetedOcrReport> report = core.vision.compute().run_ocr_budgeted(
                 request.frame, core.config.budgeted_ocr_backend, budgeted, context);
             if (!report.ok()) {
                 result.outcome = map_status(report.status());
@@ -1090,7 +1081,7 @@ void execute(detail::VisualSessionCore &core, RequestState &state) {
             result.ocr_batch = std::move(diagnostics);
         } else {
             mirador::Result<std::vector<mirador::TextRegion>> regions =
-                core.session.run_ocr(request.frame, core.config.ocr_backend, request.ocr, context);
+                core.vision.compute().run_ocr(request.frame, core.config.ocr_backend, request.ocr, context);
             if (!regions.ok()) {
                 result.outcome = map_status(regions.status());
                 settle(state, std::move(result));
@@ -1121,7 +1112,7 @@ void execute(detail::VisualSessionCore &core, RequestState &state) {
                 per_region.roi = to_rectf(roi);
                 per_region.roi_space = mirador::CoordinateSpaceId::kOriented;
                 mirador::Result<std::vector<mirador::DetectionRegion>> regions =
-                    core.session.run_detector(request.frame, core.config.detector_backend,
+                    core.vision.compute().run_detector(request.frame, core.config.detector_backend,
                                               per_region, context);
                 if (!regions.ok()) {
                     fail_result(result, regions.status());
@@ -1135,7 +1126,7 @@ void execute(detail::VisualSessionCore &core, RequestState &state) {
             }
         } else {
             mirador::Result<std::vector<mirador::DetectionRegion>> regions =
-                core.session.run_detector(request.frame, core.config.detector_backend,
+                core.vision.compute().run_detector(request.frame, core.config.detector_backend,
                                           request.detector, context);
             if (!regions.ok()) {
                 result.outcome = map_status(regions.status());
@@ -1206,7 +1197,7 @@ void execute(detail::VisualSessionCore &core, RequestState &state) {
         }
     }
     if (request.fuse) {
-        if (!core.coordinator && !request.display_transform) {
+        if (!core.vision.continuous() && !request.display_transform) {
             fail_result(result, mirador::ErrorCode::kInvalidArgument,
                         "fusion requires the kOriented -> kDisplay display transform (DEC-016)");
             settle(state, std::move(result));
@@ -1267,13 +1258,13 @@ void execute(detail::VisualSessionCore &core, RequestState &state) {
         mirador::FusionOptions options;
         // Legacy display facts and opt-in image-space background observations
         // are separate host configurations. No guessed display transform.
-        options.target_space = core.coordinator ? mirador::CoordinateSpaceId::kOriented
+        options.target_space = core.vision.continuous() ? mirador::CoordinateSpaceId::kOriented
                                                 : mirador::CoordinateSpaceId::kDisplay;
         if (core.config.continuous)
             options.max_regions = core.config.continuous->max_entities;
         options.display_transform = request.display_transform;
         mirador::Result<mirador::SemanticSnapshot> fused =
-            core.session.fuse(request.frame, evidence, options, context);
+            core.vision.compute().fuse(request.frame, evidence, options, context);
         if (!fused.ok()) {
             result.outcome = map_status(fused.status());
             settle(state, std::move(result));
@@ -1305,7 +1296,7 @@ void execute(detail::VisualSessionCore &core, RequestState &state) {
                 if (const std::optional<std::string> identity =
                         core.templates.identity_for(probe->entry_id)) {
                     const auto bounds =
-                        core.coordinator
+                        core.vision.continuous()
                             ? probe->bounds
                             : mirador::transform_rect(*request.display_transform, probe->bounds);
                     if (identity_stamped &&
@@ -1332,7 +1323,7 @@ void execute(detail::VisualSessionCore &core, RequestState &state) {
         result.snapshot = std::make_shared<const mirador::SemanticSnapshot>(std::move(enriched));
     }
 
-    if (core.coordinator) {
+    if (core.vision.continuous()) {
         const auto &limits = *core.config.continuous;
         mirador::RelationViewOptions relation_options;
         relation_options.expected_generation = result.snapshot->generation;
@@ -1348,7 +1339,7 @@ void execute(detail::VisualSessionCore &core, RequestState &state) {
         }
         if (interrupted())
             return;
-        auto plan = core.coordinator->plan_cycle(*result.snapshot, request.frame,
+        auto plan = core.vision.continuous()->plan_cycle(*result.snapshot, request.frame,
                                                  request.continuous->importance,
                                                  evidence_digest(*request.continuous), context);
         if (!plan) {
@@ -1388,7 +1379,7 @@ void execute(detail::VisualSessionCore &core, RequestState &state) {
                 }
                 tokens.push_back(binding.token);
             }
-            auto accepted = core.coordinator->accept_work(tokens, request.frame, context);
+            auto accepted = core.vision.continuous()->accept_work(tokens, request.frame, context);
             if (!accepted || !accepted.value().committed) {
                 result.snapshot.reset();
                 fail_result(result, accepted
@@ -1403,13 +1394,13 @@ void execute(detail::VisualSessionCore &core, RequestState &state) {
         // Commit point: completed evidence has been adopted (or the advisory
         // cycle completed). Do not discard drained events for a later cancel.
         // These bounded synchronous queries create no new asynchronous work.
-        output.temporal = core.coordinator->query_temporal_state();
-        output.focus = core.coordinator->query_focus_states();
-        output.events = core.coordinator->drain_events().take_value();
+        output.temporal = core.vision.continuous()->query_temporal_state();
+        output.focus = core.vision.continuous()->query_focus_states();
+        output.events = core.vision.continuous()->drain_events().take_value();
         output.source_revision = core.source_revision;
-        output.source_epoch = core.coordinator->source_epoch();
+        output.source_epoch = core.vision.continuous()->source_epoch();
         output.relation_owned_bytes = mirador::relation_view_owned_bytes(relations.value());
-        output.coordination_owned_bytes = core.coordinator->coordination_owned_bytes();
+        output.coordination_owned_bytes = core.vision.continuous()->coordination_owned_bytes();
         output.plan_owned_bytes = *plan_bytes + preliminary_bytes;
         output.relations = relations.take_value();
         output.cycle = plan.take_value();
@@ -1428,15 +1419,15 @@ void execute(detail::VisualSessionCore &core, RequestState &state) {
     }
 
     // ---- budget occupancy, read on the session's own scheduling context
-    result.cache_stats.frame_cache_bytes = core.session.frame_cache().byte_size();
-    result.cache_stats.frame_cache_entries = core.session.frame_cache().entry_count();
-    result.cache_stats.result_cache_bytes = core.session.result_cache().byte_size();
-    result.cache_stats.result_cache_entries = core.session.result_cache().entry_count();
+    result.cache_stats.frame_cache_bytes = core.vision.compute().frame_cache().byte_size();
+    result.cache_stats.frame_cache_entries = core.vision.compute().frame_cache().entry_count();
+    result.cache_stats.result_cache_bytes = core.vision.compute().result_cache().byte_size();
+    result.cache_stats.result_cache_entries = core.vision.compute().result_cache().entry_count();
     result.cache_stats.template_index_bytes = core.templates.byte_size();
     result.cache_stats.template_index_entries = core.templates.entry_count();
-    if (core.coordinator)
+    if (core.vision.continuous())
         result.cache_stats.continuous_coordination_bytes =
-            core.coordinator->coordination_owned_bytes();
+            core.vision.continuous()->coordination_owned_bytes();
 
     if (!continuous_result && interrupted())
         return;
@@ -1456,7 +1447,7 @@ void execute(detail::VisualSessionCore &core, RequestState &state) {
         result.cache_stats.sampling_signature_bytes =
             core.sampling_baseline->signature.thumbnail.byte_size();
     result.outcome.kind = VisualAnalysisOutcome::Kind::kCompleted;
-    if (core.coordinator) {
+    if (core.vision.continuous()) {
         core.last_analyzed_frame = request.frame.sequence;
         core.last_analyzed_at = std::chrono::steady_clock::now();
     }
@@ -1588,7 +1579,7 @@ bool VisualSessionHost::start(std::string &error) {
         error = "visual session source id must not be empty";
         return false;
     }
-    std::optional<mirador::ContinuousPerception> coordinator;
+    std::optional<mirador::ContinuousPerceptionOptions> continuous;
     if (config_.enable_background_session && !config_.enable_image_session) {
         lifecycle_.store(Lifecycle::New, std::memory_order_release);
         error = "background analysis requires an image companion";
@@ -1622,13 +1613,7 @@ bool VisualSessionHost::start(std::string &error) {
         options.max_relations = limits.max_relations;
         options.max_focus_conditions = limits.max_focus_conditions;
         options.max_events = limits.max_events;
-        auto created = mirador::ContinuousPerception::create(std::move(options));
-        if (!created) {
-            lifecycle_.store(Lifecycle::New, std::memory_order_release);
-            error = "continuous coordinator creation failed: " + created.status().message();
-            return false;
-        }
-        coordinator = created.take_value();
+        continuous = std::move(options);
     }
     std::set<std::string> asset_ids;
     std::size_t asset_bytes = 0;
@@ -1673,15 +1658,14 @@ bool VisualSessionHost::start(std::string &error) {
     options.source_id = source_id_;
     options.frame_cache_bytes = config_.frame_cache_bytes;
     options.result_cache_bytes = config_.result_cache_bytes;
-    mirador::Result<mirador::PerceptionSession> session =
-        mirador::PerceptionSession::create(std::move(options));
+    auto session = mira::perception::VisualSession::create(std::move(options), std::move(continuous));
     if (!session.ok()) {
         lifecycle_.store(Lifecycle::New, std::memory_order_release);
         error = "perception session creation failed: " + session.status().message();
         return false;
     }
     auto core = std::make_shared<detail::VisualSessionCore>(
-        source_id_, config_, session.take_value(), templates.take_value(), std::move(coordinator));
+        source_id_, config_, session.take_value(), templates.take_value());
     if (config_.enable_image_session) {
         for (unsigned companion = 0; companion < (config_.enable_background_session ? 2u : 1u);
              ++companion) {
@@ -1698,8 +1682,6 @@ bool VisualSessionHost::start(std::string &error) {
             image_config.template_assets.clear();
             image_config.frame_cache_bytes = 1 << 20;
             image_config.result_cache_bytes = 2 << 20;
-            auto image_session = mirador::PerceptionSession::create(
-                {source_id_, image_config.frame_cache_bytes, image_config.result_cache_bytes});
             auto image_templates = VisualTemplateIndex::create(image_config.templates);
             mirador::ContinuousPerceptionOptions image_options;
             image_options.source_id = source_id_;
@@ -1708,8 +1690,10 @@ bool VisualSessionHost::start(std::string &error) {
             image_options.max_relations = 1024;
             image_options.max_focus_conditions = 16;
             image_options.max_events = 256;
-            auto image_coordinator = mirador::ContinuousPerception::create(image_options);
-            if (!image_session || !image_templates || !image_coordinator) {
+            auto image_session = mira::perception::VisualSession::create(
+                {source_id_, image_config.frame_cache_bytes, image_config.result_cache_bytes},
+                std::move(image_options));
+            if (!image_session || !image_templates) {
                 lifecycle_.store(Lifecycle::New, std::memory_order_release);
                 error = "image companion state creation failed";
                 return false;
@@ -1717,7 +1701,7 @@ bool VisualSessionHost::start(std::string &error) {
             auto &companion_core = companion == 0 ? core->image_core : core->background_core;
             companion_core = std::make_unique<detail::VisualSessionCore>(
                 source_id_, std::move(image_config), image_session.take_value(),
-                image_templates.take_value(), image_coordinator.take_value());
+                image_templates.take_value());
         }
     }
     kairo::BlockingWorkerSpec spec;

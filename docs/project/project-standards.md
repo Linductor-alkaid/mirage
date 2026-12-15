@@ -314,17 +314,17 @@ API、持久化格式、事件 schema 或兼容性承诺；核心契约；安全
 
 ### 9.1 定位与锁定
 
-Mirage 的直接依赖只有两个 pinned 仓库：
+DEC-160 调整感知依赖归属，UI 依赖仍按 DEC-033 锁定。
 
 - **mira**（`third_party/mira`，C++20 Agent Runtime）：Mirage 的 Agent Harness Core。
   其内嵌的 `third_party/mira/third_party/kairo`（C++20 并发与生命周期库）是项目唯一
   的并发基础设施，Mirage 不单独 pin 第二份 Executor。
-- **mirador**（`third_party/mirador`，C++20 视觉基础设施）：桌面视觉信息的 OCR、检测、
+- **mirador**（`third_party/mira/third_party/mirador`，C++20 视觉基础设施）：桌面视觉信息的 OCR、检测、
   几何与视觉 Cache 能力来源。
 
 锁定方式为 **Git submodule + 锁文件**：`.gitmodules` 声明 `third_party/mira` 与
-`third_party/mirador`；`dependencies.lock.json` 记录 source、精确 commit、版本号、
-许可证及许可文件路径，并登记关键的嵌套 pin（kairo、mbedtls、googletest）；
+`third_party/eui-neo`；`dependencies.lock.json` 记录 source、精确 commit、版本号、
+许可证及许可文件路径，并登记关键的嵌套 pin（kairo、mbedtls、mirador、googletest）；
 `cmake/MirageDependencies.cmake` 在 configure 时校验 commit，并按
 `MIRAGE_FETCH_DEPENDENCIES` 决定是否自动同步缺失的子模块（`OFF` 为只校验路径，供
 离线/CI 构建使用）。嵌套 pin 与父仓库 HEAD 记录的 gitlink 不一致时 configure 失败。
@@ -359,7 +359,7 @@ Executor（mira 交付、随其传递引入的并发能力组件）的定位与�
 
 ### 9.4 能力缺口与反馈台账
 
-Mirage 的直接依赖只有 pinned `mira` 与 `mirador`；executor（含于 mira）经 mira 传递
+Mirage 的 Agent 依赖为 pinned `mira`，由其锁定 `mirador`；executor（含于 mira）经 mira 传递
 引入（见第 9.1 节）。不得为了绕过依赖的能力边界而静默引入另一套并发或生命周期设施。
 当确认依赖无法满足合理需求时，必须执行以下流程：
 

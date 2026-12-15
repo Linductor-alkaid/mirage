@@ -60,14 +60,9 @@ mirage_resolve_pinned_dependencies()
 # milestone needs real model-gateway transport (DEC-002).
 set(MIRA_BUILD_TESTS OFF CACHE BOOL "" FORCE)
 set(MIRA_WITH_MBEDTLS "${MIRAGE_WITH_MIRA_MBEDTLS}" CACHE BOOL "" FORCE)
+set(MIRADOR_BUILD_INTEGRATIONS "${MIRAGE_WITH_PPOCR}" CACHE BOOL "" FORCE)
 add_subdirectory(third_party/mira EXCLUDE_FROM_ALL)
 include(MirageKairoConsumer)
-
-set(MIRADOR_BUILD_TESTS OFF CACHE BOOL "" FORCE)
-set(MIRADOR_BUILD_BENCHMARKS OFF CACHE BOOL "" FORCE)
-set(MIRADOR_BUILD_EXAMPLES OFF CACHE BOOL "" FORCE)
-set(MIRADOR_BUILD_INTEGRATIONS "${MIRAGE_WITH_PPOCR}" CACHE BOOL "" FORCE)
-add_subdirectory(third_party/mirador EXCLUDE_FROM_ALL)
 
 # ---- Mirage targets ----------------------------------------------------------
 add_subdirectory(desktop)

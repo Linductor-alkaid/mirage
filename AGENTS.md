@@ -39,7 +39,7 @@ Mirage 是基于 Mira 构建的 Linux / Windows 桌面端产品，为 Mira 提�
 
 ## 并发与生命周期：使用 mira 交付的 kairo（Executor）能力
 
-Mirage 的核心直接依赖为 pinned `mira` 与 `mirador`；UI 专用依赖 `eui-neo`（dev 完整提交锁定）由维护者明确授权，边界见 DEC-033，不使用其 async/network/audio 承载业务并发。executor 是 mira 交付、随其传递引入
+Mirage 的核心直接依赖为 pinned `mira`，由其锁定 `mirador`；UI 专用依赖 `eui-neo`（dev 完整提交锁定）由维护者明确授权，边界见 DEC-033，不使用其 async/network/audio 承载业务并发。executor 是 mira 交付、随其传递引入
 的并发能力组件（`third_party/mira/third_party/kairo`，上游 v0.6.0 起由 Executor 更名而来，下称 kairo），不是独立的
 第三个依赖：Mirage 通过 pinned mira 使用其能力管理所有并发任务和运行生命周期，不自建、
 不单独 pin 第二份 Executor。集成时以其公开头文件、
@@ -102,7 +102,7 @@ Mirage 的功能优先复用 pinned `mira` 与 `mirador` 已交付的对应能�
   见 `third_party/mira/docs/api/`。
 - JSON 编解码 → mira 的 `mira/json.hpp`。
 - 视觉感知（变化检测、OCR / 检测后处理、证据融合、SoM 渲染等）→ mirador 对应模块，
-  以其公开头文件与 `third_party/mirador/docs/`（design、decisions）为准。
+  以其公开头文件与 `third_party/mira/third_party/mirador/docs/`（design、decisions）为准。
 - Mirage 产品特有面（本地 IPC、桌面 Provider、权限判定、产品状态持久化等）由 Mirage
   自研，但实现前必须先核对 mira / mirador 公开 API，确认依赖确无对应能力后再自研。
 
@@ -120,7 +120,7 @@ capability card，不读取无关卡片或实现源码：
 
 ## 依赖能力缺口与反馈台账
 
-Mirage 的核心直接依赖为 pinned `mira` 与 `mirador`，另有 UI 专用 `eui-neo`（DEC-033）；kairo（含于 mira，前名 executor）经 mira 传递引入。
+Mirage 的核心直接依赖为 pinned `mira`，由其锁定 `mirador`，另有 UI 专用 `eui-neo`（DEC-033）；kairo（含于 mira，前名 executor）经 mira 传递引入。
 不得为了绕过依赖的能力边界而静默引入另一套并发或生命周期设施。当确认 mira / mirador 无法
 满足 Mirage 的合理需求时，必须按工程规范第 9.4 节执行反馈流程：
 
@@ -180,7 +180,7 @@ Commit、分支、MR、评审与合并必须遵循工程规范第 10 节。要�
   未执行测试不得填写"测试通过"。
 - 提交前检查 `git status` / `git diff` / `git diff --cached`：不包含无关格式化、临时 Debug
   代码、运行日志、编译产物、IDE 文件、大文件和敏感信息；不把无关工作树改动带入提交。
-  `third_party/mira`、`third_party/mirador`、`third_party/eui-neo` 只能以 submodule 指针变更进入提交，且必须与
+  `third_party/mira`、`third_party/mira/third_party/mirador`、`third_party/eui-neo` 只能以 submodule 指针变更进入提交，且必须与
   `dependencies.lock.json` 同步更新。
 - `user.name` 与 `user.email` 必须是提交者本人，严禁使用他人身份提交。
 - Agent 可以在需要触发或验证 CI 时创建范围化 commit 并以普通非 force 方式 push 当前工作
