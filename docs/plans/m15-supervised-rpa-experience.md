@@ -57,6 +57,12 @@ Linux Debug 私有桌面全量 140/140 通过。真实服务与回环模型三�
 首次脚本模型错误使用排序 JSON 摘要，模型桥拒绝多字段提案。按协议对实际序列化内容计算摘要后通过。Linux Debug 私有桌面 140/140，真实服务三档权限 19 页长文、恢复、真实托盘权限及 X11 激活复核通过。
 本项使用模拟窗口和真实工作区，生产入口、Windows、原生前端和 AT-SPI 的待验边界同上。
 
+2026-12-15，M15-29 依赖联验。Mira `b787f75` 增加 HTTP MCP 会话适配器并修复 HTTP 排队和关闭竞态。
+关闭自动获取并开启依赖校验后，Linux Debug 私有 HOME、XDG、Xvfb、Openbox 和 D-Bus 全量 140/140 通过。
+`unified_conversation_acceptance.py` 在三种权限下均完整读取 19 页，`unified_desktop_acceptance.py` 三档权限和窗口激活通过。
+本次真实服务与托盘使用回环模型和原生目录。HTTP MCP 由 Mira 受管入口联验，Mirage 生产部署配置尚未接入。
+Mirage 维护者在配置、凭据和签名验证接通后补验外部服务。Windows、native frontend 仍待目标环境验证。
+
 ## M15-28 感知归属迁移
 
 按 [DEC-160](../decisions/DEC-160-agent-perception.md) 分步消费 Mira M39。
