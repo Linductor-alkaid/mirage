@@ -20,6 +20,7 @@
 - [x] M15-29e 在生产 ModelLayer 上联验已签名的 HTTP MCP 工具、会话授权与桌面工具共同投影。
 - [x] M15-29f 服务启动读取部署文件，验证真实 IPC 会话调用、授权、配置拒绝及关停。
 - [x] M15-29g 通过 Mira 离线摘要工具和临时签名验证从审批到真实服务的完整流程。
+- [ ] M15-29h 升级 Workflow 工具绑定，验证恢复、补丁及原生工具回归。
 - [ ] 桌面原子动作、观察和验证接入受管入口，复核授权和观察生命周期。
 
 2026-12-15，Linux Debug，Mira `77e9e7a`。`basic_agent_toolset_test`、`desktop_image_supply_test` 和状态隔离夹具共 4/4 通过。
