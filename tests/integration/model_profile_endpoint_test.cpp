@@ -207,13 +207,15 @@ void loopback_gateway_failure_reaches_connection_layer(kairo::Executor &executor
     i::ModelLayer layer(executor, config, nullptr, {});
     MIRAGE_CHECK(layer.running());
     const auto context = probe_context();
-    auto work = executor.submit_auto(
-        [&] { return layer.complete_dialog_turn({}, "endpoint probe", context); });
+    auto work = executor.submit_auto([&] {
+        return layer.complete_turn(mirage::integration::DesktopAccess::Denied, "endpoint probe",
+                                   context);
+    });
     MIRAGE_CHECK(work.valid());
     const auto completion = work.get();
     MIRAGE_CHECK(completion.failed);
     MIRAGE_CHECK(!completion.ok);
-    MIRAGE_CHECK(completion.error.starts_with("model layer request failed:"));
+    MIRAGE_CHECK(completion.error.starts_with("model call failed:"));
     // Connection-level: the pinned transport reports a refused connect as
     // TransportFailed "no candidate address accepted the connection".
     MIRAGE_CHECK(completion.error.find("no candidate address accepted the connection") !=
@@ -231,13 +233,15 @@ void public_origin_failure_is_transport_level(kairo::Executor &executor) {
     i::ModelLayer layer(executor, config, nullptr, {});
     MIRAGE_CHECK(layer.running());
     const auto context = probe_context();
-    auto work = executor.submit_auto(
-        [&] { return layer.complete_dialog_turn({}, "endpoint probe", context); });
+    auto work = executor.submit_auto([&] {
+        return layer.complete_turn(mirage::integration::DesktopAccess::Denied, "endpoint probe",
+                                   context);
+    });
     MIRAGE_CHECK(work.valid());
     const auto completion = work.get();
     MIRAGE_CHECK(completion.failed);
     MIRAGE_CHECK(!completion.ok);
-    MIRAGE_CHECK(completion.error.starts_with("model layer request failed:"));
+    MIRAGE_CHECK(completion.error.starts_with("model call failed:"));
     MIRAGE_CHECK(!contains_any(completion.error, kPolicyMarkers));
     // Transport-stage vocabulary: DNS failure (offline / NXDOMAIN for the
     // reserved TLD), refused/filtered connect, connect deadline, or the

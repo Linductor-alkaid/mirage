@@ -16,14 +16,16 @@ void model_reservation_boundary() {
     MIRAGE_CHECK(layer.reserve_workflow_recovery());
     MIRAGE_CHECK(!layer.reserve_workflow_recovery());
     MIRAGE_CHECK(layer.workflow_recovery_model());
-    MIRAGE_CHECK(layer.complete_dialog_turn("", "hello", {}).failed);
-    MIRAGE_CHECK(layer.complete_harness_turn("", "hello", {}).failed);
+    MIRAGE_CHECK(
+        layer.complete_turn(mirage::integration::DesktopAccess::Denied, "hello", {}).failed);
+    MIRAGE_CHECK(layer.complete_turn(mirage::integration::DesktopAccess::Full, "hello", {}).failed);
     MIRAGE_CHECK(provider->calls == 0);
     layer.release_workflow_recovery();
     provider->held = true;
     provider->decision = "fixture reply";
-    auto inference =
-        owner.value.submit_auto([&layer] { return layer.complete_dialog_turn("", "hello", {}); });
+    auto inference = owner.value.submit_auto([&layer] {
+        return layer.complete_turn(mirage::integration::DesktopAccess::Denied, "hello", {});
+    });
     until([&] { return provider->entered.load(); });
     MIRAGE_CHECK(!layer.reserve_workflow_recovery());
     provider->held = false;
@@ -145,7 +147,11 @@ void timeout_and_concurrent_admission() {
     MIRAGE_CHECK(attempt.settled && attempt.outcome == "aborted");
     MIRAGE_CHECK(f.files->successes == 0 && f.provider->calls == 1);
     f.state(run.id, "waiting_agent");
-    MIRAGE_CHECK(!f.call(ipc::WorkflowRecoveryRequest{run.id, "start"}).ok);
+    f.provider->held = false;
+    f.start(run.id);
+    const auto retry = f.settled(run.id);
+    MIRAGE_CHECK(retry.outcome == "deferred-to-host" && retry.ordinal == 2);
+    MIRAGE_CHECK(!retry.attempt_id.empty() && retry.attempt_id != attempt.attempt_id);
 }
 
 void failures_and_cancellation() {
@@ -173,7 +179,8 @@ void failures_and_cancellation() {
         MIRAGE_CHECK(result.outcome == "deferred-to-host" || result.outcome == "aborted");
         MIRAGE_CHECK(f.provider->calls == 1 && f.files->successes == 0);
         MIRAGE_CHECK(!f.call(ipc::WorkflowRecoveryRequest{run.id, "lesson"}).ok);
-        MIRAGE_CHECK(!f.call(ipc::WorkflowRecoveryRequest{run.id, "start"}).ok);
+        if (mode == "run_cancel")
+            MIRAGE_CHECK(!f.call(ipc::WorkflowRecoveryRequest{run.id, "start"}).ok);
         const auto wire =
             ipc::encode_response(f.call(ipc::WorkflowRecoveryRequest{run.id, "status"}));
         MIRAGE_CHECK(wire.find("private-") == std::string::npos);
@@ -186,6 +193,30 @@ void failures_and_cancellation() {
         f.call(ipc::WorkflowRecoveryRequest{mira::WorkflowRunId::generate().to_string(), "start"});
     MIRAGE_CHECK(!unknown.ok && unknown.error.code == "not_found");
 }
+
+void sequential_attempts_return_new_receipts() {
+    ServiceFixture f;
+    const auto run = f.waiting();
+    f.provider->decision = decision("need_user");
+    std::string previous;
+    for (std::uint32_t ordinal = 1; ordinal <= 2; ++ordinal) {
+        ipc::Response started;
+        until([&] {
+            started = f.call(ipc::WorkflowRecoveryRequest{run.id, "start"});
+            if (!started.ok && started.error.message != "workflow drive is still settling")
+                throw std::runtime_error("recovery admission failed: " + started.error.code);
+            return started.ok;
+        });
+        const auto *ack = std::get_if<ipc::WorkflowRecoveryStatus>(&started.payload);
+        MIRAGE_CHECK(ack && !ack->settled && !ack->attempt_id.empty());
+        const auto result = f.settled(run.id);
+        MIRAGE_CHECK(ack && result.attempt_id == ack->attempt_id);
+        MIRAGE_CHECK(result.attempt_id != previous && result.ordinal == ordinal);
+        MIRAGE_CHECK(result.outcome == "deferred-to-host");
+        previous = result.attempt_id;
+    }
+    MIRAGE_CHECK(f.provider->calls == 2);
+}
 } // namespace
 int main() {
     model_reservation_boundary();
@@ -193,5 +224,6 @@ int main() {
     chat_prevents_recovery();
     timeout_and_concurrent_admission();
     failures_and_cancellation();
+    sequential_attempts_return_new_receipts();
     return mirage::testing::finish("workflow_recovery_service_test");
 }

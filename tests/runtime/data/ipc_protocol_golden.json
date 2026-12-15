@@ -1,10 +1,10 @@
 {
   "meta": {
     "schema": "mirage-ipc-protocol-golden-vectors",
-    "version": 27,
+    "version": 29,
     "protocol_version": 1,
     "source_of_truth": "docs/design/mirage-ipc-protocol-v1.md",
-    "decision": "DEC-012 (Accepted), DEC-007, DEC-020 (Accepted), DEC-021 (Accepted), DEC-023 (Accepted), DEC-025 (Accepted), DEC-026 (Accepted), DEC-038 (Accepted), DEC-039 (Accepted), DEC-045 (Accepted), DEC-051 (Accepted), DEC-066 (Accepted), DEC-080 (Accepted), DEC-084 (M8-01 first increment), DEC-089 (Accepted), DEC-139 (Accepted), DEC-140 (Accepted), DEC-141 (Accepted), DEC-148 (Accepted)",
+    "decision": "DEC-012 (Accepted), DEC-007, DEC-020 (Accepted), DEC-021 (Accepted), DEC-023 (Accepted), DEC-025 (Accepted), DEC-026 (Accepted), DEC-038 (Accepted), DEC-039 (Accepted), DEC-045 (Accepted), DEC-051 (Accepted), DEC-066 (Accepted), DEC-080 (Accepted), DEC-084 (M8-01 first increment), DEC-089 (Accepted), DEC-139 (Accepted), DEC-140 (Accepted), DEC-141 (Accepted), DEC-148 (Accepted), DEC-152 (Accepted), DEC-153 (Accepted)",
     "consumers": [
       "tests/runtime/ipc_protocol_golden_test.cpp"
     ],
@@ -37,7 +37,9 @@
       "v24 (M15-10 / DEC-139): workflow.experience.compile and an explicit candidate experience envelope; review-only, no library or memory mutation. Existing canonical strings are unchanged.",
       "v25 (M15-11 / DEC-140): optional additional_run_ids and paired sources/parameter_candidates support bounded review-only parameter induction; all v24 vectors unchanged.",
       "v26 (M15-12 / DEC-141): workflow.experience.import embeds a bounded candidate review response; existing v25 vectors unchanged. Import creates only a NotValidated draft after content identity checks.",
-      "v27 (M15-19 / DEC-148): explicit workflow.recovery start/status/cancel/lesson metadata; previous canonical vectors unchanged."
+      "v27 (M15-19 / DEC-148): explicit workflow.recovery start/status/cancel/lesson metadata; previous canonical vectors unchanged.",
+      "v28 (DEC-152/153): merge optional temporal_motion configuration and preference-only vision.set from local temporal branch v24/v25; preserve upstream v24-v27 and all prior canonical vectors.",
+      "v29 (DEC-158): recovery start and settled status expose an optional attempt_id; legacy encodings stay byte-identical."
     ]
   },
   "requests": [
@@ -577,10 +579,9 @@
         "op": "session.chat",
         "session_id": "session-1",
         "text": "只讨论，不读取桌面",
-        "agent": true,
         "access": "chat_only"
       },
-      "canonical": "{\"v\":1,\"id\":98,\"op\":\"session.chat\",\"session_id\":\"session-1\",\"text\":\"只讨论，不读取桌面\",\"agent\":true,\"access\":\"chat_only\"}"
+      "canonical": "{\"v\":1,\"id\":98,\"op\":\"session.chat\",\"session_id\":\"session-1\",\"text\":\"只讨论，不读取桌面\"}"
     },
     {
       "name": "pet-status",
@@ -779,6 +780,44 @@
         "run_id": "11111111111111111111111111111111"
       },
       "canonical": "{\"v\":1,\"id\":96,\"op\":\"workflow.recovery.lesson\",\"run_id\":\"11111111111111111111111111111111\"}"
+    },
+    {
+      "name": "vision-temporal-false",
+      "body": {
+        "op": "vision.set",
+        "ocr_manifest": "",
+        "temporal_motion": false
+      },
+      "canonical": "{\"v\":1,\"id\":115,\"op\":\"vision.set\",\"ocr_manifest\":\"\",\"temporal_motion\":false}",
+      "id": 115
+    },
+    {
+      "name": "vision-temporal-true",
+      "body": {
+        "op": "vision.set",
+        "ocr_manifest": "",
+        "temporal_motion": true
+      },
+      "canonical": "{\"v\":1,\"id\":116,\"op\":\"vision.set\",\"ocr_manifest\":\"\",\"temporal_motion\":true}",
+      "id": 116
+    },
+    {
+      "name": "vision-preference-only-false",
+      "body": {
+        "op": "vision.set",
+        "temporal_motion": false
+      },
+      "canonical": "{\"v\":1,\"id\":117,\"op\":\"vision.set\",\"temporal_motion\":false}",
+      "id": 117
+    },
+    {
+      "name": "vision-preference-only-true",
+      "body": {
+        "op": "vision.set",
+        "temporal_motion": true
+      },
+      "canonical": "{\"v\":1,\"id\":118,\"op\":\"vision.set\",\"temporal_motion\":true}",
+      "id": 118
     }
   ],
   "request_failures": [
@@ -1221,6 +1260,16 @@
       "name": "workflow-recovery-typed",
       "payload": "{\"v\":1,\"id\":1,\"op\":\"workflow.recovery.start\",\"run_id\":1}",
       "error": "workflow.recovery requires a valid non-nil run_id"
+    },
+    {
+      "name": "vision-temporal-not-bool",
+      "payload": "{\"v\":1,\"id\":1,\"op\":\"vision.set\",\"ocr_manifest\":\"\",\"temporal_motion\":1}",
+      "error": "vision.set temporal_motion must be boolean"
+    },
+    {
+      "name": "vision-null-path-with-preference",
+      "payload": "{\"v\":1,\"id\":1,\"op\":\"vision.set\",\"ocr_manifest\":null,\"temporal_motion\":false}",
+      "error": "vision.set requires a bounded ocr_manifest string"
     }
   ],
   "responses": [
@@ -2624,6 +2673,58 @@
       "canonical": "{\"v\":1,\"id\":97,\"ok\":true,\"recovery\":{\"run_id\":\"11111111111111111111111111111111\",\"action\":\"status\",\"settled\":false,\"ordinal\":0,\"workflow_id\":\"\",\"outcome\":\"\",\"reason_code\":\"\",\"decision_digest\":\"\",\"patch_id\":\"\",\"model_request_id\":\"\",\"lesson_id\":\"\",\"lesson_digest\":\"\"}}"
     },
     {
+      "name": "workflow-recovery-start-attempt",
+      "response": {
+        "id": 101,
+        "ok": true,
+        "payload": {
+          "kind": "workflow-recovery",
+          "value": {
+            "run_id": "11111111111111111111111111111111",
+            "action": "start",
+            "settled": false,
+            "ordinal": 0,
+            "workflow_id": "",
+            "outcome": "",
+            "reason_code": "",
+            "decision_digest": "",
+            "patch_id": "",
+            "model_request_id": "",
+            "lesson_id": "",
+            "lesson_digest": "",
+            "attempt_id": "77777777777777777777777777777777"
+          }
+        }
+      },
+      "canonical": "{\"v\":1,\"id\":101,\"ok\":true,\"recovery\":{\"run_id\":\"11111111111111111111111111111111\",\"action\":\"start\",\"settled\":false,\"ordinal\":0,\"workflow_id\":\"\",\"outcome\":\"\",\"reason_code\":\"\",\"decision_digest\":\"\",\"patch_id\":\"\",\"model_request_id\":\"\",\"lesson_id\":\"\",\"lesson_digest\":\"\",\"attempt_id\":\"77777777777777777777777777777777\"}}"
+    },
+    {
+      "name": "workflow-recovery-latest-attempt",
+      "response": {
+        "id": 102,
+        "ok": true,
+        "payload": {
+          "kind": "workflow-recovery",
+          "value": {
+            "run_id": "11111111111111111111111111111111",
+            "action": "status",
+            "settled": true,
+            "ordinal": 2,
+            "workflow_id": "22222222222222222222222222222222",
+            "outcome": "deferred-to-host",
+            "reason_code": "attempt-budget-exhausted",
+            "decision_digest": "",
+            "patch_id": "",
+            "model_request_id": "",
+            "lesson_id": "",
+            "lesson_digest": "",
+            "attempt_id": "77777777777777777777777777777777"
+          }
+        }
+      },
+      "canonical": "{\"v\":1,\"id\":102,\"ok\":true,\"recovery\":{\"run_id\":\"11111111111111111111111111111111\",\"action\":\"status\",\"settled\":true,\"ordinal\":2,\"workflow_id\":\"22222222222222222222222222222222\",\"outcome\":\"deferred-to-host\",\"reason_code\":\"attempt-budget-exhausted\",\"decision_digest\":\"\",\"patch_id\":\"\",\"model_request_id\":\"\",\"lesson_id\":\"\",\"lesson_digest\":\"\",\"attempt_id\":\"77777777777777777777777777777777\"}}"
+    },
+    {
       "name": "workflow-recovery-repaired",
       "response": {
         "id": 98,
@@ -2672,6 +2773,48 @@
         }
       },
       "canonical": "{\"v\":1,\"id\":99,\"ok\":true,\"recovery\":{\"run_id\":\"11111111111111111111111111111111\",\"action\":\"lesson\",\"settled\":false,\"ordinal\":0,\"workflow_id\":\"\",\"outcome\":\"\",\"reason_code\":\"\",\"decision_digest\":\"\",\"patch_id\":\"\",\"model_request_id\":\"\",\"lesson_id\":\"workflow-lesson-fixture\",\"lesson_digest\":\"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\"}}"
+    },
+    {
+      "name": "vision-temporal-false",
+      "response": {
+        "id": 115,
+        "ok": true,
+        "payload": {
+          "kind": "vision-configuration",
+          "value": {
+            "ocr_manifest": "",
+            "active_manifest": "",
+            "supported": true,
+            "running": false,
+            "restart_required": false,
+            "temporal_motion": false,
+            "active_temporal_motion": false,
+            "temporal_motion_supported": true
+          }
+        }
+      },
+      "canonical": "{\"v\":1,\"id\":115,\"ok\":true,\"vision_manifest\":\"\",\"active_manifest\":\"\",\"vision_supported\":true,\"vision_running\":false,\"restart_required\":false,\"temporal_motion\":false,\"active_temporal_motion\":false,\"temporal_motion_supported\":true}"
+    },
+    {
+      "name": "vision-temporal-true",
+      "response": {
+        "id": 116,
+        "ok": true,
+        "payload": {
+          "kind": "vision-configuration",
+          "value": {
+            "ocr_manifest": "",
+            "active_manifest": "",
+            "supported": true,
+            "running": false,
+            "restart_required": true,
+            "temporal_motion": true,
+            "active_temporal_motion": false,
+            "temporal_motion_supported": true
+          }
+        }
+      },
+      "canonical": "{\"v\":1,\"id\":116,\"ok\":true,\"vision_manifest\":\"\",\"active_manifest\":\"\",\"vision_supported\":true,\"vision_running\":false,\"restart_required\":true,\"temporal_motion\":true,\"active_temporal_motion\":false,\"temporal_motion_supported\":true}"
     }
   ],
   "response_failures": [
@@ -3096,6 +3239,11 @@
       "error": "workflow experience has invalid induction review"
     },
     {
+      "name": "workflow-recovery-attempt-id",
+      "payload": "{\"v\":1,\"id\":1,\"ok\":true,\"recovery\":{\"run_id\":\"11111111111111111111111111111111\",\"action\":\"status\",\"settled\":true,\"ordinal\":2,\"workflow_id\":\"22222222222222222222222222222222\",\"outcome\":\"deferred-to-host\",\"reason_code\":\"attempt-budget-exhausted\",\"decision_digest\":\"\",\"patch_id\":\"\",\"model_request_id\":\"\",\"lesson_id\":\"\",\"lesson_digest\":\"\",\"attempt_id\":\"00000000000000000000000000000000\"}}",
+      "error": "invalid workflow recovery metadata"
+    },
+    {
       "name": "workflow-recovery-ordinal",
       "payload": "{\"v\":1,\"id\":1,\"ok\":true,\"recovery\":{\"run_id\":\"11111111111111111111111111111111\",\"action\":\"status\",\"settled\":false,\"ordinal\":2,\"workflow_id\":\"\",\"outcome\":\"\",\"reason_code\":\"\",\"decision_digest\":\"\",\"patch_id\":\"\",\"model_request_id\":\"\",\"lesson_id\":\"\",\"lesson_digest\":\"\"}}",
       "error": "invalid workflow recovery metadata"
@@ -3119,6 +3267,11 @@
       "name": "workflow-recovery-unexpected-lesson",
       "payload": "{\"v\":1,\"id\":1,\"ok\":true,\"recovery\":{\"run_id\":\"11111111111111111111111111111111\",\"action\":\"status\",\"settled\":false,\"ordinal\":0,\"workflow_id\":\"\",\"outcome\":\"\",\"reason_code\":\"\",\"decision_digest\":\"\",\"patch_id\":\"\",\"model_request_id\":\"\",\"lesson_id\":\"extra\",\"lesson_digest\":\"\"}}",
       "error": "invalid workflow recovery metadata"
+    },
+    {
+      "name": "vision-temporal-incomplete",
+      "payload": "{\"v\":1,\"id\":1,\"ok\":true,\"vision_manifest\":\"\",\"active_manifest\":\"\",\"vision_supported\":true,\"vision_running\":false,\"restart_required\":false,\"temporal_motion\":true}",
+      "error": "invalid temporal vision configuration"
     }
   ],
   "events": [

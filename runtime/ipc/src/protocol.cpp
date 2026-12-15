@@ -3,6 +3,7 @@
 #include <mira/json.hpp>
 
 #include <algorithm>
+#include <array>
 #include <string>
 #include <type_traits>
 #include <variant>
@@ -919,6 +920,8 @@ mira::JsonValue encode_payload(const ResponsePayload &payload) {
                 put(recovery, "model_request_id", value.model_request_id);
                 put(recovery, "lesson_id", value.lesson_id);
                 put(recovery, "lesson_digest", value.lesson_digest);
+                if (!value.attempt_id.empty())
+                    put(recovery, "attempt_id", value.attempt_id);
                 put(object, "recovery", std::move(recovery));
             } else if constexpr (std::is_same_v<T, WorkflowLearningStatus>) {
                 auto learning = make_object();
@@ -929,6 +932,8 @@ mira::JsonValue encode_payload(const ResponsePayload &payload) {
                 put(learning, "peak_admitted_file_bytes",
                     static_cast<std::int64_t>(value.peak_admitted_file_bytes));
                 put(object, "learning", std::move(learning));
+                if (!value.agent_experience_json.empty())
+                    put(object, "agent_experience", embedded_json(value.agent_experience_json));
             } else if constexpr (std::is_same_v<T, WorkflowExperienceDraft>) {
                 auto draft = make_object();
                 put(draft, "validation", "candidate");
@@ -968,6 +973,11 @@ mira::JsonValue encode_payload(const ResponsePayload &payload) {
                 put(object, "vision_supported", value.supported);
                 put(object, "vision_running", value.running);
                 put(object, "restart_required", value.restart_required);
+                if (value.temporal_motion) {
+                    put(object, "temporal_motion", *value.temporal_motion);
+                    put(object, "active_temporal_motion", value.active_temporal_motion);
+                    put(object, "temporal_motion_supported", value.temporal_motion_supported);
+                }
             } else if constexpr (std::is_same_v<T, ModelConfiguration>) {
                 put(object, "model_settings", value.settings_json);
                 if (!value.warning.empty())
@@ -1124,9 +1134,7 @@ std::string encode_request(std::uint64_t id, const Request &body) {
                 put(object, "op", kOpSessionChat);
                 put(object, "session_id", value.session_id);
                 put(object, "text", value.text);
-                if (value.agent)
-                    put(object, "agent", true);
-                if (value.access != "default")
+                if (value.access != "chat_only")
                     put(object, "access", value.access);
                 if (!value.reasoning.empty())
                     put(object, "reasoning", value.reasoning);
@@ -1141,7 +1149,10 @@ std::string encode_request(std::uint64_t id, const Request &body) {
                 put(object, "op", "vision.get");
             } else if constexpr (std::is_same_v<T, SetVisionRequest>) {
                 put(object, "op", "vision.set");
-                put(object, "ocr_manifest", value.ocr_manifest);
+                if (value.ocr_manifest)
+                    put(object, "ocr_manifest", *value.ocr_manifest);
+                if (value.temporal_motion)
+                    put(object, "temporal_motion", *value.temporal_motion);
             } else if constexpr (std::is_same_v<T, GetModelRequest>) {
                 put(object, "op", "model.get");
             } else if constexpr (std::is_same_v<T, ListModelsRequest>) {
@@ -1212,7 +1223,12 @@ std::string encode_request(std::uint64_t id, const Request &body) {
                 put(object, "op", "workflow.recovery." + value.action);
                 put(object, "run_id", value.run_id);
             } else if constexpr (std::is_same_v<T, WorkflowLearningStatusRequest>) {
-                put(object, "op", "workflow.learning.status");
+                if (value.experience_turn_id.empty()) {
+                    put(object, "op", "workflow.learning.status");
+                } else {
+                    put(object, "op", "workflow.learning.experience");
+                    put(object, "turn_id", value.experience_turn_id);
+                }
             } else if constexpr (std::is_same_v<T, WorkflowGetRequest>) {
                 put(object, "op", kOpWorkflowGet);
                 put(object, "workflow_id", value.workflow_id);
@@ -1483,12 +1499,9 @@ RequestDecode decode_request(std::string_view payload) {
             return result;
         }
         chat.text = *text;
-        if (const auto *flag = member(object, "agent")) {
-            if (!flag->is_boolean()) {
-                result.error = "agent must be boolean";
-                return result;
-            }
-            chat.agent = *flag->as_boolean();
+        if (member(object, "agent")) {
+            result.error = "obsolete agent field; specify desktop access instead";
+            return result;
         }
         if (const auto *value = member(object, "access")) {
             const auto *text_value = value->as_string();
@@ -1532,13 +1545,23 @@ RequestDecode decode_request(std::string_view payload) {
         result.body = GetVisionRequest{};
     } else if (*op == "vision.set") {
         const auto path = string_member(object, "ocr_manifest");
-        if (!path || path->size() > 4096 ||
-            std::any_of(path->begin(), path->end(),
-                        [](unsigned char c) { return c < 32 || c == 127; })) {
+        if ((!member(object, "ocr_manifest") && !member(object, "temporal_motion")) ||
+            (member(object, "ocr_manifest") &&
+             (!path || path->size() > 4096 ||
+              std::any_of(path->begin(), path->end(),
+                          [](unsigned char c) { return c < 32 || c == 127; })))) {
             result.error = "vision.set requires a bounded ocr_manifest string";
             return result;
         }
-        result.body = SetVisionRequest{*path};
+        SetVisionRequest request{path};
+        if (member(object, "temporal_motion")) {
+            request.temporal_motion = boolean_member(object, "temporal_motion");
+            if (!request.temporal_motion) {
+                result.error = "vision.set temporal_motion must be boolean";
+                return result;
+            }
+        }
+        result.body = std::move(request);
     } else if (*op == "model.get") {
         result.body = GetModelRequest{};
     } else if (*op == "model.list") {
@@ -1733,6 +1756,13 @@ RequestDecode decode_request(std::string_view payload) {
         result.body = WorkflowRecoveryRequest{*run_id, op->substr(18)};
     } else if (*op == "workflow.learning.status") {
         result.body = WorkflowLearningStatusRequest{};
+    } else if (*op == "workflow.learning.experience") {
+        const auto turn = string_member(object, "turn_id");
+        if (!turn || !workflow_experience_hex(*turn, 32, true)) {
+            result.error = "workflow learning experience requires a valid turn_id";
+            return result;
+        }
+        result.body = WorkflowLearningStatusRequest{*turn};
     } else if (*op == kOpWorkflowGet) {
         WorkflowGetRequest get;
         const auto workflow_id = string_member(object, "workflow_id");
@@ -2393,7 +2423,20 @@ ResponseDecode decode_response(std::string_view payload) {
             result.error = "invalid vision configuration";
             return result;
         }
-        response.payload = VisionConfiguration{*path, *active, *supported, *running, *restart};
+        VisionConfiguration vision{*path, *active, *supported, *running, *restart};
+        if (member(object, "temporal_motion") || member(object, "active_temporal_motion") ||
+            member(object, "temporal_motion_supported")) {
+            vision.temporal_motion = boolean_member(object, "temporal_motion");
+            const auto active_motion = boolean_member(object, "active_temporal_motion");
+            const auto motion_supported = boolean_member(object, "temporal_motion_supported");
+            if (!vision.temporal_motion || !active_motion || !motion_supported) {
+                result.error = "invalid temporal vision configuration";
+                return result;
+            }
+            vision.active_temporal_motion = *active_motion;
+            vision.temporal_motion_supported = *motion_supported;
+        }
+        response.payload = std::move(vision);
     } else if (const auto settings = string_member(object, "model_settings")) {
         if (settings->size() > 65536) {
             result.error = "model settings exceed budget";
@@ -2688,18 +2731,22 @@ ResponseDecode decode_response(std::string_view payload) {
         const auto model = string_member(*recovery, "model_request_id");
         const auto lesson = string_member(*recovery, "lesson_id");
         const auto lesson_digest = string_member(*recovery, "lesson_digest");
+        const auto *attempt_field = member(*recovery, "attempt_id");
+        const auto *attempt = attempt_field ? attempt_field->as_string() : nullptr;
         const auto optional_hex = [](const auto &v, std::size_t bytes) {
             return v && (v->empty() || workflow_experience_hex(*v, bytes, bytes == 32));
         };
         if (!run_id || !workflow_experience_hex(*run_id, 32, true) || !action ||
             (*action != "start" && *action != "status" && *action != "cancel" &&
              *action != "lesson") ||
-            !settled || !ordinal || *ordinal < 0 || *ordinal > 1 || !workflow || !outcome ||
+            !settled || !ordinal || *ordinal < 0 || *ordinal > 8 || !workflow || !outcome ||
             !reason || reason->size() > 128 || !optional_hex(digest, 64) ||
             !optional_hex(patch, 32) || !optional_hex(model, 32) || !lesson ||
             lesson->size() > 256 || !optional_hex(lesson_digest, 64) ||
+            (attempt_field && (!attempt || !workflow_experience_hex(*attempt, 32, true) ||
+                               (*action != "start" && (*action != "status" || !*settled)))) ||
             (*settled
-                 ? (*action != "status" || *ordinal != 1 ||
+                 ? (*action != "status" || (!attempt && *ordinal != 1) ||
                     !workflow_experience_hex(*workflow, 32, true) ||
                     (*outcome != "patched-and-resumed" && *outcome != "resumed-without-patch" &&
                      *outcome != "cancel-requested" && *outcome != "deferred-to-host" &&
@@ -2711,10 +2758,19 @@ ResponseDecode decode_response(std::string_view payload) {
             result.error = "invalid workflow recovery metadata";
             return result;
         }
-        response.payload = WorkflowRecoveryStatus{
-            *run_id,   *action,  *settled, static_cast<std::uint32_t>(*ordinal),
-            *workflow, *outcome, *reason,  *digest,
-            *patch,    *model,   *lesson,  *lesson_digest};
+        response.payload = WorkflowRecoveryStatus{*run_id,
+                                                  *action,
+                                                  *settled,
+                                                  static_cast<std::uint32_t>(*ordinal),
+                                                  *workflow,
+                                                  *outcome,
+                                                  *reason,
+                                                  *digest,
+                                                  *patch,
+                                                  *model,
+                                                  *lesson,
+                                                  *lesson_digest,
+                                                  attempt ? *attempt : std::string{}};
     } else if (const auto *learning = member(object, "learning"); learning != nullptr) {
         const auto *flag = member(*learning, "enabled");
         const auto enabled = flag ? flag->as_boolean() : std::nullopt;
@@ -2730,9 +2786,39 @@ ResponseDecode decode_response(std::string_view payload) {
             result.error = "invalid workflow learning capacity snapshot";
             return result;
         }
-        response.payload = WorkflowLearningStatus{
+        WorkflowLearningStatus status{
             *enabled, static_cast<std::uint64_t>(*used), static_cast<std::uint64_t>(*limit),
             static_cast<std::uint64_t>(*reserve), static_cast<std::uint64_t>(*peak)};
+        if (const auto *experience = member(object, "agent_experience")) {
+            const auto type = string_member(*experience, "type");
+            const auto outcome = string_member(*experience, "outcome");
+            const auto digest = string_member(*experience, "goal_digest");
+            const auto steps = integer_member(*experience, "model_steps");
+            const auto calls = integer_member(*experience, "tool_calls");
+            const auto *candidate = member(*experience, "candidate_id");
+            const auto *present = member(*experience, "catalog_entry_present");
+            const std::array identifiers{"turn_id", "session_id", "task_id", "settlement_event_id"};
+            const bool valid_ids =
+                std::all_of(identifiers.begin(), identifiers.end(), [&](const char *key) {
+                    const auto identifier = string_member(*experience, key);
+                    return identifier && workflow_experience_hex(*identifier, 32, true);
+                });
+            auto metadata = object_member_text(object, "agent_experience");
+            if (!*enabled || !experience->is_object() || !valid_ids ||
+                type != "mirage.agent.task.v1" || !digest ||
+                !workflow_experience_hex(*digest, 64, false) || !steps || *steps < 0 || !calls ||
+                *calls < 0 || (candidate == nullptr) != (present == nullptr) ||
+                (candidate && (outcome != "completed" || !candidate->as_string() ||
+                               !workflow_experience_hex(*candidate->as_string(), 32, true))) ||
+                (present && !present->as_boolean().has_value()) ||
+                (outcome != "completed" && outcome != "failed" && outcome != "cancelled") ||
+                !metadata || metadata->size() > 4096) {
+                result.error = "invalid Agent experience metadata";
+                return result;
+            }
+            status.agent_experience_json = std::move(*metadata);
+        }
+        response.payload = std::move(status);
     } else if (const auto *experience = member(object, "experience"); experience != nullptr) {
         const auto validation = string_member(*experience, "validation");
         const auto source = string_member(*experience, "source_run_id");

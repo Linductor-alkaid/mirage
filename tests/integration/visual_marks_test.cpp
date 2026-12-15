@@ -923,12 +923,13 @@ void model_loop(kairo::Executor &executor) {
         config.dialect = "anthropic.messages.v1";
         config.supports_images = true;
         i::ModelLayer model(executor, config, &factory, f.tools);
-        const auto completed = executor
-                                   .submit_auto([&] {
-                                       return model.complete_harness_turn(
-                                           "", "Select the numbered visual target", f.ctx);
-                                   })
-                                   .get();
+        const auto completed =
+            executor
+                .submit_auto([&] {
+                    return model.complete_turn(mirage::integration::DesktopAccess::Full,
+                                               "Select the numbered visual target", f.ctx);
+                })
+                .get();
         if (completed.ok != (failure == 0 || failure == 1)) {
             std::cerr << "model scenario " << failure << ": " << completed.error << "\n";
             for (const auto &part : completed.parts)

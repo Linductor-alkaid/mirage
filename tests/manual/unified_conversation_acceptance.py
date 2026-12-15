@@ -1,0 +1,135 @@
+"""Run with a Linux mirage-service binary. Uses private state and a loopback model."""
+import contextlib
+import json
+import subprocess
+import sys
+import tempfile
+import time
+from http.server import BaseHTTPRequestHandler, HTTPServer
+from pathlib import Path
+
+from native_conversation_acceptance import Wire, stop
+
+
+class Model(BaseHTTPRequestHandler):
+    def log_message(self, *args):
+        pass
+
+    def do_POST(self):
+        assert self.path == '/v1/chat/completions'
+        body = json.loads(self.rfile.read(int(self.headers['Content-Length'])))
+        self.server.requests.append(body)
+        base = dict(id='fixture', model='fixture', created=123)
+        reading = 'Next excerpt\n' in str(body['messages'][-1]['content'])
+        message = dict(role='assistant', content='private notes' if reading else 'answer')
+        if body.get('stream'):
+            def chunk(delta, reason):
+                choice = dict(index=0, delta=delta, finish_reason=reason)
+                event = dict(base, object='chat.completion.chunk', choices=[choice])
+                return 'data: ' + json.dumps(event) + '\n\n'
+            data = (chunk(message, None) + chunk({}, 'stop') + 'data: [DONE]\n\n').encode()
+            media = 'text/event-stream'
+        else:
+            choice = dict(index=0, message=message, finish_reason='stop')
+            data = json.dumps(dict(base, object='chat.completion', choices=[choice])).encode()
+            media = 'application/json'
+        self.send_response(200)
+        self.send_header('Content-Type', media)
+        self.send_header('Content-Length', str(len(data)))
+        self.end_headers()
+        self.wfile.write(data)
+
+
+@contextlib.contextmanager
+def service(binary, root, server, window):
+    env = dict(HOME=str(root), PATH='/usr/bin:/bin', LANG='C.UTF-8', FIXTURE_TOKEN='synthetic')
+    for name in ('CONFIG_HOME', 'DATA_HOME', 'CACHE_HOME', 'STATE_HOME', 'RUNTIME_DIR'):
+        path = root / name
+        path.mkdir(mode=0o700, exist_ok=True)
+        env['XDG_' + name] = str(path)
+    endpoint = str(root / 'RUNTIME_DIR/service.sock')
+    model = dict(enabled=True, credential_env='FIXTURE_TOKEN', dialect='openai.chat-completions.v1',
+                 display_name='fixture', endpoint=f'http://127.0.0.1:{server.server_port}',
+                 api_prefix='/v1', model='fixture', context_window_tokens=window)
+    config = root / 'CONFIG_HOME/service.json'
+    config.write_text(json.dumps(dict(schema=1, socket=endpoint, model=model)))
+    config.chmod(0o600)
+    process = subprocess.Popen([binary, '--config', config, '--socket', endpoint, '--state-dir',
+                                root / 'STATE_HOME', '--no-recovery', '--confirm', 'deny',
+                                '--perm', 'process.execute=deny'], cwd=root, env=env)
+    try:
+        for _ in range(250):
+            assert process.poll() is None
+            try:
+                wire = Wire(endpoint)
+                break
+            except OSError:
+                time.sleep(.02)
+        else:
+            raise TimeoutError('service startup')
+        with contextlib.closing(wire.sock):
+            yield wire
+    finally:
+        stop([process])
+        assert process.returncode == 0
+
+
+def latest(wire, session):
+    return wire.call('session.chat.history', session_id=session, limit=1)['turns'][-1]
+
+
+def chat(server, wire, session, text, **fields):
+    server.requests = []
+    turn = wire.call('session.chat', session_id=session, text=text, **fields)['turn_id']
+    deadline = time.monotonic() + 30
+    while time.monotonic() < deadline:
+        server.handle_request()
+        entry = latest(wire, session)
+        if entry['turn_id'] == turn and entry['status'] != 'pending':
+            assert entry['status'] == 'ok', entry.get('error')
+            assert entry['user_text'] == text and entry['reply_text'] == 'answer'
+            assert 'private notes' not in json.dumps(entry.get('parts', []))
+            return server.requests
+    raise TimeoutError('chat settlement')
+
+
+def run(binary, root, server):
+    server.timeout = .025
+    marker = 'cedar-M37-529'
+    modes = ('chat_only', 'read_only', 'default')
+    tools = {}
+    with service(binary, root, server, 128000) as wire:
+        session = wire.call('session.open')['session_id']
+        initial = chat(server, wire, session, 'Remember my project code ' + marker)
+        assert not initial[-1].get('tools')
+        follow = chat(server, wire, session, 'What was my project code?', access='read_only')
+        assert marker in json.dumps(follow[-1]['messages'])
+        for access in modes:
+            text = 'x' * 70000 + '末尾'
+            calls = chat(server, wire, wire.call('session.open')['session_id'], text, access=access)
+            assert len(calls) == 1 and text in json.dumps(calls[0]['messages'], ensure_ascii=False)
+            tools[access] = calls[0].get('tools', [])
+        assert not tools['chat_only']
+    with service(binary, root, server, 32000) as wire:
+        query = 'After restart, what was my project code?'
+        for sid in (session, wire.call('session.open')['session_id']):
+            calls = chat(server, wire, sid, query)
+            assert (marker in json.dumps(calls[-1]['messages'])) == (sid == session)
+        original = '开头：' + '甲乙丙丁' * 25000 + '末尾'
+        for access in modes:
+            sid = wire.call('session.open')['session_id']
+            calls = chat(server, wire, sid, original, access=access)
+            assert len(calls) > 1 and all(not page.get('tools') for page in calls[:-1])
+            pages = [r['messages'][-1]['content'].split('Next excerpt\n', 1)[1] for r in calls[:-1]]
+            assert ''.join(pages) == original
+            assert 'private notes' in json.dumps(calls[-1]['messages'])
+            assert calls[-1].get('tools', []) == tools[access]
+            print(access, len(pages), 'pages, intact')
+    with service(binary, root, server, 128000) as wire:
+        assert latest(wire, sid)['user_text'] == original
+    print('Unified conversation acceptance passed')
+
+
+if __name__ == '__main__':
+    with HTTPServer(('127.0.0.1', 0), Model) as server, tempfile.TemporaryDirectory() as tmp:
+        run(Path(sys.argv[1]).resolve(strict=True), Path(tmp), server)

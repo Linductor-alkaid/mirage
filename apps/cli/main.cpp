@@ -1165,6 +1165,31 @@ int command_workflow_list(int argc, char **argv) {
     return kExitOk;
 }
 
+int command_workflow_get(int argc, char **argv) {
+    GlobalOptions options;
+    int index = 3;
+    std::vector<std::string> operands;
+    if (!consume_options(
+            argc, argv, index,
+            [&options](const std::string &name, const std::string &value) {
+                return parse_common_option(name, value, options);
+            },
+            operands) ||
+        operands.size() != 1)
+        return kExitUsage;
+    auto client = client_for(options);
+    const auto response = client.call(mirage::runtime::ipc::WorkflowGetRequest{operands.front()},
+                                      options.call_timeout);
+    if (const int code = report_response(response); code != kExitOk)
+        return code;
+    const auto *view = std::get_if<mirage::runtime::ipc::WorkflowDefinitionView>(&response.payload);
+    if (!view)
+        return kExitFailure;
+    std::cout << view->definition_json << '\n';
+    std::cout.flush();
+    return std::cout ? kExitOk : kExitFailure;
+}
+
 int command_workflow_save(int argc, char **argv) {
     std::string file;
     GlobalOptions options;
@@ -1481,11 +1506,13 @@ int command_workflow_learning(int argc, char **argv) {
                 return parse_common_option(name, value, options);
             },
             operands) ||
-        !operands.empty())
+        operands.size() > 1)
         return kExitUsage;
     auto client = client_for(options);
-    const auto response =
-        client.call(mirage::runtime::ipc::WorkflowLearningStatusRequest{}, options.call_timeout);
+    const auto response = client.call(
+        mirage::runtime::ipc::WorkflowLearningStatusRequest{operands.empty() ? std::string{}
+                                                                             : operands.front()},
+        options.call_timeout);
     if (const int code = report_response(response); code != kExitOk)
         return code;
     if (!std::holds_alternative<mirage::runtime::ipc::WorkflowLearningStatus>(response.payload)) {
@@ -1605,6 +1632,7 @@ void print_usage(std::ostream &out) {
         << "  session history <id> [--limit N] [--socket P]\n"
         << "                               Print a session's conversation history\n"
         << "  workflow list [--socket P]   List the workflow catalog\n"
+        << "  workflow get ID [--socket P]  Print the current workflow definition (JSON)\n"
         << "  workflow save --file PATH [--socket P]\n"
         << "                               Append a draft version of the definition\n"
         << "  workflow import --file PATH [--socket P]\n"
@@ -1617,7 +1645,8 @@ void print_usage(std::ostream &out) {
         << "  workflow recovery start|status|cancel|lesson <run-id> [--socket PATH]\n"
         << "                               Explicit recovery control (JSON); model pinned until "
            "restart\n"
-        << "  workflow learning [--socket PATH]  Show learning storage capacity (JSON)\n"
+        << "  workflow learning [TURN_ID] [--socket PATH]  Show learning capacity or one Agent "
+           "experience (JSON)\n"
         << "  workflow experience <run-id> --workflow-id ID --name NAME [--summary TEXT]\n"
         << "              [--socket P]     Export a review-only candidate IR to stdout\n"
         << "              [--also-run ID]... [--review]  Propose parameters; include review "
@@ -1719,6 +1748,9 @@ int mirage_cli_main(int argc, char **argv) {
             }
             if (subcommand == "list") {
                 return command_workflow_list(argc, argv);
+            }
+            if (subcommand == "get") {
+                return command_workflow_get(argc, argv);
             }
             if (subcommand == "save") {
                 return command_workflow_save(argc, argv);

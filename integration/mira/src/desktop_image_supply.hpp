@@ -14,6 +14,7 @@
 #include <optional>
 #include <string>
 
+#include <algorithm>
 #include <functional>
 #include <optional>
 
@@ -82,7 +83,15 @@ class DesktopImageTurn {
                                                  const mira::OperationContext &);
     void register_ime_tool(mira::BuiltinToolRegistry &, ImePlanner,
                            const DesktopAtomToolset::Decorator &);
-    void perception_consumed(const mira::ModelRequest &, const mira::OperationContext &);
+    PerceptionAcknowledgement perception_consumed(const mira::ModelRequest &,
+                                                  const mira::OperationContext &);
+    bool perception_in_request(const mira::ModelRequest &) const;
+    const std::optional<mira::JsonValue> &perception_offer_metadata() const {
+        return perception_offer_metadata_;
+    }
+    std::uint64_t perception_acknowledged() const {
+        return std::max(perception_start_, perception_cursor_);
+    }
     bool supplied_image() const { return supplied_image_; }
     ContentTaskResult settle_content_task();
     bool task_purpose_declared() const { return content_task_.declared(); }
@@ -166,8 +175,10 @@ class DesktopImageTurn {
     mira::JsonValue text_observation_metadata_;
     bool withhold_image_ = false;
     PerceptionSemantics perception_semantics_;
-    std::uint64_t perception_cursor_ = 0, perception_offered_ = 0;
+    std::uint64_t perception_start_ = 0, perception_cursor_ = 0;
+    PerceptionDelivery perception_delivery_;
     std::string perception_text_, consumed_image_digest_;
+    std::optional<mira::JsonValue> perception_offer_metadata_;
     bool ime_tool_enabled_ = false;
 
     std::chrono::milliseconds planning_image_age() const {

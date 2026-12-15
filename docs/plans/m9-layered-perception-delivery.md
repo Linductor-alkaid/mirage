@@ -6,7 +6,7 @@
 > 父工作项：M9-23/24；编号 M9-25～33 只在本文维护明细
 > 前置：DEC-117/118 已交付接线；DEC-120 时间拼图实验
 > 建议发布点：先实验接口，配对/目标平台门禁后再切生产默认
-> 更新日期：2026-10-29
+> 更新日期：2026-11-17
 
 ## 目标、范围与非目标
 
@@ -37,11 +37,11 @@
 | M9-25 | In Progress；Linux 参考契约已验证，MSVC 待验 | 两条变化基线 + 显式 sample_only 请求；同配置 bootstrap 后零 OCR/detector/融合/语义推进，采样进入/退出无盲周期；正常/失败/拒绝/取消/超时/关闭与源/策略变更测试 |
 | M9-26 | In Progress；Linux保守生产配置已验，精确reuse/平台/在线A-B待验 | 按 DEC-122 交付保守媒体识别延后/未知投影与有界强制重识别；实验开关、实际调用计数、原年龄及显式精读回退；精确跨帧reuse仍需按公开契约核对，不虚构覆盖 |
 | M9-27 | In Progress；25、M9-08；DEC-123首批本机验证通过；全量门禁未闭合 | ObjectTracker 外观/结构验证、几何候选、遮挡/失踪/重捕获生产接线；相似对象不串 ID、内容变化失效标签；模板/目标/搜索工作和总字节有界；公开 API 不足登记反馈 |
-| M9-28 | In Progress；26/27；DEC-124～128派发、独立采样、raw ROI及旧Host迁移；Linux生产配置已验，精确覆盖/平台门禁未闭合 | CV 与慢识别分频；按候选/文字变化/低置信/布局/年龄产生有界 ROI 工作；外围重验；每源一个在途+一个 latest，过载/drop 与迟到结果明确；全生命周期/sanitizer 门禁 |
-| M9-29 | In Progress；DEC-129对象注意、DEC-130批次、DEC-131显式多目标优先级；自动语义去噪待验 | 任务焦点、重要性、对象语义与版本绑定；合并普通事件，关键屏障不过滤；按相关变化/歧义升级 Mira 推理，完成时不再轮询 capture；跨消费者隔离和标注过期测试 |
-| M9-30 | In Progress；28/29、24；DEC-132时间账、DEC-133评估/收口、DEC-134时间窗、DEC-135自动供图、DEC-136内容就绪等待；播放器/真实内容待验 | 内容任务状态/覆盖账本、时间窗选帧和按需拼图/ROI；证据时间、缺帧、暂停/跳播/结束区分；无音频明确；打开播放不等于看过/看完，有内容问题和不足路径验收 |
+| M9-28 | In Progress；26/27；DEC-124～128派发、独立采样、raw ROI及旧Host迁移；DEC-154拆分期限、DEC-155增加降档恢复；Linux生产配置已验，精确覆盖/平台门禁未闭合 | CV 与慢识别分频；按候选/文字变化/低置信/布局/年龄产生有界 ROI 工作；外围重验；每源一个在途+一个 latest，过载/drop 与迟到结果明确；全生命周期/sanitizer 门禁 |
+| M9-29 | In Progress；DEC-129对象注意、DEC-130批次、DEC-131多目标、DEC-155积压确认；自动语义去噪待验 | 任务焦点、重要性、对象语义与版本绑定；合并普通事件，关键屏障不过滤；按相关变化/歧义升级 Mira 推理，完成时不再轮询 capture；跨消费者隔离和标注过期测试 |
+| M9-30 | In Progress；28/29、24；DEC-132时间账、DEC-133评估/收口、DEC-134时间窗、DEC-135自动供图、DEC-136内容就绪等待、DEC-152累计运动选帧实验；播放器/真实内容待验 | 内容任务状态/覆盖账本、时间窗选帧和按需拼图/ROI；证据时间、缺帧、暂停/跳播/结束区分；无音频明确；打开播放不等于看过/看完，有内容问题和不足路径验收 |
 | M9-31 | Planned；25，可与26/27并行实施 | XDamage / PipeWire VideoDamage 能力探测和退化；平台类型只在 Backend；实际支持才跳静态工作，被动变化与缺 metadata 路径不中断；Windows 独立构建和对应源能力验证 |
-| M9-32 | In Progress；本机资源/有界诊断已交付，目标平台退出依赖28～31 | capture/CV/识别/发布/模型分别计数和时延；记录跳过原因、年龄/覆盖、drop、背压、预算、源重置与取消；复用 Executor/comm 诊断；统一常驻/峰值字节表 |
+| M9-32 | In Progress；本机有界诊断、DEC-152选帧计数及DEC-154/155会话事件记录，目标平台退出依赖28～31 | capture/CV/识别/发布/模型分别计数和时延；记录跳过原因、年龄/覆盖、drop、背压、预算、源重置与取消；复用 Executor/comm 诊断；统一常驻/峰值字节表 |
 | M9-33 | In Progress；DEC-128授权Linux生产配置，完整视频/平台门禁保留 | 固定版本/模型/任务和预登记阈值，完成5/10Hz、CPU/RSS、漏报、视频理解、token/完成率 A/B；分阶段Linux生产按DEC-128开放，完整退出仍需平台/故障门禁及配置/迁移/回退证据 |
 
 清单只在完整退出条件满足后勾选：
@@ -104,6 +104,75 @@
 | 平台/模型/低端设备未就绪 | 负责人 Mirage 维护者；目标设备、授权 compositor、固定模型和可复位任务就绪后按33补跑，不能标完成 |
 
 ## 验证记录
+
+### 2026-11-18 M9-28、M9-29、M9-32 感知过载恢复
+
+- 范围为 [DEC-155](../decisions/DEC-155-perception-progress-under-load.md)。验证滚动
+  淘汰与来源缺口的确认边界、两消费者隔离、ACK 结果落盘、连续执行超时触发降档、
+  坐标回映和来源尺寸变化恢复。
+- Ubuntu 24.04.5 x86_64、Linux 7.0.0-43、GCC 13.3.0，`native-release` 完整产品
+  构建通过，11 项业务测试及 2 项隔离 fixture 共 13/13 通过（13.89 秒）。
+  工作树基于 `f83a647`，Mira `2c42627` 与 Mirador `2a9f483` 均未改变。
+- 用随包 PP-OCRv5/OmniParser 执行同一隔离语料的 1600×900 与 960×540 配对。
+  960 语料由 1600 的 PPM 以 Pillow BOX 等比缩小得到。第一次使用重放工具默认
+  3 秒执行期限，1600 为 12/12，960 的空白控制超时（11/12）。将配对改用生产
+  5 秒期限后，两档各 12/12。生产预算下全帧巡检在本次重放约 1190/1175 ms，
+  只能确认两档保留测试语料中的文字、ROI 和空白门禁。证据保存于本机
+  `out/perception-progress-20261118/` 的 `replay-*.json` 和 `production-*.json`。
+- Linux Portal/B 站在线复测和密集小字的性能、召回门禁仍开放。维护者使用同一
+  视频页与模型，在相同采样配置下比较新旧的确认推进、重复供给、识别超时和
+  降档次数。发布窗口补跑 sanitizer 和 Windows 构建。当前回放无法给出真实视频
+  的吞吐或小字召回保证。
+
+```bash
+cmake --build --preset native-release --target mirage-native-product \
+  ppocr_pipeline_test runtime_service_test persistence_test task_perception_test \
+  continuous_recognition_test layered_perception_test perception_storyboard_test \
+  continuous_perception_consumer_test perception_semantics_test desktop_image_supply_test \
+  temporal_frame_selection_test layered_perception_acceptance -j 7
+ctest --preset native-release -j 4 \
+  -R '^(ppocr_pipeline_test|runtime_service_test|persistence_test|task_perception_test|continuous_recognition_test|layered_perception_test|perception_storyboard_test|continuous_perception_consumer_test|perception_semantics_test|desktop_image_supply_test|temporal_frame_selection_test)$' \
+  --output-on-failure
+runner=build/native-release/tests/layered_perception_acceptance
+manifest=build/native-release/share/mirage/vision/ppocrv5-mobile-v1/manifest.json
+fixture=out/layered-production-20261028/real-final-1600
+evidence=out/perception-progress-20261118
+"$runner" "$manifest" "$evidence/production-1600.json" "$fixture"/{base,changed,blank}.ppm --production-deadline
+"$runner" "$manifest" "$evidence/production-960.json" "$evidence"/{base,changed,blank}.ppm --production-deadline
+```
+
+### 2026-11-18 M9-28、M9-32 会话感知事件修复
+
+- 范围为 [DEC-154](../decisions/DEC-154-session-perception-event-trace.md) 的排队/执行超时、
+  分阶段降级、每轮事件留存和任务游标；运行时记录不包含文字、图片和工具参数。
+- 环境为 Ubuntu 24.04.5 x86_64、Linux 7.0.0-43、GCC 13.3.0，
+  `feat/temporal-motion-selection` 工作树基于 `f83a647`，pinned Mira `2c42627`、
+  Mirador `2a9f483`。`native-release` 开启 PP-OCR、YOLO 和随包视觉资源。
+- 完整 `mirage-native-product` 增量构建通过。下列 12 项业务测试与 2 项隔离
+  fixture 共 14/14 通过（13.54 秒）。第一次附加 OCR 测试时旧脚本未按 DEC-137
+  先声明用途，改为先走 navigation 工具并只检查 OCR 回执，随后通过。
+- 重放随包 PP-OCRv5 与 OmniParser 的 1600×900 受控画面，12/12 门通过。
+  报告为本机 `out/session-perception-event-trace-20261118/layered-1600.json`，
+  模型 manifest SHA256 为 `ec703acaba9325c40d4e34c5ef542df63941481f9af4a6b2339aa5aee8545097`。
+  仓库格式与公开头边界检查通过。
+- 目标平台退出保持开放。维护者在 Linux Portal 授权和在线模型可用时重跑同一 B 站
+  任务，对比排队、执行超时计数和供给/ACK；发布窗口补跑 sanitizer 及 Windows 目标
+  验证。原会话缺失的事件未参与回填。
+
+```bash
+cmake --build --preset native-release --target mirage-native-product \
+  ppocr_pipeline_test runtime_service_test persistence_test task_perception_test \
+  continuous_recognition_test layered_perception_test perception_storyboard_test \
+  continuous_perception_consumer_test perception_semantics_test model_profile_endpoint_test \
+  desktop_image_supply_test temporal_frame_selection_test layered_perception_acceptance -j 7
+ctest --preset native-release -j 4 \
+  -R '^(ppocr_pipeline_test|runtime_service_test|persistence_test|task_perception_test|continuous_recognition_test|layered_perception_test|perception_storyboard_test|continuous_perception_consumer_test|perception_semantics_test|model_profile_endpoint_test|desktop_image_supply_test|temporal_frame_selection_test)$' \
+  --output-on-failure
+build/native-release/tests/layered_perception_acceptance \
+  build/native-release/share/mirage/vision/ppocrv5-mobile-v1/manifest.json \
+  out/session-perception-event-trace-20261118/layered-1600.json \
+  out/layered-production-20261028/real-final-1600/{base,changed,blank}.ppm
+```
 
 2026-10-27：维护者批准三层方向与调研借鉴。建立 DEC-121 和本计划，M9-25
 进入 In Progress；保留此前时间拼图及记忆治理工作树，不修改依赖或切生产默认。
@@ -356,3 +425,35 @@ M9-29/30/33保持In Progress，负责人Mirage维护者；补跑条件为新产�
 121/121、其他四配置14/14；补验实际入口截断顺序后最终五配置专项各9/9。
 源码/产物摘要、失败修正与兼容边界已同步。
 M9-29/30/33 的真实内容正确性、在线成本与跨平台验收仍开放。
+
+
+## 2026-11-17：累计运动时间选帧（M9-30/32/33）
+
+同日产品资源封装修正（M7-12/13、M9-30 本机资源与设置增量 Completed）：按维护者要求和
+[DEC-153](../decisions/DEC-153-managed-product-vision-resources.md)，移除用户清单配置，
+由 Mirage 自动管理随包资源；历史路径不覆盖内置模型，功能偏好独立保存。
+Debug/native 各6/6、ASAN/UBSAN 5/5，实际产品19/19，覆盖旧配置、真实开关/重启
+及坏包拒绝；见[资源封装验收](../compatibility/managed-vision-20261117.md)。M9完整门禁保留。
+
+同日设置交互收敛（本机 UI 增量 Completed）：只保留可调整选项，移除资源状态、保存/重新读取及
+权限刷新。开关自动保存，失败回滚；进入页面自动读取，不覆盖在途写入。平台不支持
+记住系统授权时隐藏该分组。原生 view 与夹具3/3，实际产品21/21，明暗/最小窗口及
+失败提示已确认。沿用 DEC-153，验收见[设置自动保存](../compatibility/settings-autosave-20261117.md)。
+
+维护者授权推进 See Now 调研中的累计运动选帧方向。按
+[DEC-152](../decisions/DEC-152-motion-integral-temporal-selection.md)，在现有分层采样
+owner 内使用 Mirador 相邻变化块比例，增加默认关闭的预览保留实验，复用时间窗、
+自动供图和 Completed 消费账。事件与预览有界，识别状态和证据年龄不受选帧更新。
+
+本轮验收：固定像素/时刻选帧对照、慢识别期间预览、容量/源屏障/取消/关闭、旧模式
+回归及 sanitizer；准确结果见
+[验证记录](../compatibility/temporal-motion-selection-20261117.md)。M9-30/33 保持
+In Progress；真实视频问答、在线 token/CPU/RSS 和 Portal/Windows 门禁需维护者在
+固定模型、授权桌面与相同起点准备后补跑，未执行前不切默认、不宣称质量收益。
+
+
+2026-11-17（M9-30/32 设置补充）：维护者要求在设置选择是否开启。按 DEC-152
+补充把开关接入原生桌面工具、vision.get/set、设置合并写回和启动读取，区分保存/
+当前/支持状态，重启生效，CLI 优先。兼容旧消息、错误/缺字段和失败保留已验证；
+[设置验收](../compatibility/temporal-settings-20261117.md)保留实际测试、私有产品
+重启与明暗/最小窗口截图。M9真实内容/跨平台门禁仍开放，不切生产默认。

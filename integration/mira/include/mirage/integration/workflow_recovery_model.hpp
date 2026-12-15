@@ -12,16 +12,12 @@ namespace mirage::integration {
 struct WorkflowRecoveryModel {
     std::shared_ptr<mira::ModelGateway> gateway;
     mira::ModelProfileId profile_id;
-    /// Same provider as the externally configured profile. Host registers a
-    /// non-throwing recovery boundary before inference; no concurrent reuse.
+    /// Same provider as the externally configured profile. Mira settles
+    /// provider failures. The Host serializes reuse of the shared model.
     std::shared_ptr<mira::IModelProvider> provider;
     /// Trusted, bounded host whitelist; empty keeps Mira's value-free
     /// projection. Never populate this from model output or imported claims.
     std::function<mira::JsonValue(const mira::JsonValue &)> project_parameters;
 };
 
-/// MIRA-20261112-002: temporary single-Adapter boundary until pinned recovery
-/// catches provider/future exceptions. No exception body enters diagnostics.
-[[nodiscard]] mira::Result<std::shared_ptr<mira::IModelProvider>>
-    guard_workflow_recovery_provider(std::shared_ptr<mira::IModelProvider>);
 } // namespace mirage::integration

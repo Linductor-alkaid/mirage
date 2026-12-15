@@ -3,6 +3,8 @@
 # include the pinned Mira headers (DEC-003); its public surface translates
 # between the pinned environment contract and mirage::desktop (DEC-008).
 add_library(mirage_integration_mira STATIC
+    src/agent_task_experience.cpp
+    src/dialog_history.cpp
     src/basic_agent_toolset.cpp
     src/desktop_atom_toolset.cpp
     src/ime_text_input.cpp
@@ -31,7 +33,6 @@ add_library(mirage_integration_mira STATIC
     src/tool_alias_provider.cpp
     src/session_journal.cpp
     src/workflow_event_bridge.cpp
-    src/workflow_recovery_model.cpp
     src/workflow_learning_store.cpp
     # The model layer's credential resolver reads the environment per
     # platform (MSVC raises the CRT getenv as a warnings-as-errors
@@ -79,6 +80,11 @@ target_link_libraries(mirage_integration_mira
 if(TARGET Mira::openssl_transport)
     target_link_libraries(mirage_integration_mira PRIVATE Mira::openssl_transport)
     target_compile_definitions(mirage_integration_mira PRIVATE MIRAGE_HAVE_OPENSSL_TLS)
+endif()
+
+if(TARGET Mira::png_adapter)
+    target_link_libraries(mirage_integration_mira PRIVATE Mira::png_adapter)
+    target_compile_definitions(mirage_integration_mira PRIVATE MIRAGE_HAVE_MIRA_PNG)
 endif()
 
 target_link_libraries(mirage_integration_mira PUBLIC Mirage::conversation)

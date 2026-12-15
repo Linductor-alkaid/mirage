@@ -154,7 +154,7 @@ int main() {
     const auto sessions = client.call(ipc::ListSessionsRequest{}, 2s);
     MIRAGE_CHECK(sessions.ok);
     const auto session = std::get<ipc::SessionList>(sessions.payload).sessions.front().id;
-    auto accepted = client.call(ipc::SessionChatRequest{session, "do work", false}, 2s);
+    auto accepted = client.call(ipc::SessionChatRequest{session, "do work"}, 2s);
     MIRAGE_CHECK(accepted.ok);
     // Headless has no tray maintenance timer: the model's real in-flight
     // transition must publish without a pet.status poll prompting it.
@@ -209,7 +209,7 @@ int main() {
     MIRAGE_CHECK(answer_status.bubble && answer_status.bubble->kind == "dialog" &&
                  answer_status.bubble->content_origin == "answer_summary" &&
                  answer_status.bubble->text.find("未验证") != std::string::npos);
-    MIRAGE_CHECK(!client.call(ipc::SessionChatRequest{session, "duplicate", false}, 2s).ok);
+    MIRAGE_CHECK(!client.call(ipc::SessionChatRequest{session, "duplicate"}, 2s).ok);
     MIRAGE_CHECK(snapshot(client).source_id == active.source_id);
     provider->hold.store(false);
     const auto done = wait_state(client, "task_success");
@@ -219,7 +219,7 @@ int main() {
     provider->show_answer.store(false);
 
     provider->hold.store(true);
-    accepted = client.call(ipc::SessionChatRequest{session, "cancel work", false}, 2s);
+    accepted = client.call(ipc::SessionChatRequest{session, "cancel work"}, 2s);
     MIRAGE_CHECK(accepted.ok);
     (void)wait_state(client, "thinking");
     MIRAGE_CHECK(client.call(ipc::CancelChatRequest{session}, 2s).ok);
@@ -233,12 +233,12 @@ int main() {
     MIRAGE_CHECK(!snapshot(client).bubble);
 
     provider->hold.store(true);
-    MIRAGE_CHECK(client.call(ipc::SessionChatRequest{session, "deadline work", false}, 2s).ok);
+    MIRAGE_CHECK(client.call(ipc::SessionChatRequest{session, "deadline work"}, 2s).ok);
     (void)wait_state(client, "thinking");
     MIRAGE_CHECK(wait_state(client, "task_failure").active_count == 0);
     MIRAGE_CHECK(!snapshot(client).bubble);
     provider->fail.store(true);
-    MIRAGE_CHECK(client.call(ipc::SessionChatRequest{session, "fail work", false}, 2s).ok);
+    MIRAGE_CHECK(client.call(ipc::SessionChatRequest{session, "fail work"}, 2s).ok);
     (void)wait_state(client, "thinking");
     provider->hold.store(false);
     MIRAGE_CHECK(wait_state(client, "task_failure").active_count == 0);
@@ -261,8 +261,7 @@ int main() {
     const auto restored_sessions = client.call(ipc::ListSessionsRequest{}, 2s);
     const auto restored_session =
         std::get<ipc::SessionList>(restored_sessions.payload).sessions.front().id;
-    MIRAGE_CHECK(
-        client.call(ipc::SessionChatRequest{restored_session, "shutdown work", false}, 2s).ok);
+    MIRAGE_CHECK(client.call(ipc::SessionChatRequest{restored_session, "shutdown work"}, 2s).ok);
     (void)wait_state(client, "thinking");
     MIRAGE_CHECK(client.call(ipc::ShutdownRequest{}, 2s).ok);
     MIRAGE_CHECK(restarted.run().clean);

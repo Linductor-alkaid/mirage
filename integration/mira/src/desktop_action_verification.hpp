@@ -1,6 +1,7 @@
 #pragma once
 #include <mira/conversation_loop.hpp>
 #include <mirage/conversation.hpp>
+#include <mirage/integration/agent_task_experience.hpp>
 #include <mirage/integration/desktop_atom_toolset.hpp>
 
 namespace mirage::integration::detail {
@@ -36,6 +37,7 @@ class DesktopActionVerification {
                                           const mira::OperationContext &);
     mira::Result<void> validate_request(const mira::ModelRequest &, const mira::OperationContext &);
     void project(std::vector<conversation::Part> &) const;
+    std::optional<AgentApplicationExperience> verified_application_step() const;
     bool empty() const { return records_.empty() && archived_.empty(); }
     bool ocr_failed() const { return ocr_failed_; }
     /// Shared admission for effects outside desktop action receipts. Never

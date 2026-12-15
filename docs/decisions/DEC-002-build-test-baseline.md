@@ -13,6 +13,13 @@ Mirage 需要确定 C++ 标准、CMake 版本、构建预设矩阵、测试框�
 
 ## 决策
 
+2026-11-17（维护者明确要求，M1-01 构建基线维护）：快速开发以 `native-release` 产品
+增量构建、与修改相关的非 sanitizer 测试及格式/边界检查为准；不配置、构建或运行
+ASAN/UBSAN/TSAN。三种 sanitizer 预设保留，仅在发版前完整验证阶段执行，涉及跨
+上下文状态、关闭或多进程存储时纳入 TSAN/故障注入。普通 push/PR CI 仅执行
+debug/release 矩阵；发版前通过手动 CI 的 `release_validation=true` 执行完整五预设
+矩阵。此调整不免除发版前的验证要求，也不将未执行的 sanitizer 标记为通过。
+
 - 语言标准 C++20，CMake ≥ 3.25，生成器 Ninja；`CMakePresets.json` 提供 `debug`、
   `release`、`asan`、`ubsan`、`tsan` 五个 configure/build/test 预设，sanitizer 以
   `CMAKE_CXX_FLAGS_INIT` 全树生效（覆盖 Mirage 与源码树内构建的依赖目标）。
@@ -48,7 +55,8 @@ Mirage 需要确定 C++ 标准、CMake 版本、构建预设矩阵、测试框�
 
 ## 验证方式
 
-- 五预设构建 + ctest 通过记录进入 M1 验证记录（暂缺预设补跑时在验证记录注明）。
+- 发版前五预设构建 + ctest 通过记录进入相应验证记录（历史 M1 证据保留，未执行的
+  预设必须注明）；快速开发不触发 sanitizer 配置、构建或运行。
 - `mirage-format-check` 目标可在本地复现格式门禁。
 
 ## 关联文档和工作项

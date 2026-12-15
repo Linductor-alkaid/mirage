@@ -1468,18 +1468,13 @@ void scenario_session_chat_latch_and_failure() {
     }
     const std::string session_id = opened_session->session_id;
 
-    // Over-budget text is refused before any turn is registered.
-    const std::string oversized(16 * 1024 + 1, 'x');
-    const ipc::Response oversized_reply =
-        client.call(ipc::SessionChatRequest{session_id, oversized}, kCallBudget);
-    MIRAGE_CHECK(!oversized_reply.ok);
-    MIRAGE_CHECK(oversized_reply.error.code == "invalid_argument");
-    MIRAGE_CHECK(oversized_reply.error.message.find("byte budget") != std::string::npos);
+    // Long messages cross the old UI/service/model limits and retain their full text.
+    const std::string long_message(70'000, 'x');
 
     // Turn 1 enters the model call and stays there (the gate is closed).
     gated_provider->hold_open();
     const ipc::Response accepted =
-        client.call(ipc::SessionChatRequest{session_id, "第一个问题"}, kCallBudget);
+        client.call(ipc::SessionChatRequest{session_id, long_message}, kCallBudget);
     MIRAGE_CHECK(accepted.ok);
     const auto *turn = std::get_if<ipc::DialogTurnAccepted>(&accepted.payload);
     MIRAGE_CHECK(turn != nullptr);
@@ -1507,6 +1502,7 @@ void scenario_session_chat_latch_and_failure() {
         MIRAGE_CHECK(pending_history->turns.size() == 1);
         if (pending_history->turns.size() == 1) {
             const ipc::DialogTurnEntry &entry = pending_history->turns[0];
+            MIRAGE_CHECK(entry.user_text == long_message);
             MIRAGE_CHECK(entry.turn_id == turn->turn_id);
             MIRAGE_CHECK(entry.status == "pending");
             MIRAGE_CHECK(!entry.has_reply);
@@ -1590,7 +1586,7 @@ void scenario_session_chat_latch_and_failure() {
         MIRAGE_CHECK(failed->turn_id == second_turn->turn_id);
         MIRAGE_CHECK(failed->sequence == 2);
         MIRAGE_CHECK(failed->has_error);
-        MIRAGE_CHECK(failed->error.find("model layer did not complete the turn") !=
+        MIRAGE_CHECK(failed->error.find("model output carried no answer text") !=
                      std::string::npos);
         MIRAGE_CHECK(!failed->has_reply);
     }
@@ -1693,7 +1689,7 @@ void scenario_session_chat_output_limit() {
         MIRAGE_CHECK(truncated->turn_id == turn->turn_id);
         MIRAGE_CHECK(truncated->status == "failed");
         MIRAGE_CHECK(truncated->has_error);
-        MIRAGE_CHECK(truncated->error.find("cut off by the model output token limit") !=
+        MIRAGE_CHECK(truncated->error.find("output-limit continuation budget exhausted") !=
                      std::string::npos);
         MIRAGE_CHECK(truncated->has_error_kind);
         MIRAGE_CHECK(truncated->error_kind == "output_limit");
@@ -1845,6 +1841,144 @@ void scenario_session_chat_dialog_face() {
 
     service.request_shutdown();
     MIRAGE_CHECK(service.run().clean);
+}
+
+void scenario_mira_dialog_memory() {
+    namespace persistence = mirage::runtime::persistence;
+    mirage::testing::TempDir dir;
+    auto config = make_config(dir);
+    config.model.enabled = true;
+    config.model.model_selector = "history-probe";
+    config.persist_session_state = true;
+
+    persistence::SessionState saved;
+    persistence::PersistedSession first;
+    first.id = mira::SessionId::generate().to_string();
+    const auto add_turn = [](auto &session, std::string user_text, std::string reply_text) {
+        persistence::PersistedChatTurn turn;
+        turn.turn_id = mira::Id128::generate().to_string();
+        turn.status = "ok";
+        turn.user_text = std::move(user_text);
+        turn.reply_text = std::move(reply_text);
+        turn.sequence = session.chat_turns.size() + 1;
+        session.chat_turns.push_back(std::move(turn));
+    };
+    add_turn(first, "quartzkey report", "paired-older-result");
+    add_turn(first, "credentialkey admin", "password=blocked-fixture");
+    add_turn(first, "irrelevant topic", "cold-unrelated-marker");
+    add_turn(first, "large-near-history", std::string(2'048, 'x'));
+    for (int i = 0; i < 15; ++i)
+        add_turn(first, "filler", "acknowledged");
+    add_turn(first, "quartzkey status", "weakly-matching-marker");
+    add_turn(first, "火星任务的发射窗口", "cn-mars-only");
+    add_turn(first, "木星观测的最佳时段", "cn-jupiter-only");
+    add_turn(first, "recent-marker", "last-visible-result");
+    const auto session = first.id;
+    saved.sessions.push_back(std::move(first));
+
+    persistence::PersistedSession second;
+    second.id = mira::SessionId::generate().to_string();
+    add_turn(second, "quartzkey report", "cross-session-marker");
+    const auto other = second.id;
+    saved.sessions.push_back(std::move(second));
+    MIRAGE_CHECK(persistence::SessionStateStore(config.session_state_directory).save(saved).ok);
+
+    std::vector<mira::ModelRequest> requests;
+    config.model_provider_override =
+        std::make_shared<integration::ModelProviderOverride>([&requests](const auto &profile) {
+            auto provider = std::make_shared<mirage::testing::ScriptedModelProvider>(
+                "fixture reply", [&requests](const auto &request) { requests.push_back(request); });
+            provider->bind_profile(profile);
+            return provider;
+        });
+    RuntimeService service(config);
+    MIRAGE_CHECK(service.start(make_binding(dir)).ok);
+    ipc::IpcClient client(config.socket_path);
+    const auto send = [&](ipc::SessionChatRequest request) {
+        const auto ack = client.call(request, kCallBudget);
+        const auto *accepted = std::get_if<ipc::DialogTurnAccepted>(&ack.payload);
+        if (!ack.ok || !accepted)
+            return false;
+        const auto deadline = std::chrono::steady_clock::now() + kTaskBudget;
+        do {
+            const auto reply =
+                client.call(ipc::ChatHistoryRequest{request.session_id, {}}, kCallBudget);
+            const auto *history = std::get_if<ipc::DialogHistory>(&reply.payload);
+            if (history && !history->turns.empty() &&
+                history->turns.back().turn_id == accepted->turn_id &&
+                history->turns.back().status != "pending")
+                return history->turns.back().status == "ok";
+            std::this_thread::sleep_for(std::chrono::milliseconds{10});
+        } while (std::chrono::steady_clock::now() < deadline);
+        return false;
+    };
+    MIRAGE_CHECK(send({session, "quartzkey credentialkey"}));
+    const auto replaced = client.call(ipc::ChatHistoryRequest{session, {}}, kCallBudget);
+    const auto *after = std::get_if<ipc::DialogHistory>(&replaced.payload);
+    if (after && !after->turns.empty()) {
+        MIRAGE_CHECK(send({.session_id = session,
+                           .text = "quartzkey again",
+                           .access = "read_only",
+                           .replace_turn_id = after->turns.back().turn_id}));
+    } else {
+        MIRAGE_CHECK(false);
+    }
+    MIRAGE_CHECK(send({session, "再查火星任务"}));
+    MIRAGE_CHECK(send({session, "切换到木星观测"}));
+    MIRAGE_CHECK(send({session, "再查火星任务"}));
+    MIRAGE_CHECK(send({session, "继续"}));
+    MIRAGE_CHECK(send({session, "quartzkey " + std::string(990, 'x')}));
+    MIRAGE_CHECK(send({session, "quartzkey report " + std::string(900, 'z')}));
+    MIRAGE_CHECK(send({other, "quartzkey report"}));
+    service.request_shutdown();
+    MIRAGE_CHECK(service.run().clean);
+
+    MIRAGE_CHECK(requests.size() == 9);
+    for (std::size_t i = 0; i < requests.size() && i < 9; ++i) {
+        std::size_t recalled = 0;
+        std::string prompt;
+        bool current_user_seen = false;
+        for (const auto &item : requests[i].input) {
+            for (const auto &part : item.content) {
+                if (const auto *text = std::get_if<mira::TextPart>(&part)) {
+                    if (text->text.find("paired-older-result") != std::string::npos) {
+                        ++recalled;
+                        MIRAGE_CHECK(item.role == mira::ModelRole::Assistant);
+                        MIRAGE_CHECK(!current_user_seen);
+                    }
+                    if (item.role == mira::ModelRole::User &&
+                        !text->text.starts_with("[Earlier conversation for reference only]"))
+                        current_user_seen = true;
+                    prompt += text->text;
+                }
+            }
+        }
+        MIRAGE_CHECK(current_user_seen);
+        MIRAGE_CHECK(recalled == (i < 2 || i == 6 || i == 7 ? 1U : 0U));
+        MIRAGE_CHECK(prompt.find("last-visible-result") == std::string::npos);
+        MIRAGE_CHECK(prompt.find("cold-unrelated-marker") == std::string::npos);
+        MIRAGE_CHECK(prompt.find("blocked-fixture") == std::string::npos);
+        MIRAGE_CHECK(prompt.find("large-near-history") == std::string::npos);
+        MIRAGE_CHECK(prompt.find("hane781abe6989f") == std::string::npos);
+        MIRAGE_CHECK((prompt.find("cross-session-marker") != std::string::npos) == (i == 8));
+        MIRAGE_CHECK((prompt.find("cn-mars-only") != std::string::npos) == (i == 2 || i == 4));
+        MIRAGE_CHECK((prompt.find("cn-jupiter-only") != std::string::npos) == (i == 3));
+        if (i == 1)
+            MIRAGE_CHECK(prompt.find("credentialkey") == std::string::npos);
+        if (i == 5) {
+            MIRAGE_CHECK(prompt.find("再查火星任务") != std::string::npos);
+            MIRAGE_CHECK(prompt.find("fixture reply") != std::string::npos);
+            MIRAGE_CHECK(prompt.find("Earlier conversation for reference only") !=
+                         std::string::npos);
+        }
+        if (i == 6) {
+            MIRAGE_CHECK(prompt.find(std::string(990, 'x')) != std::string::npos);
+            MIRAGE_CHECK(prompt.find("Earlier conversation for reference only") !=
+                         std::string::npos);
+        }
+        if (i == 7)
+            MIRAGE_CHECK(prompt.find("weakly-matching-marker") != std::string::npos);
+    }
 }
 
 // --- session.close (DEC-026 backlog item 2) ----------------------------------
@@ -2151,6 +2285,21 @@ void scenario_session_state_round_trip_across_restart() {
     service.request_shutdown();
     MIRAGE_CHECK(service.run().clean);
 
+    const auto trace_store =
+        mirage::runtime::persistence::SessionStateStore(config.session_state_directory);
+    const auto stored = trace_store.load();
+    MIRAGE_CHECK(stored.ok && stored.state.sessions.size() == 1);
+    std::string trace_before_restart;
+    if (stored.ok && stored.state.sessions.size() == 1 &&
+        stored.state.sessions.front().chat_turns.size() == 1) {
+        trace_before_restart = stored.state.sessions.front().chat_turns.front().event_trace;
+        MIRAGE_CHECK(trace_before_restart.find(session_id) != std::string::npos);
+        MIRAGE_CHECK(trace_before_restart.find("request_id") != std::string::npos);
+        MIRAGE_CHECK(trace_before_restart.find("重启前的问题") == std::string::npos);
+        MIRAGE_CHECK(trace_before_restart.find("桌面回复正常。") == std::string::npos);
+    }
+    MIRAGE_CHECK(!trace_before_restart.empty());
+
     // Second instance over the same state directory: the session, its
     // conversation and its dialog thread come back.
     RuntimeService second(config);
@@ -2227,6 +2376,12 @@ void scenario_session_state_round_trip_across_restart() {
         std::this_thread::sleep_for(std::chrono::milliseconds{25});
     }
     MIRAGE_CHECK(follow_settled);
+    const auto after_restart = trace_store.load();
+    MIRAGE_CHECK(after_restart.ok && after_restart.state.sessions.size() == 1);
+    if (after_restart.ok && after_restart.state.sessions.size() == 1) {
+        const auto &turns = after_restart.state.sessions.front().chat_turns;
+        MIRAGE_CHECK(!turns.empty() && turns.front().event_trace == trace_before_restart);
+    }
 
     // Declared hydration limitation (fix fdc3b00): task.submit has no
     // pinned session to reach for a rehydrated session — the honest
@@ -2732,6 +2887,23 @@ void scenario_vision_configuration_persistence() {
     const auto *initial = std::get_if<ipc::VisionConfiguration>(&get.payload);
     MIRAGE_CHECK(initial && initial->ocr_manifest.empty() && !initial->running &&
                  !initial->restart_required);
+    MIRAGE_CHECK(initial && initial->temporal_motion == false && !initial->active_temporal_motion);
+    if (initial && initial->temporal_motion_supported) {
+        const auto enabled = client.call(ipc::SetVisionRequest{"", true}, kCallBudget);
+        MIRAGE_CHECK(enabled.ok &&
+                     std::get<ipc::VisionConfiguration>(enabled.payload).temporal_motion == true);
+        MIRAGE_CHECK(enabled.ok &&
+                     std::get<ipc::VisionConfiguration>(enabled.payload).restart_required);
+        const auto retained = client.call(ipc::SetVisionRequest{""}, kCallBudget);
+        MIRAGE_CHECK(retained.ok &&
+                     std::get<ipc::VisionConfiguration>(retained.payload).temporal_motion == true);
+        const auto disabled = client.call(ipc::SetVisionRequest{"", false}, kCallBudget);
+        MIRAGE_CHECK(disabled.ok &&
+                     !std::get<ipc::VisionConfiguration>(disabled.payload).restart_required);
+    } else {
+        const auto enabled = client.call(ipc::SetVisionRequest{"", true}, kCallBudget);
+        MIRAGE_CHECK(!enabled.ok && enabled.error.code == "unavailable");
+    }
     const auto applied =
         client.call(ipc::SetVisionRequest{"/tmp/visual resources/清单.json"}, kCallBudget);
     const auto *view = std::get_if<ipc::VisionConfiguration>(&applied.payload);
@@ -2783,6 +2955,36 @@ void scenario_vision_configuration_persistence() {
     MIRAGE_CHECK(!client.call(ipc::GetVisionRequest{}, kCallBudget).ok);
     service.request_shutdown();
     MIRAGE_CHECK(service.run().clean);
+
+    // DEC-153: product-managed paths ignore historical overrides while independent
+    // preference saves preserve the document and never expose path editing to UI.
+    MIRAGE_CHECK(store.save(persistence::encode_settings(saved.settings)).ok);
+    config.managed_vision_resources = true;
+    RuntimeService managed(config);
+    MIRAGE_CHECK(managed.start(make_binding(dir)).ok);
+    ipc::IpcClient managed_client(config.socket_path);
+    const auto managed_get = managed_client.call(ipc::GetVisionRequest{}, kCallBudget);
+    const auto *managed_view = std::get_if<ipc::VisionConfiguration>(&managed_get.payload);
+    MIRAGE_CHECK(managed_get.ok && managed_view && managed_view->ocr_manifest.empty() &&
+                 !managed_view->restart_required);
+    const auto preference =
+        managed_client.call(ipc::SetVisionRequest{std::nullopt, false}, kCallBudget);
+    MIRAGE_CHECK(preference.ok &&
+                 !std::get<ipc::VisionConfiguration>(preference.payload).restart_required);
+    const auto preserved = persistence::decode_settings(store.load().body);
+    MIRAGE_CHECK(preserved.ok && preserved.settings.vision &&
+                 preserved.settings.vision->ocr_manifest == "/tmp/visual resources/清单.json" &&
+                 !preserved.settings.vision->temporal_motion && preserved.settings.model &&
+                 preserved.settings.model->display_name == "preserved");
+    const auto managed_before = store.load().body;
+    for (const auto *path : {"", "/tmp/other.json"}) {
+        const auto rejected = managed_client.call(ipc::SetVisionRequest{path, false}, kCallBudget);
+        MIRAGE_CHECK(!rejected.ok && rejected.error.code == "invalid_argument");
+        MIRAGE_CHECK(store.load().body == managed_before);
+    }
+    managed.request_shutdown();
+    MIRAGE_CHECK(managed.run().clean);
+    config.managed_vision_resources = false;
 
     config.settings_directory.clear();
     config.persist_settings = false;
@@ -2905,6 +3107,15 @@ int main() {
     {
         mirage::testing::TempDir dir;
         auto config = make_config(dir);
+        config.perception_async_recognition = false;
+        config.perception_temporal_motion = true;
+        RuntimeService service(config);
+        const auto outcome = service.start(make_binding(dir));
+        MIRAGE_CHECK(!outcome.ok && outcome.error.code == "invalid_argument");
+    }
+    {
+        mirage::testing::TempDir dir;
+        auto config = make_config(dir);
         config.perception_recognition_refresh_ms = 0;
         config.perception_async_recognition = false;
         config.perception_object_tracking = true;
@@ -2964,6 +3175,7 @@ int main() {
     run_scenario("session_open_capacity_fail_closed", scenario_session_open_capacity_fail_closed);
     run_scenario("session_close_lifecycle", scenario_session_close_lifecycle);
     run_scenario("session_chat_dialog_face", scenario_session_chat_dialog_face);
+    run_scenario("mira_dialog_memory", scenario_mira_dialog_memory);
     run_scenario("session_close_frees_dialog_registry_slot",
                  scenario_session_close_frees_dialog_registry_slot);
     run_scenario("policy_face_get_set_persists", scenario_policy_face_get_set_persists);

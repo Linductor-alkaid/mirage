@@ -1,4 +1,7 @@
 #include <algorithm>
+#include <limits>
+#include <mira/json.hpp>
+#include <mira/memory_consolidation.hpp>
 #include <mirage/integration/workflow_learning_store.hpp>
 
 namespace mirage::integration {
@@ -10,6 +13,11 @@ mira::Error closed() {
     e.safe_message = "workflow learning store is closed";
     return e;
 }
+mira::MemoryScope agent_task_scope() {
+    return {mira::MemoryScopeKind::Agent, "mirage.agent.tasks.local-user.v1", std::nullopt};
+}
+constexpr std::string_view agent_task_kind = "mirage.agent.task.v1";
+
 } // namespace
 class WorkflowLearningStore::Impl final : public mira::IMemory {
   public:
@@ -87,6 +95,110 @@ mira::Result<mira::SqliteMemoryCapacitySnapshot> WorkflowLearningStore::capacity
     return impl_->store ? impl_->store->capacity_snapshot()
                         : mira::Result<mira::SqliteMemoryCapacitySnapshot>{closed()};
 }
+bool WorkflowLearningStore::record_agent_task(const AgentTaskExperience &task, std::string &error) {
+    error.clear();
+    const auto id = mira::MemoryId::parse(task.turn_id);
+    const auto event_id = mira::EventId::parse(task.event_id);
+    const auto session_id = mira::SessionId::parse(task.session_id);
+    const auto task_id = mira::TaskId::parse(task.task_id);
+    const auto candidate_id = mira::WorkflowId::parse(task.candidate_id);
+    const auto max_counter = static_cast<std::uint64_t>(std::numeric_limits<std::int64_t>::max());
+    if (!id || id->is_nil() || !event_id || event_id->is_nil() || !session_id ||
+        session_id->is_nil() || !task_id || task_id->is_nil() ||
+        !mira::digest_from_hex(task.goal_digest) || task.model_steps > max_counter ||
+        task.tool_calls > max_counter ||
+        (task.outcome != "completed" && task.outcome != "failed" && task.outcome != "cancelled") ||
+        (!task.candidate_id.empty() &&
+         (task.outcome != "completed" || !candidate_id || candidate_id->is_nil()))) {
+        error = "invalid Agent experience provenance";
+        return false;
+    }
+    using Json = mira::JsonValue;
+    Json metadata{Json::Object{{"type", std::string(agent_task_kind)},
+                               {"turn_id", task.turn_id},
+                               {"task_id", task.task_id},
+                               {"session_id", task.session_id},
+                               {"settlement_event_id", task.event_id},
+                               {"outcome", task.outcome},
+                               {"goal_digest", task.goal_digest},
+                               {"model_steps", static_cast<std::int64_t>(task.model_steps)},
+                               {"tool_calls", static_cast<std::int64_t>(task.tool_calls)}}};
+    if (!task.candidate_id.empty())
+        metadata.set("candidate_id", task.candidate_id);
+    mira::MemoryRecord record;
+    record.id = *id;
+    record.scope = agent_task_scope();
+    record.kind = mira::MemoryKind::Episode;
+    record.statement = mira::canonical_json_string(metadata);
+    record.provenance = {*event_id};
+    record.verification = mira::MemoryVerification::Observed;
+    record.confidence = 1.0F; // The outcome was observed by the host.
+    const auto matches = [&record](const mira::MemoryRecord &stored) {
+        return stored.kind == record.kind && stored.statement == record.statement;
+    };
+    const auto prior = impl_->get(record.id, record.scope);
+    if (!prior) {
+        error = "Agent experience storage read failed";
+        return false;
+    }
+    if (prior.value()) {
+        if (matches(*prior.value()))
+            return true;
+        error = "Agent experience identity conflicts with an existing record";
+        return false;
+    }
+    mira::MemoryCandidate candidate;
+    candidate.evidence = record.provenance;
+    candidate.proposed = record;
+    const auto result = mira::MemoryConsolidator{}.consolidate_candidates(
+        *impl_, {std::move(candidate)}, record.scope, mira::Timestamp::now());
+    if (result && result.value().entries.size() == 1 &&
+        result.value().entries.front().disposition == mira::CandidateDisposition::Applied &&
+        !result.value().entries.front().incumbent) {
+        return true;
+    }
+    // A competing replay may have committed after the initial identity check.
+    const auto settled = impl_->get(record.id, record.scope);
+    if (settled && settled.value() && matches(*settled.value()))
+        return true;
+    error = "Agent experience consolidation rejected";
+    return false;
+}
+
+std::optional<std::string> WorkflowLearningStore::find_agent_task(const std::string &turn_id,
+                                                                  std::string &error) const {
+    error.clear();
+    const auto id = mira::MemoryId::parse(turn_id);
+    if (!id || id->is_nil()) {
+        error = "invalid Agent experience identity";
+        return std::nullopt;
+    }
+    const auto found = impl_->get(*id, agent_task_scope());
+    if (!found) {
+        error = "Agent experience storage read failed";
+        return std::nullopt;
+    }
+    if (!found.value())
+        return std::nullopt;
+    const auto &record = *found.value();
+    if (record.status != mira::MemoryStatus::Active ||
+        (record.expires_at && *record.expires_at <= std::chrono::system_clock::now()))
+        return std::nullopt;
+    if (record.kind != mira::MemoryKind::Episode || record.statement.size() > 4096) {
+        error = "invalid Agent experience record";
+        return std::nullopt;
+    }
+    const auto metadata = mira::parse_json(record.statement);
+    const auto *kind = metadata ? metadata.value().find("type") : nullptr;
+    const auto *turn = metadata ? metadata.value().find("turn_id") : nullptr;
+    if (!kind || !kind->as_string() || *kind->as_string() != agent_task_kind || !turn ||
+        !turn->as_string() || *turn->as_string() != turn_id) {
+        error = "invalid Agent experience record";
+        return std::nullopt;
+    }
+    return record.statement;
+}
+
 bool WorkflowLearningStore::close(std::string &error) {
     error.clear();
     if (!impl_->store)

@@ -1232,6 +1232,68 @@ AtomRegistration scoped_application(const std::string &name, const DesktopToolCo
     return registration;
 }
 
+// A workflow step obtains its own application sighting and calls the
+// existing scoped dispatcher and process-presence verifier (DEC-071/156).
+AtomRegistration verified_application_handoff(const DesktopToolContext &desktop) {
+    AtomRegistration registration;
+    registration.spec.wire_name = "desktop.application.verified_handoff";
+    registration.spec.has_side_effects = true;
+    registration.spec.description =
+        "Revalidate the installed application, launch it or hand off an explicit HTTP(S) URI, "
+        "then verify the application is running. The check covers process presence.";
+    JsonValue::Object properties{
+        {"application_id", string_schema("Stable installed application id")}};
+    if (desktop.environment->application()->supports_open_uri())
+        properties.emplace_back("uri", string_schema("Fresh HTTP(S) URI chosen for this run"));
+    registration.spec.parameters_schema =
+        mira::JsonSchema{object_schema(std::move(properties), {"application_id"})};
+    registration.handler = [desktop](const auto &arguments,
+                                     const mira::OperationContext &ctx) -> Result<JsonValue> {
+        const auto id = string_member(arguments, "application_id");
+        const bool uri = arguments.find("uri") != nullptr;
+        if (id.empty() || id.size() > 256 || !mirage::desktop::is_valid_utf8(id) ||
+            (uri && !mirage::desktop::valid_application_uri(string_member(arguments, "uri"))))
+            return action_failure({"invalid_argument", "invalid application id or HTTP(S) URI"});
+
+        const auto end = std::chrono::steady_clock::now() + std::chrono::seconds(1);
+        const mirage::desktop::CancelToken bounded{[&] {
+            return std::chrono::steady_clock::now() >= end ||
+                   ctx.cancelled_or_expired(mira::Timestamp::now());
+        }};
+        const auto epoch = desktop.actions->epoch();
+        const auto listed = desktop.environment->application()->list_applications({}, bounded);
+        if (bounded.cancelled() || !listed.ok || listed.applications.size() > 512 ||
+            std::count_if(listed.applications.begin(), listed.applications.end(),
+                          [&](const auto &entry) { return entry.id == id; }) != 1 ||
+            desktop.actions->epoch() != epoch)
+            return action_failure(
+                {"stale_observation", "installed application target unavailable"});
+
+        auto observation = std::make_shared<HarnessObservation>();
+        observation->scope = mira::OperationId::generate().to_string();
+        observation->epoch = epoch;
+        observation->session = ctx.session.to_string();
+        observation->task = ctx.task.to_string();
+        observation->captured = std::chrono::steady_clock::now();
+        observation->applications = {id};
+        auto scoped = arguments;
+        scoped.set("observation_scope", observation->scope);
+        scoped.set("environment_epoch", static_cast<std::int64_t>(epoch));
+        const std::string action =
+            uri ? "desktop.application.open_uri" : "desktop.application.launch";
+        auto dispatcher = scoped_application(action, desktop, observation, {});
+        detail::DesktopActionVerification verification(desktop, ctx, {});
+        auto result = verification.execute(action, scoped, ctx, dispatcher.handler);
+        if (!result)
+            return result;
+        if (!verification.settle() || !verification.verified_application_step())
+            return action_failure(
+                {"application_not_verified", "application running state unverified"}, true, true);
+        return JsonValue{"application_running"};
+    };
+    return registration;
+}
+
 // DEC-067: reusable knowledge contains semantics, never a snapshot-issued ref.
 AtomRegistration knowledge_activate(const DesktopToolContext &desktop) {
     AtomRegistration registration;
@@ -1460,6 +1522,14 @@ std::shared_ptr<DesktopAtomToolset> DesktopAtomToolset::build(const DesktopToolC
     auto tools = build(desktop.environment.get(), desktop.gate, desktop.overlay, desktop.actions,
                        desktop.exclude_pet);
     detail::register_local_visual_knowledge(*tools->registry(), desktop);
+    if (desktop.environment && desktop.environment->application() && desktop.actions &&
+        (desktop.gate || desktop.authorize)) {
+        auto handoff = verified_application_handoff(desktop);
+        handoff.handler = detail::exclude_pet_during(
+            handoff.spec.wire_name, std::move(handoff.handler), desktop.exclude_pet);
+        if (!tools->registry()->register_tool(std::move(handoff.spec), std::move(handoff.handler)))
+            throw std::logic_error("workflow application handoff registration rejected");
+    }
     return tools;
 }
 

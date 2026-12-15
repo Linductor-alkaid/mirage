@@ -108,6 +108,20 @@ M15-22 通过产品目录恢复最新定义/入口；完整资产生命周期和
 拒绝，不使用 UI 工具行或自然语言回答补齐轨迹。通用能力缺口按反馈处理，不能私建
 一套 BehaviorTrace 或在 pinned 依赖中直接补丁。
 
+[DEC-156](../decisions/DEC-156-agent-task-experience.md) / M15-23 已接普通 Agent 的
+新结算。默认沿私有学习库保存有来源的 Episode，即使任务失败、取消或无法提取
+重用步骤。由桌面验证器确认已完成、独立、无不确定后效的应用启动或链接交接时，
+才通过 Mira 编译一个参数化的单步骤草稿。新目录入口在原生「工作流」列表可读，
+草稿发布和运行均需显式触发。链接要求审阅者另填参数。验证范围是应用运行，
+通用多步骤提取仍归 M15-03。可用 `mirage workflow learning TURN_ID` 读取经验和
+候选目录状态，学习使用默认 Episode 期限及原有容量。
+
+[DEC-157](../decisions/DEC-157-mira-dialog-memory-reuse.md) / M15-24 将同一 Episode
+候选交给 Mira MemoryConsolidator，沿用 turn ID 查阅已保存记录和防止重复写入。会话
+上下文也从产品的已结算视图交由 Mira 分段，最近内容按预算直接供应，较早内容只在本会话
+匹配后经 Gateway 准入。本轮投影在调用后释放，替换或删除沿原产品事实源生效。
+
+
 ### 长期视觉记忆
 
 首个适配器增量 [DEC-142](../decisions/DEC-142-visual-action-evidence-candidate.md) /

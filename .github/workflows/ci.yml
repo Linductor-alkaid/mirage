@@ -3,7 +3,8 @@
 # Every job checks out the pinned submodules and configures in verify-only
 # mode (MIRAGE_FETCH_DEPENDENCIES=OFF): a checkout whose submodule pointers
 # drift from dependencies.lock.json must fail configure, not the build
-# (RULE-06). The preset matrix mirrors the M1 exit conditions; TSan runs
+# (RULE-06). Sanitizers run only in pre-release validation (DEC-002,
+# 2026-11-17); normal push/PR runs use debug/release. TSan runs
 # under setarch -R because current runner kernels ship ASLR entropy that
 # GCC TSan cannot map (see README).
 name: ci
@@ -13,6 +14,11 @@ on:
     branches: [master]
   pull_request:
   workflow_dispatch:
+    inputs:
+      release_validation:
+        description: 'Pre-release validation: include ASAN, UBSAN and TSAN builds/tests'
+        type: boolean
+        default: false
 
 concurrency:
   group: ci-${{ github.ref }}
@@ -33,7 +39,7 @@ jobs:
           submodules: recursive
           fetch-depth: 0
       - name: Install clang-format
-        run: sudo apt-get update && sudo apt-get install -y clang-format-18
+        run: sudo apt-get update && sudo apt-get install -y clang-format-18 libpng-dev
       - name: Configure (verify-only dependency mode)
         run: cmake --preset debug -DMIRAGE_FETCH_DEPENDENCIES=OFF
       - name: Format check
@@ -48,7 +54,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        preset: [debug, release, asan, ubsan, tsan]
+        preset: ${{ fromJSON(github.event_name == 'workflow_dispatch' && inputs.release_validation && '["debug","release","asan","ubsan","tsan"]' || '["debug","release"]') }}
     steps:
       - name: Checkout (with pinned submodules)
         uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
@@ -57,7 +63,7 @@ jobs:
           fetch-depth: 0
       - name: Install ccache and X11 test prerequisites
         run: sudo apt-get update && sudo apt-get install -y ccache libx11-dev libxtst-dev
-          libxrandr-dev libxres-dev xvfb at-spi2-core dbus
+          libxrandr-dev libxres-dev libpng-dev xvfb at-spi2-core dbus
       - name: ccache
         uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
         with:
@@ -169,7 +175,7 @@ jobs:
         with:
           submodules: recursive
       - name: Install native UI build prerequisites
-        run: sudo apt-get update && sudo apt-get install -y libgl1-mesa-dev libx11-dev libxtst-dev libxrandr-dev libxres-dev libxinerama-dev libxcursor-dev libxi-dev libcurl4-openssl-dev libwebp-dev xvfb
+        run: sudo apt-get update && sudo apt-get install -y libgl1-mesa-dev libx11-dev libxtst-dev libxrandr-dev libxres-dev libxinerama-dev libxcursor-dev libxi-dev libcurl4-openssl-dev libwebp-dev libpng-dev xvfb
       - name: Configure native frontend
         run: cmake --preset native-debug -DMIRAGE_FETCH_DEPENDENCIES=OFF
       - name: Build native UI and harness tests

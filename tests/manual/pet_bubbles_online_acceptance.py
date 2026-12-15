@@ -104,7 +104,7 @@ def session(args):
         wire.events.clear()
         wire.call('session.chat', session_id=sid,
                   text='请核算17加25。只回复一句中文：计算结果是42。不要调用工具。',
-                  agent=False, access='chat_only', reasoning='adaptive')
+                  access='chat_only', reasoning='adaptive')
         wire.events.clear() # pet.status polls are full current snapshots; no raw thought backlog
         counts = dict(thinking=0, dialog=0, model_preview=0, answer_summary=0)
         final = None

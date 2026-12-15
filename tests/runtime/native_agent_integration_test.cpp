@@ -301,15 +301,15 @@ int main(int argc, char **argv) {
             context.deadline = std::chrono::steady_clock::now() + 60s;
             std::size_t updates = 0, largest = 0;
             bool before_terminal = false;
-            result = model.complete_harness_turn({}, read("MIRAGE_PROBE_PROMPT"), context,
-                                                 read("MIRAGE_PROBE_REASONING"), true,
-                                                 [&](const auto &, const auto &text, bool) {
-                                                     if (!text.empty()) {
-                                                         ++updates;
-                                                         largest = std::max(largest, text.size());
-                                                         before_terminal = true;
-                                                     }
-                                                 });
+            result = model.complete_turn(
+                mirage::integration::DesktopAccess::Full, read("MIRAGE_PROBE_PROMPT"), context,
+                read("MIRAGE_PROBE_REASONING"), [&](const auto &, const auto &text, bool) {
+                    if (!text.empty()) {
+                        ++updates;
+                        largest = std::max(largest, text.size());
+                        before_terminal = true;
+                    }
+                });
             std::printf("stream_updates=%zu largest_snapshot=%zu delivered_before_return=%d\n",
                         updates, largest, before_terminal);
             model.shutdown();
@@ -414,13 +414,16 @@ int main(int argc, char **argv) {
             context.operation = mira::OperationId::generate();
             context.started_at = mira::Timestamp::now();
             context.deadline = std::chrono::steady_clock::now() + 5s;
-            const auto result = owner
-                                    .submit_auto([&] {
-                                        return layer.complete_harness_turn(
-                                            "Earlier literal desktop.window.list",
-                                            "User literal desktop.window.list", context, {}, true);
-                                    })
-                                    .get();
+            const auto result =
+                owner
+                    .submit_auto([&] {
+                        const std::array<mirage::integration::DialogHistoryTurn, 1> history{
+                            {{1, "Earlier literal desktop.window.list", "previous"}}};
+                        return layer.complete_turn(mirage::integration::DesktopAccess::Full,
+                                                   "User literal desktop.window.list", context, {},
+                                                   {}, {}, {}, {}, {}, {}, history);
+                    })
+                    .get();
             MIRAGE_CHECK(result.ok && result.model_steps == 2 && result.tool_calls == 1);
             MIRAGE_CHECK(delegate->exposed == expected && delegate->replay == expected &&
                          delegate->saw_result);
@@ -536,7 +539,8 @@ int main(int argc, char **argv) {
                 .sessions.front()
                 .id;
         MIRAGE_CHECK(
-            deadline_client.call(ipc::SessionChatRequest{deadline_session, "整任务超时", true}, 2s)
+            deadline_client
+                .call(ipc::SessionChatRequest{deadline_session, "整任务超时", "default"}, 2s)
                 .ok);
         const auto expired = wait_turn(deadline_client, deadline_session);
         MIRAGE_CHECK(expired && expired->status == "failed" &&
@@ -598,7 +602,7 @@ int main(int argc, char **argv) {
         const auto retry_base = recovery_provider->calls.load();
         MIRAGE_CHECK(
             recovery_client
-                .call(ipc::SessionChatRequest{recovery_session, "可重试阶段超时", true}, 2s)
+                .call(ipc::SessionChatRequest{recovery_session, "可重试阶段超时", "default"}, 2s)
                 .ok);
         const auto retried = wait_turn(recovery_client, recovery_session);
         MIRAGE_CHECK(retried && retried->status == "ok" &&
@@ -611,7 +615,7 @@ int main(int argc, char **argv) {
         const auto fatal_base = recovery_provider->calls.load();
         MIRAGE_CHECK(
             recovery_client
-                .call(ipc::SessionChatRequest{recovery_session, "不可重试阶段超时", true}, 2s)
+                .call(ipc::SessionChatRequest{recovery_session, "不可重试阶段超时", "default"}, 2s)
                 .ok);
         const auto fatal = wait_turn(recovery_client, recovery_session);
         MIRAGE_CHECK(fatal && fatal->status == "failed" &&
@@ -623,7 +627,8 @@ int main(int argc, char **argv) {
         // start from a circuit that still admits requests.
         const auto settle_base = recovery_provider->calls.load();
         MIRAGE_CHECK(
-            recovery_client.call(ipc::SessionChatRequest{recovery_session, "恢复前清零", true}, 2s)
+            recovery_client
+                .call(ipc::SessionChatRequest{recovery_session, "恢复前清零", "default"}, 2s)
                 .ok);
         const auto settled = wait_turn(recovery_client, recovery_session);
         MIRAGE_CHECK(settled && settled->status == "ok" &&
@@ -637,7 +642,7 @@ int main(int argc, char **argv) {
         const auto recover_base = recovery_provider->calls.load();
         MIRAGE_CHECK(
             recovery_client
-                .call(ipc::SessionChatRequest{recovery_session, "恢复预算内重试", true}, 2s)
+                .call(ipc::SessionChatRequest{recovery_session, "恢复预算内重试", "default"}, 2s)
                 .ok);
         const auto recovered_turn = wait_turn(recovery_client, recovery_session);
         MIRAGE_CHECK(recovered_turn && recovered_turn->status == "ok" &&
@@ -646,9 +651,10 @@ int main(int argc, char **argv) {
         // failure (budget 2) fails the turn after exactly two recoveries.
         recovery_provider->deadline_failures.store(3);
         const auto exhausted_base = recovery_provider->calls.load();
-        MIRAGE_CHECK(recovery_client
-                         .call(ipc::SessionChatRequest{recovery_session, "恢复预算耗尽", true}, 2s)
-                         .ok);
+        MIRAGE_CHECK(
+            recovery_client
+                .call(ipc::SessionChatRequest{recovery_session, "恢复预算耗尽", "default"}, 2s)
+                .ok);
         const auto exhausted = wait_turn(recovery_client, recovery_session);
         MIRAGE_CHECK(exhausted && exhausted->status == "failed" &&
                      exhausted->error.find("exchange stage deadline exceeded") !=
@@ -679,9 +685,18 @@ int main(int argc, char **argv) {
     MIRAGE_CHECK(
         !persistence::decode_settings(R"({"schema":1,"model":{"context_window_tokens":"32768"}})")
              .ok);
+    MIRAGE_CHECK(
+        !ipc::decode_request(
+             R"({"v":1,"id":9,"op":"session.chat","session_id":"session","text":"goal","agent":true})")
+             .ok);
+    const auto restricted = ipc::decode_request(
+        R"({"v":1,"id":9,"op":"session.chat","session_id":"session","text":"goal"})");
+    MIRAGE_CHECK(restricted.ok &&
+                 std::get<ipc::SessionChatRequest>(restricted.body).access == "chat_only");
     const auto roundtrip = ipc::decode_request(
-        ipc::encode_request(9, ipc::SessionChatRequest{"session", "goal", true}));
-    MIRAGE_CHECK(roundtrip.ok && std::get<ipc::SessionChatRequest>(roundtrip.body).agent);
+        ipc::encode_request(9, ipc::SessionChatRequest{"session", "goal", "default"}));
+    MIRAGE_CHECK(roundtrip.ok &&
+                 std::get<ipc::SessionChatRequest>(roundtrip.body).access == "default");
     auto set = client.call(ipc::SetModelRequest{serialized}, 2s);
     MIRAGE_CHECK(set.ok && std::holds_alternative<ipc::ModelConfiguration>(set.payload));
     initial.model = settings.model;
@@ -705,7 +720,7 @@ int main(int argc, char **argv) {
     auto opened = client.call(ipc::OpenSessionRequest{}, 2s);
     MIRAGE_CHECK(opened.ok);
     const std::string session = std::get<ipc::SessionOpened>(opened.payload).session_id;
-    MIRAGE_CHECK(client.call(ipc::SessionChatRequest{session, "解释一个概念", true}, 2s).ok);
+    MIRAGE_CHECK(client.call(ipc::SessionChatRequest{session, "解释一个概念", "default"}, 2s).ok);
     auto turn = wait_turn(client, session);
     MIRAGE_CHECK(turn && turn->status == "ok");
     if (turn) {
@@ -770,7 +785,7 @@ int main(int argc, char **argv) {
     }
     provider->old_reply.store(true);
     provider->report_usage.store(false);
-    MIRAGE_CHECK(client.call(ipc::SessionChatRequest{session, "缺失Token用量", true}, 2s).ok);
+    MIRAGE_CHECK(client.call(ipc::SessionChatRequest{session, "缺失Token用量", "default"}, 2s).ok);
     const auto missing_usage = wait_turn(client, session);
     MIRAGE_CHECK(missing_usage && missing_usage->status == "ok" && missing_usage->context_usage &&
                  missing_usage->context_usage->estimated &&
@@ -781,12 +796,12 @@ int main(int argc, char **argv) {
     provider->old_reply.store(false);
     const auto obsolete = missing_usage->turn_id;
     const auto invalid_replacement = client.call(
-        ipc::SessionChatRequest{session, "不会入库", true, "read_only", "", "not-the-latest"}, 2s);
+        ipc::SessionChatRequest{session, "不会入库", "read_only", "", "not-the-latest"}, 2s);
     MIRAGE_CHECK(!invalid_replacement.ok && invalid_replacement.error.code == "invalid_state");
     const auto unchanged = client.call(ipc::ChatHistoryRequest{session, 40}, 2s);
     MIRAGE_CHECK(std::get<ipc::DialogHistory>(unchanged.payload).turns.back().turn_id == obsolete);
     const auto replacement = client.call(
-        ipc::SessionChatRequest{session, "修改后的输入", true, "read_only", "", obsolete}, 2s);
+        ipc::SessionChatRequest{session, "修改后的输入", "read_only", "", obsolete}, 2s);
     MIRAGE_CHECK(replacement.ok &&
                  std::get<ipc::DialogTurnAccepted>(replacement.payload).replaces_turn_id ==
                      obsolete);
@@ -801,9 +816,7 @@ int main(int argc, char **argv) {
     const auto replacement_history = client.call(ipc::ChatHistoryRequest{session, 40}, 2s);
     MIRAGE_CHECK(std::get<ipc::DialogHistory>(replacement_history.payload).turns.size() == 2);
     MIRAGE_CHECK(
-        !client
-             .call(ipc::SessionChatRequest{session, "过期编辑", true, "default", "", obsolete}, 2s)
-             .ok);
+        !client.call(ipc::SessionChatRequest{session, "过期编辑", "default", "", obsolete}, 2s).ok);
     // Fail persistence before acknowledgement: old context remains intact.
     const auto save_blocker =
         config.session_state_directory /
@@ -813,7 +826,7 @@ int main(int argc, char **argv) {
     if (!replacement_blocked)
         return mirage::testing::finish("native_agent_integration_test");
     const auto persist_refused = client.call(
-        ipc::SessionChatRequest{session, "不应替换", true, "read_only", "", replaced->turn_id}, 2s);
+        ipc::SessionChatRequest{session, "不应替换", "read_only", "", replaced->turn_id}, 2s);
     MIRAGE_CHECK(!persist_refused.ok && persist_refused.error.code == "unavailable");
     MIRAGE_CHECK(std::filesystem::remove(save_blocker));
     const auto after_failure = client.call(ipc::ChatHistoryRequest{session, 40}, 2s);
@@ -822,19 +835,19 @@ int main(int argc, char **argv) {
     // Replacing a turn cannot restore an active or superseded task.
     provider->hold.store(true);
     const auto active_revision = client.call(
-        ipc::SessionChatRequest{session, "活动修改", true, "read_only", "", replaced->turn_id}, 2s);
+        ipc::SessionChatRequest{session, "活动修改", "read_only", "", replaced->turn_id}, 2s);
     MIRAGE_CHECK(active_revision.ok);
-    MIRAGE_CHECK(!client
-                      .call(ipc::SessionChatRequest{session, "并发修改", true, "read_only", "",
-                                                    replaced->turn_id},
-                            2s)
-                      .ok);
+    MIRAGE_CHECK(
+        !client
+             .call(ipc::SessionChatRequest{session, "并发修改", "read_only", "", replaced->turn_id},
+                   2s)
+             .ok);
     MIRAGE_CHECK(client.call(ipc::CancelChatRequest{session}, 2s).ok);
     MIRAGE_CHECK(wait_turn(client, session)->status == "failed");
     provider->hold.store(false);
     provider->report_usage.store(true);
     provider->bad_tool.store(true);
-    MIRAGE_CHECK(client.call(ipc::SessionChatRequest{session, "非法提案", true}, 2s).ok);
+    MIRAGE_CHECK(client.call(ipc::SessionChatRequest{session, "非法提案", "default"}, 2s).ok);
     turn = wait_turn(client, session);
     MIRAGE_CHECK(turn && turn->status == "failed");
     // DEC-043 unified aliasing: an undeclared returned tool name is rejected
@@ -845,7 +858,7 @@ int main(int argc, char **argv) {
                               [](const auto &part) { return part.kind == "tool"; }));
     provider->bad_tool.store(false);
     provider->hold.store(true);
-    MIRAGE_CHECK(client.call(ipc::SessionChatRequest{session, "等待停止", true}, 2s).ok);
+    MIRAGE_CHECK(client.call(ipc::SessionChatRequest{session, "等待停止", "default"}, 2s).ok);
     const auto busy = client.call(ipc::SetModelRequest{serialized}, 2s);
     MIRAGE_CHECK(!busy.ok && busy.error.code == "invalid_state");
     const auto active_delete = client.call(ipc::DeleteSessionRequest{session}, 2s);
@@ -855,7 +868,7 @@ int main(int argc, char **argv) {
     MIRAGE_CHECK(turn && turn->status == "failed");
     provider->hold.store(false);
     provider->throw_now.store(true);
-    MIRAGE_CHECK(client.call(ipc::SessionChatRequest{session, "错误路径", true}, 2s).ok);
+    MIRAGE_CHECK(client.call(ipc::SessionChatRequest{session, "错误路径", "default"}, 2s).ok);
     turn = wait_turn(client, session);
     MIRAGE_CHECK(turn && turn->status == "failed");
     provider->throw_now.store(false);
@@ -874,7 +887,7 @@ int main(int argc, char **argv) {
     for (int probe = 0; probe < 30; ++probe) {
         if (probe)
             (void)::poll(nullptr, 0, 1000);
-        MIRAGE_CHECK(client.call(ipc::SessionChatRequest{session, "熔断探针", true}, 2s).ok);
+        MIRAGE_CHECK(client.call(ipc::SessionChatRequest{session, "熔断探针", "default"}, 2s).ok);
         const auto probe_turn = wait_turn(client, session);
         std::cerr << "circuit probe " << probe << ": "
                   << (probe_turn ? probe_turn->status : std::string("none"))
@@ -893,7 +906,7 @@ int main(int argc, char **argv) {
     provider->always_tool.store(true);
     provider->fail_on_call.store(provider->calls.load() + 17);
     const auto before_budget = provider->calls.load();
-    MIRAGE_CHECK(client.call(ipc::SessionChatRequest{session, "预算路径", true}, 2s).ok);
+    MIRAGE_CHECK(client.call(ipc::SessionChatRequest{session, "预算路径", "default"}, 2s).ok);
     turn = wait_turn(client, session);
     if (!turn || turn->status != "failed" ||
         turn->error.find("model call failed") == std::string::npos)
@@ -909,7 +922,8 @@ int main(int argc, char **argv) {
     provider->hold.store(true);
     const auto per_call_started = std::chrono::steady_clock::now();
     const auto per_call_count = provider->calls.load();
-    MIRAGE_CHECK(client.call(ipc::SessionChatRequest{session, "单次模型超时路径", true}, 2s).ok);
+    MIRAGE_CHECK(
+        client.call(ipc::SessionChatRequest{session, "单次模型超时路径", "default"}, 2s).ok);
     turn = wait_turn(client, session);
     MIRAGE_CHECK(
         turn && turn->status == "failed" && !turn->error.empty() &&
@@ -917,8 +931,7 @@ int main(int argc, char **argv) {
         std::chrono::steady_clock::now() - per_call_started >= config.model.request_deadline);
     provider->hold.store(false);
     MIRAGE_CHECK(
-        !client.call(ipc::SessionChatRequest{session, "unsupported", true, "default", "high"}, 2s)
-             .ok);
+        !client.call(ipc::SessionChatRequest{session, "unsupported", "default", "high"}, 2s).ok);
     MIRAGE_CHECK(
         !ipc::decode_request(
              R"({"v":1,"id":1,"op":"session.chat","session_id":"a","text":"b","access":"full"})")
@@ -944,7 +957,7 @@ int main(int argc, char **argv) {
     provider->tool_first.store(false);
     MIRAGE_CHECK(client
                      .call(ipc::SessionChatRequest{session, "text attachment: deliberate content",
-                                                   true, "read_only", "high"},
+                                                   "read_only", "high"},
                            2s)
                      .ok);
     turn = wait_turn(client, session);
@@ -952,7 +965,7 @@ int main(int argc, char **argv) {
                  provider->saw_high.load());
     // DEC-080: the service enforces dialog mode even against agent=true.
     MIRAGE_CHECK(
-        client.call(ipc::SessionChatRequest{session, "纯对话权限验证", true, "chat_only"}, 2s).ok);
+        client.call(ipc::SessionChatRequest{session, "纯对话权限验证", "chat_only"}, 2s).ok);
     turn = wait_turn(client, session);
     MIRAGE_CHECK(turn && turn->status == "ok" && provider->last_tools.load() == 0 &&
                  !provider->saw_image.load());
@@ -1042,7 +1055,7 @@ int main(int argc, char **argv) {
     MIRAGE_CHECK(wakes.load() > wake_before_activity);
     bridge.set_activity(false);
     provider->hold.store(true);
-    MIRAGE_CHECK(bridge.call(ipc::SessionChatRequest{session, "真实事件", true}, "send", 7));
+    MIRAGE_CHECK(bridge.call(ipc::SessionChatRequest{session, "真实事件", "default"}, "send", 7));
     bool got_event = false, got_ack = false, got_preview = false;
     deadline = std::chrono::steady_clock::now() + 4s;
     while (std::chrono::steady_clock::now() < deadline && (!got_preview || !got_ack)) {
@@ -1100,7 +1113,7 @@ int main(int argc, char **argv) {
         provider->wait_duration.store(cancel_tool ? 10000 : 60);
         provider->force_tool.store(true);
         const std::string prompt = cancel_tool ? "取消执行中的工具" : "验证工具过程事件";
-        MIRAGE_CHECK(client.call(ipc::SessionChatRequest{session, prompt, true}, 2s).ok);
+        MIRAGE_CHECK(client.call(ipc::SessionChatRequest{session, prompt, "default"}, 2s).ok);
         bool running = false, terminal = false, complete = false, waiting = false;
         std::string call_id;
         std::uint64_t process_sequence = 0;
@@ -1147,7 +1160,7 @@ int main(int argc, char **argv) {
     }
     provider->wait_duration.store(1);
     MIRAGE_CHECK(
-        client.call(ipc::SessionChatRequest{session, "取消后继续会话", true, "read_only"}, 2s).ok);
+        client.call(ipc::SessionChatRequest{session, "取消后继续会话", "read_only"}, 2s).ok);
     MIRAGE_CHECK(wait_turn(client, session)->status == "ok");
     // Intentionally stop draining the UI inbox: overflow must be observable and recoverable.
     bool admitted = true;
@@ -1437,7 +1450,8 @@ int main(int argc, char **argv) {
     // Delete is durable, active-safe and can clear the legacy primary chat.
     auto disposable_open = client.call(ipc::OpenSessionRequest{}, 2s);
     const auto disposable = std::get<ipc::SessionOpened>(disposable_open.payload).session_id;
-    MIRAGE_CHECK(client.call(ipc::SessionChatRequest{disposable, "可删除的历史", true}, 2s).ok);
+    MIRAGE_CHECK(
+        client.call(ipc::SessionChatRequest{disposable, "可删除的历史", "default"}, 2s).ok);
     MIRAGE_CHECK(wait_turn(client, disposable).has_value());
     const bool deletion_blocked = reserve_save_blocker(save_blocker);
     MIRAGE_CHECK(deletion_blocked);
@@ -1452,7 +1466,7 @@ int main(int argc, char **argv) {
     MIRAGE_CHECK(!client.call(ipc::ChatHistoryRequest{disposable, 40}, 2s).ok);
     MIRAGE_CHECK(!client.call(ipc::DeleteSessionRequest{disposable}, 2s).ok);
     MIRAGE_CHECK(
-        client.call(ipc::SessionChatRequest{primary_session, "主会话旧历史", true}, 2s).ok);
+        client.call(ipc::SessionChatRequest{primary_session, "主会话旧历史", "default"}, 2s).ok);
     MIRAGE_CHECK(wait_turn(client, primary_session).has_value());
     MIRAGE_CHECK(client.call(ipc::DeleteSessionRequest{primary_session}, 2s).ok);
     const auto primary_history = client.call(ipc::ChatHistoryRequest{primary_session, 40}, 2s);
@@ -1480,8 +1494,7 @@ int main(int argc, char **argv) {
     // DEC-082: the model-aware default uses structured thinking in pure
     // dialog as well as the harness. Final text never contains that process.
     MIRAGE_CHECK(
-        client.call(ipc::SessionChatRequest{session, "默认直接对话", false, "chat_only", ""}, 2s)
-            .ok);
+        client.call(ipc::SessionChatRequest{session, "默认直接对话", "chat_only", ""}, 2s).ok);
     const auto default_dialog = wait_turn(client, session);
     // DEC-085 follow-up (DEC-087 alignment): the adaptive-thinking baseline
     // is 32768 (deepseek-flash reasons unconditionally and its reasoning
@@ -1510,7 +1523,7 @@ int main(int argc, char **argv) {
     const auto many_start = std::chrono::steady_clock::now();
     const auto many_calls = provider->calls.load();
     MIRAGE_CHECK(
-        client.call(ipc::SessionChatRequest{session, "默认多轮工具", true, "default", ""}, 2s).ok);
+        client.call(ipc::SessionChatRequest{session, "默认多轮工具", "default", ""}, 2s).ok);
     const auto many_turn = wait_turn(client, session);
     MIRAGE_CHECK(many_turn && many_turn->status == "ok" && provider->saw_adaptive.load() &&
                  provider->calls.load() - many_calls == 10 &&
@@ -1520,8 +1533,7 @@ int main(int argc, char **argv) {
     provider->remaining_tools.store(9);
     const auto adaptive_calls = provider->calls.load();
     MIRAGE_CHECK(
-        client.call(ipc::SessionChatRequest{session, "自适应思考", true, "default", "adaptive"}, 2s)
-            .ok);
+        client.call(ipc::SessionChatRequest{session, "自适应思考", "default", "adaptive"}, 2s).ok);
     const auto thought_turn = wait_turn(client, session);
     MIRAGE_CHECK(thought_turn && thought_turn->status == "ok" && provider->saw_adaptive.load() &&
                  provider->calls.load() - adaptive_calls == 10);
@@ -1536,8 +1548,7 @@ int main(int argc, char **argv) {
     provider->fail_on_call.store(provider->calls.load() + 17);
     const auto m3_budget_calls = provider->calls.load();
     MIRAGE_CHECK(
-        client
-            .call(ipc::SessionChatRequest{session, "思考轮次预算", true, "default", "adaptive"}, 2s)
+        client.call(ipc::SessionChatRequest{session, "思考轮次预算", "default", "adaptive"}, 2s)
             .ok);
     const auto m3_budget_turn = wait_turn(client, session);
     MIRAGE_CHECK(m3_budget_turn && m3_budget_turn->status == "failed" &&
@@ -1546,14 +1557,12 @@ int main(int argc, char **argv) {
     provider->always_tool.store(false);
     provider->fail_on_call.store(0);
     MIRAGE_CHECK(
-        client.call(ipc::SessionChatRequest{session, "关闭思考", true, "read_only", "none"}, 2s)
-            .ok);
+        client.call(ipc::SessionChatRequest{session, "关闭思考", "read_only", "none"}, 2s).ok);
     const auto no_thought_turn = wait_turn(client, session);
     MIRAGE_CHECK(no_thought_turn && no_thought_turn->status == "ok" &&
                  provider->saw_disabled.load() && provider->last_output_tokens.load() == 512);
     MIRAGE_CHECK(
-        !client.call(ipc::SessionChatRequest{session, "M3不支持深度", true, "read_only", "max"}, 2s)
-             .ok);
+        !client.call(ipc::SessionChatRequest{session, "M3不支持深度", "read_only", "max"}, 2s).ok);
     MIRAGE_CHECK(client.call(ipc::SetModelRequest{serialized}, 2s).ok);
     const auto active_provider = provider;
     const auto before_corrupt = client.call(ipc::GetModelRequest{}, 2s);
@@ -1567,7 +1576,7 @@ int main(int argc, char **argv) {
     MIRAGE_CHECK(disk.load().body == "{" && disk.save(expected_saved).ok);
     provider = active_provider;
     provider->hold.store(true);
-    MIRAGE_CHECK(client.call(ipc::SessionChatRequest{session, "关闭路径", true}, 2s).ok);
+    MIRAGE_CHECK(client.call(ipc::SessionChatRequest{session, "关闭路径", "default"}, 2s).ok);
     service.request_shutdown();
     MIRAGE_CHECK(service.run().clean);
     // DEC-046 regression: old releases persisted empty primary sessions at every restart.
@@ -1621,7 +1630,7 @@ int main(int argc, char **argv) {
         MIRAGE_CHECK(restored_client.call(ipc::SetModelRequest{serialized}, 2s).ok);
         provider->hold.store(false);
         MIRAGE_CHECK(restored_client
-                         .call(ipc::SessionChatRequest{session, "重启后编辑", true, "read_only", "",
+                         .call(ipc::SessionChatRequest{session, "重启后编辑", "read_only", "",
                                                        restored_last},
                                2s)
                          .ok);
@@ -1634,9 +1643,8 @@ int main(int argc, char **argv) {
             std::any_of(rebound_sessions.begin(), rebound_sessions.end(), [&](const auto &item) {
                 return item.id == session && item.state != "failed";
             }));
-        MIRAGE_CHECK(restored_client
-                         .call(ipc::SessionChatRequest{session, "继续会话", true, "read_only"}, 2s)
-                         .ok);
+        MIRAGE_CHECK(
+            restored_client.call(ipc::SessionChatRequest{session, "继续会话", "read_only"}, 2s).ok);
         const auto continued = wait_turn(restored_client, session);
         MIRAGE_CHECK(continued && continued->status == "ok");
         MIRAGE_CHECK(restored_client.call(ipc::DeleteSessionRequest{session}, 2s).ok);
@@ -1710,7 +1718,7 @@ int main(int argc, char **argv) {
                         MIRAGE_CHECK(
                             budget_client
                                 .call(ipc::SessionChatRequest{budget_session, "长过程容量验证",
-                                                              true, "read_only"},
+                                                              "read_only"},
                                       8s)
                                 .ok);
                         const auto result = wait_turn(budget_client, budget_session, 8s, 1);
@@ -1817,7 +1825,8 @@ int main(int argc, char **argv) {
             MIRAGE_CHECK(usage_opened.ok);
             usage_session = std::get<ipc::SessionOpened>(usage_opened.payload).session_id;
             MIRAGE_CHECK(
-                usage_client.call(ipc::SessionChatRequest{usage_session, "记录用量", true}, 2s).ok);
+                usage_client.call(ipc::SessionChatRequest{usage_session, "记录用量", "default"}, 2s)
+                    .ok);
             const auto usage_success = wait_turn(usage_client, usage_session);
             MIRAGE_CHECK(usage_success && usage_success->status == "ok" &&
                          usage_success->context_usage);
@@ -1828,7 +1837,7 @@ int main(int argc, char **argv) {
             usage_provider->fail_on_call.store(usage_provider->calls.load() + 1);
             MIRAGE_CHECK(
                 usage_client
-                    .call(ipc::SessionChatRequest{usage_session, "失败仍保留用量", true}, 2s)
+                    .call(ipc::SessionChatRequest{usage_session, "失败仍保留用量", "default"}, 2s)
                     .ok);
             const auto usage_failure = wait_turn(usage_client, usage_session);
             MIRAGE_CHECK(usage_failure && usage_failure->status == "failed");
@@ -1875,7 +1884,7 @@ int main(int argc, char **argv) {
             usage_provider->tool_first.store(true);
             MIRAGE_CHECK(
                 usage_client
-                    .call(ipc::SessionChatRequest{usage_session, "新请求缺少用量", true}, 2s)
+                    .call(ipc::SessionChatRequest{usage_session, "新请求缺少用量", "default"}, 2s)
                     .ok);
             const auto usage_missing = wait_turn(usage_client, usage_session);
             MIRAGE_CHECK(usage_missing && usage_missing->status == "ok" &&
@@ -1913,7 +1922,8 @@ int main(int argc, char **argv) {
                 usage_provider->usage_quality.store(quality);
                 MIRAGE_CHECK(
                     usage_client
-                        .call(ipc::SessionChatRequest{usage_session, "不完整用量降级", true}, 2s)
+                        .call(ipc::SessionChatRequest{usage_session, "不完整用量降级", "default"},
+                              2s)
                         .ok);
                 const auto quality_turn = wait_turn(usage_client, usage_session);
                 MIRAGE_CHECK(quality_turn && quality_turn->status == "ok" &&
@@ -1925,7 +1935,8 @@ int main(int argc, char **argv) {
             usage_provider->usage_quality.store(mira::UsageQuality::Exact);
             usage_provider->zero_input_usage.store(true);
             MIRAGE_CHECK(
-                usage_client.call(ipc::SessionChatRequest{usage_session, "真实零用量", true}, 2s)
+                usage_client
+                    .call(ipc::SessionChatRequest{usage_session, "真实零用量", "default"}, 2s)
                     .ok);
             const auto zero_turn = wait_turn(usage_client, usage_session);
             MIRAGE_CHECK(zero_turn && zero_turn->status == "ok" && zero_turn->context_usage &&
@@ -1935,7 +1946,7 @@ int main(int argc, char **argv) {
             // Also cover the plain dialog path, independent of the harness loop.
             MIRAGE_CHECK(
                 usage_client
-                    .call(ipc::SessionChatRequest{usage_session, "无输入字段的普通对话", false}, 2s)
+                    .call(ipc::SessionChatRequest{usage_session, "无输入字段的普通对话"}, 2s)
                     .ok);
             const auto plain_turn = wait_turn(usage_client, usage_session);
             MIRAGE_CHECK(plain_turn && plain_turn->status == "ok" && plain_turn->context_usage &&
@@ -1974,7 +1985,8 @@ int main(int argc, char **argv) {
         mira::OperationContext context;
         context.deadline = std::chrono::steady_clock::now() + 300ms;
         auto refused = limited.submit_cancellable([&layer, context](kairo::StopToken) {
-            return layer.complete_harness_turn({}, "admission", context);
+            return layer.complete_turn(mirage::integration::DesktopAccess::Full, "admission",
+                                       context);
         });
         try {
             (void)refused.future.get();

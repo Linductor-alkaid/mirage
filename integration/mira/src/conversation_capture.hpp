@@ -1,8 +1,8 @@
 #pragma once
-#include "ime_pinyin_planner.hpp"
 #include "phase_timing.hpp"
 #include <algorithm>
 #include <map>
+#include <mira/conversation_loop.hpp>
 #include <mutex>
 #include <optional>
 #include <string>
@@ -309,16 +309,14 @@ class ObservedProvider final : public mira::IModelProvider {
             }
         }();
         record_usage_anchor(context, request, result);
-        const bool internal_spelling = request.prompt_provenance.system_template_digest ==
-                                           mira::digest_string(ime_pinyin_prompt) &&
-                                       request.tools.empty();
-        if (!internal_spelling && consumed && result &&
-            result.value().status == mira::ModelCompletionStatus::Completed &&
-            !context.cancelled_or_expired(mira::Timestamp::now()))
+        const bool completed = result &&
+                               result.value().status == mira::ModelCompletionStatus::Completed &&
+                               !context.cancelled_or_expired(mira::Timestamp::now());
+        // Delivery is verified against the supplied frames and owner by
+        // DesktopImageTurn, independently of the conversation template.
+        if (completed && consumed)
             consumed(request, context);
-        if (capture && !internal_spelling && result &&
-            result.value().status == mira::ModelCompletionStatus::Completed &&
-            !context.cancelled_or_expired(mira::Timestamp::now())) {
+        if (completed && capture && mira::is_builtin_conversation_request(request)) {
             // DEC-102: the actual request includes system, tools and transformed
             // replay; capture one final-call estimate without changing ModelUsage.
             capture->last_input_estimate = mira::estimate_input_tokens(request);

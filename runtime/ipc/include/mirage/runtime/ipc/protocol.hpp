@@ -206,10 +206,8 @@ struct DeleteSessionRequest {
 struct SessionChatRequest {
     std::string session_id;
     std::string text;
-    bool agent = false; ///< DEC-034: conversational harness; absent preserves legacy dialog.
-    std::string access =
-        "default";              ///< DEC-080: chat_only=dialog, read_only=observation, default=full
-    std::string reasoning = ""; ///< empty/default or minimal/low/medium/high
+    std::string access = "chat_only"; ///< No desktop access unless explicitly requested.
+    std::string reasoning = "";       ///< empty/default or minimal/low/medium/high
     std::string replace_turn_id = {}; ///< DEC-039: replace exactly the latest settled turn
 };
 struct CancelChatRequest {
@@ -229,14 +227,19 @@ struct DesktopAuthorizationConfiguration {
 };
 struct GetVisionRequest {};
 struct SetVisionRequest {
-    std::string ocr_manifest; ///< Empty disables OCR at next start.
+    /// Developer override only; absent preserves the existing path. Managed products reject it.
+    std::optional<std::string> ocr_manifest = std::nullopt;
+    std::optional<bool> temporal_motion = std::nullopt; ///< Absent preserves the saved preference.
 };
 struct VisionConfiguration {
-    std::string ocr_manifest;    ///< Persisted value (or startup value when absent).
+    std::string ocr_manifest; ///< Effective configured path; managed products use bundled assets.
     std::string active_manifest; ///< Actual startup override, independent of saved value.
     bool supported = false;
     bool running = false;
     bool restart_required = false;
+    std::optional<bool> temporal_motion = std::nullopt; ///< Absent means an older service.
+    bool active_temporal_motion = false;
+    bool temporal_motion_supported = false;
 };
 /// Explicit model discovery; draft Key is write-only and never echoed.
 struct ListModelsRequest {
@@ -359,7 +362,9 @@ struct WorkflowCancelRunRequest {
 };
 
 /// DEC-147: read-only product learning capacity; does not open a disabled store.
-struct WorkflowLearningStatusRequest {};
+struct WorkflowLearningStatusRequest {
+    std::string experience_turn_id = {}; // Empty requests capacity only.
+};
 
 /// DEC-148: explicit, single-attempt recovery control. Status is bounded;
 /// lesson is a separate write after observed successful Run completion.
@@ -652,8 +657,7 @@ struct DialogTurnEntry {
     /// encode-when-set: stable failure category, present exactly when status
     /// is "failed" (MIRA-20261022-001 / DEC-112). Closed vocabulary:
     /// "output_limit" marks a turn settled because the model hit its output
-    /// token limit (harness: bounded continuation budget exhausted; dialog:
-    /// single request cut off). Absent marks an unclassified failure.
+    /// token limit after exhausting bounded continuations. Absent marks an unclassified failure.
     std::string error_kind;
     bool has_error_kind = false;
     /// The turn's position in the session's dialog sequence, self-incrementing.
@@ -808,13 +812,14 @@ struct WorkflowDefinitionView {
     std::string definition_json;
 };
 
-/// DEC-147: file lengths only, no paths or memory contents.
+/// DEC-147 capacity, or DEC-156 capacity plus one explicitly requested metadata record.
 struct WorkflowLearningStatus {
     bool enabled = false;
     std::uint64_t file_bytes = 0;
     std::uint64_t limit_bytes = 0;
     std::uint64_t reserve_bytes = 0;
     std::uint64_t peak_admitted_file_bytes = 0;
+    std::string agent_experience_json = {};
 };
 
 /// DEC-148: metadata only. An accepted start/cancel is not completion.
@@ -825,6 +830,7 @@ struct WorkflowRecoveryStatus {
     std::uint32_t ordinal = 0;
     std::string workflow_id, outcome, reason_code, decision_digest, patch_id, model_request_id;
     std::string lesson_id, lesson_digest;
+    std::string attempt_id = {};
 };
 
 /// DEC-139: the experience envelope is explicitly a candidate, not a

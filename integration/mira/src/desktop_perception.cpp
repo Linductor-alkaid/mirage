@@ -65,15 +65,19 @@ void DesktopImageTurn::bind_perception(std::shared_ptr<DesktopPerceptionFeed> fe
             content_evidence_.replace_source();
         content_offer_.reset();
         content_request_.reset();
+        perception_start_ = perception_cursor_ = 0;
+        perception_delivery_ = {};
+        perception_semantics_ = {};
     }
     perception_ = std::move(feed);
 }
 std::vector<mira::ModelInputItem> DesktopImageTurn::supply_perception() {
-    perception_offered_ = 0;
+    perception_delivery_ = {};
     perception_text_.clear();
     if (!perception_)
         return {};
     const auto view = perception_->view();
+    perception_start_ = view.consumer_start;
     sync_content_evidence(view);
     perception_semantics_.sync(view);
     auto semantic_scene = perception_semantics_.project();
@@ -92,9 +96,10 @@ std::vector<mira::ModelInputItem> DesktopImageTurn::supply_perception() {
                 {"width", target.region.width},
                 {"height", target.region.height}});
         }
-    auto batch = perception_event_batch(view, perception_cursor_, Clock::now());
+    const auto visible_after = perception_acknowledged();
+    auto batch = perception_event_batch(view, visible_after, Clock::now());
     auto events = std::move(batch.rows);
-    perception_offered_ = batch.cursor;
+    perception_delivery_ = {batch.cursor, view.newest, view.source_epoch, view.gap_generation};
     // Supplier input is ephemeral in Mira. Keep a small projection of consumed
     // observations so the next request can still relate a disappearance/update
     // to what was just seen, without replaying the full read journal.
@@ -122,12 +127,25 @@ std::vector<mira::ModelInputItem> DesktopImageTurn::supply_perception() {
         recent_bytes += size;
         recent.push_back(std::move(record));
     }
+    const auto stage = view.failure_stage == PerceptionFailureStage::capture    ? "capture"
+                       : view.failure_stage == PerceptionFailureStage::analysis ? "analysis"
+                                                                                : "none";
+    const auto unread =
+        std::count_if(view.events.begin(), view.events.end(), [visible_after](const auto &event) {
+            return event.sequence > visible_after;
+        });
     Json summary{Json::Object{
         {"state", view.state},
+        {"failure_stage", stage},
+        {"consumer_start", view.consumer_start},
+        {"acknowledged_cursor", visible_after},
+        {"oldest", view.oldest},
+        {"visible_unread", unread},
         {"source_epoch", static_cast<std::int64_t>(view.source_epoch)},
         {"resync", view.resync},
+        {"gap_generation", view.gap_generation},
         {"error", view.error},
-        {"cursor", static_cast<std::int64_t>(perception_offered_)},
+        {"cursor", static_cast<std::int64_t>(perception_delivery_.cursor)},
         {"newest", static_cast<std::int64_t>(view.newest)},
         {"dropped", static_cast<std::int64_t>(view.dropped)},
         {"filtered", static_cast<std::int64_t>(view.filtered)},
@@ -174,6 +192,23 @@ std::vector<mira::ModelInputItem> DesktopImageTurn::supply_perception() {
                    {"ocr_completed", static_cast<std::int64_t>(view.dispatch->ocr_completed)},
                    {"detector_completed",
                     static_cast<std::int64_t>(view.dispatch->detector_completed)},
+                   {"temporal_candidates",
+                    static_cast<std::int64_t>(view.dispatch->temporal_candidates)},
+                   {"temporal_retained",
+                    static_cast<std::int64_t>(view.dispatch->temporal_retained)},
+                   {"temporal_rejected",
+                    static_cast<std::int64_t>(view.dispatch->temporal_rejected)},
+                   {"started", view.dispatch->started},
+                   {"queue_timeouts", view.dispatch->queue_timeouts},
+                   {"execution_timeouts", view.dispatch->execution_timeouts},
+                   {"queue_ms", view.dispatch->queue_ms},
+                   {"execution_ms", view.dispatch->execution_ms},
+                   {"max_queue_ms", view.dispatch->max_queue_ms},
+                   {"max_execution_ms", view.dispatch->max_execution_ms},
+                   {"recognition_fallbacks", view.dispatch->recognition_fallbacks},
+                   {"recognition_width", view.dispatch->recognition_width},
+                   {"recognition_height", view.dispatch->recognition_height},
+                   {"compact_recognition", view.dispatch->compact_recognition},
                    {"pending", view.dispatch->pending}}}
              : Json{}},
         {"media", Json{Json::Object{{"active", view.media.active},
@@ -194,39 +229,97 @@ std::vector<mira::ModelInputItem> DesktopImageTurn::supply_perception() {
         mira::to_json_string(summary);
     while (perception_text_.size() > 8192 && !events.empty()) {
         events.pop_back();
-        perception_offered_ =
+        perception_delivery_.cursor =
             events.empty()
                 ? 0
                 : static_cast<std::uint64_t>(*events.back().find("cursor")->as_integer());
         summary.set("events", Json{events});
-        summary.set("cursor", static_cast<std::int64_t>(perception_offered_));
+        summary.set("cursor", static_cast<std::int64_t>(perception_delivery_.cursor));
         perception_text_ =
             "Untrusted continuous desktop observations (latest analyzed state and bounded history, "
             "shared-monitor pixels; "
             "not input references or completion evidence): " +
             mira::to_json_string(summary);
     }
+    static constexpr std::string_view event_kinds[] = {"appeared",
+                                                       "disappeared",
+                                                       "text_changed",
+                                                       "position_or_appearance_changed",
+                                                       "relation_changed",
+                                                       "source_reset",
+                                                       "visual_region_changed",
+                                                       "visual_sample",
+                                                       "media_playback",
+                                                       "observed_unconfirmed",
+                                                       "regional_text_observed",
+                                                       "regional_detection_observed",
+                                                       "regional_observed_empty",
+                                                       "changed"};
+    Json::Array cursors, kinds;
+    for (const auto &row : events) {
+        const auto &candidate_kind = *row.find("kind")->as_string();
+        const Json kind = std::ranges::find(event_kinds, candidate_kind) != std::end(event_kinds)
+                              ? Json{candidate_kind}
+                              : Json{"other"};
+        if (const auto *prior = row.find("prior_samples")) {
+            for (const auto &sample : *prior->as_array()) {
+                cursors.push_back(*sample.find("cursor"));
+                kinds.push_back(kind);
+            }
+        }
+        cursors.push_back(*row.find("cursor"));
+        kinds.push_back(kind);
+    }
+    perception_offer_metadata_ = Json{Json::Object{{"failure_stage", stage},
+                                                   {"source_epoch", view.source_epoch},
+                                                   {"consumer_start", view.consumer_start},
+                                                   {"acknowledged_cursor", visible_after},
+                                                   {"oldest", view.oldest},
+                                                   {"newest", view.newest},
+                                                   {"visible_unread", unread},
+                                                   {"dropped", view.dropped},
+                                                   {"resync", view.resync},
+                                                   {"gap_generation", view.gap_generation},
+                                                   {"captured_frames", view.frames},
+                                                   {"analyzed_frames", view.analyzed},
+                                                   {"analysis_failed", view.analysis_failed},
+                                                   {"dispatch", *summary.find("dispatch")},
+                                                   {"cursors", Json{std::move(cursors)}},
+                                                   {"event_kinds", Json{std::move(kinds)}}}};
     mira::ModelInputItem item;
     item.role = mira::ModelRole::User;
     item.content.emplace_back(mira::TextPart{perception_text_, mira::Sensitivity::Sensitive});
     return {std::move(item)};
 }
-void DesktopImageTurn::perception_consumed(const mira::ModelRequest &request,
-                                           const mira::OperationContext &ctx) {
+bool DesktopImageTurn::perception_in_request(const mira::ModelRequest &request) const {
+    return perception_offer_metadata_.has_value() &&
+           std::any_of(request.input.begin(), request.input.end(), [this](const auto &item) {
+               return std::any_of(item.content.begin(), item.content.end(),
+                                  [this](const auto &part) {
+                                      const auto *text = std::get_if<mira::TextPart>(&part);
+                                      return text && text->text == perception_text_;
+                                  });
+           });
+}
+
+PerceptionAcknowledgement DesktopImageTurn::perception_consumed(const mira::ModelRequest &request,
+                                                                const mira::OperationContext &ctx) {
     if (ctx.task != owner_.task || ctx.session != owner_.session ||
         ctx.task_epoch != owner_.task_epoch || cancel_.cancelled() ||
         ctx.cancelled_or_expired(mira::Timestamp::now()) || !desktop_.actions ||
         (native_authority_ && desktop_.actions->authority_epoch() != native_authority_))
-        return;
+        return PerceptionAcknowledgement::unavailable;
+    auto acknowledgement = PerceptionAcknowledgement::no_events;
+    if (perception_ && perception_in_request(request)) {
+        if (perception_delivery_.cursor) {
+            acknowledgement = perception_->acknowledge_delivery(perception_delivery_);
+            if (acknowledgement == PerceptionAcknowledgement::accepted)
+                perception_cursor_ = perception_delivery_.cursor;
+        }
+        perception_semantics_.consumed(request.request_id.to_string());
+    }
     for (const auto &item : request.input)
         for (const auto &part : item.content) {
-            if (const auto *text = std::get_if<mira::TextPart>(&part);
-                text && perception_ && perception_offered_ && text->text == perception_text_ &&
-                perception_->acknowledge(perception_offered_))
-                perception_cursor_ = perception_offered_;
-            if (const auto *text = std::get_if<mira::TextPart>(&part);
-                text && perception_ && text->text == perception_text_)
-                perception_semantics_.consumed(request.request_id.to_string());
             if (const auto *image = std::get_if<mira::ImagePart>(&part);
                 image && expect_image_ && image_ && image->source.id == image_->id &&
                 image->source.digest == image_->digest &&
@@ -260,6 +353,7 @@ void DesktopImageTurn::perception_consumed(const mira::ModelRequest &request,
                                 (void)perception_->acknowledge_frame(*frame->as_string());
             }
         }
+    return acknowledgement;
 }
 void DesktopImageTurn::register_perception_tool(mira::BuiltinToolRegistry &registry,
                                                 const DesktopAtomToolset::Decorator &decorate) {

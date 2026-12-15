@@ -26,7 +26,7 @@ target_include_directories(mirage_integration_mirador
 target_compile_features(mirage_integration_mirador PUBLIC cxx_std_20)
 mirage_enable_warnings(mirage_integration_mirador)
 
-# Pinned mirador session pipeline, consumed in-tree from third_party/mirador
+# Pinned mirador session pipeline, provided by Mira::perception_mirador
 # (DEC-001). Per the M3-02/M3-04 consumption face the integration links the
 # highest modules it uses: mirador::fusion carries the PerceptionSession and
 # PUBLICly pulls mirador::image (frame conversion kernels) and mirador::cache
@@ -44,7 +44,8 @@ target_link_libraries(mirage_integration_mirador
         Mirage::desktop
         Mirage::integration_mira
     PRIVATE
-        mirador::fusion
+        Mira::perception_mirador
+        Mira::core
         mirador::geometry
         mirador::render
 )

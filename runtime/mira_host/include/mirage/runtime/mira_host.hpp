@@ -277,12 +277,14 @@ struct WorkflowRecoveryOptions {
     std::string decision_output_mode = "strict_json_schema";
     std::string thinking; ///< Empty inherits; "none" or "adaptive" is explicit.
     std::uint64_t max_output_tokens = 2048;
+    std::uint32_t max_attempts_per_run = 8;
 };
 
 struct WorkflowRecoveryAttemptView {
     std::string run_id, workflow_id, outcome, reason_code;
     std::uint32_t ordinal = 0;
     std::string decision_digest, patch_id, model_request_id;
+    std::string attempt_id = {};
 };
 
 struct WorkflowRecoveryPollResult {
@@ -493,14 +495,15 @@ class MiraHost {
     HostOutcome
         attach_workflow_recovery(std::shared_ptr<mirage::integration::WorkflowRecoveryModel>,
                                  WorkflowRecoveryOptions = {});
-    /// One explicit attempt per Run (MIRA-20261112-003). Admission only;
+    /// Explicit admission. Optional attempt_id receives Mira's audit EventId;
     /// the caller must poll settlement and then inspect the Run.
     /// With learning, waits up to 1ms for the drive/retrieval to settle;
     /// invalid_state while settling does not admit a model attempt.
-    HostOutcome start_workflow_recovery(const std::string &run_id_hex);
-    /// Bounded 1ms poll of the last settled attempt, newer than after_ordinal.
-    /// after_ordinal excludes already-read receipts, not an in-flight state.
-    /// Multiple attempts stay disabled until MIRA-20261112-003 is fixed.
+    HostOutcome start_workflow_recovery(const std::string &run_id_hex,
+                                        std::string *attempt_id = nullptr);
+    /// Bounded 1ms poll of the latest accepted attempt. Match attempt_id to
+    /// the acknowledgement for exact identity. A nonzero after_ordinal is
+    /// the legacy filter for callers counting admitted recovery work.
     /// Settlement does not prove successful execution.
     WorkflowRecoveryPollResult poll_workflow_recovery(const std::string &run_id_hex,
                                                       std::uint32_t after_ordinal = 0);

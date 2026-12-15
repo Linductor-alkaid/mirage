@@ -1,4 +1,5 @@
 #include "continuous_recognition_host.hpp"
+#include <algorithm>
 #include <array>
 #include <condition_variable>
 #include <kairo/blocking_io.hpp>
@@ -15,6 +16,7 @@ constexpr std::size_t max_pixels = 10u << 20;
 struct Job {
     std::uint64_t ticket = 0;
     std::shared_ptr<const Host::Input> input;
+    Clock::time_point submitted_at;
     desktop::CancelToken cancel;
 };
 struct Core {
@@ -78,7 +80,9 @@ std::string invalid(const Host::Input &in) {
     }
     const auto now = Clock::now();
     if (in.captured_at == Clock::time_point{} || in.captured_at > now || in.deadline <= now ||
-        in.deadline > in.captured_at + std::chrono::seconds(3))
+        in.deadline > in.captured_at + std::chrono::seconds(3) ||
+        in.execution_budget < std::chrono::milliseconds::zero() ||
+        in.execution_budget > std::chrono::seconds(5))
         return "invalid_or_expired_deadline";
     if (in.cancel.cancelled())
         return "cancelled";
@@ -173,17 +177,23 @@ class Worker final : public kairo::IBlockingIoWorker {
             output->ticket = job->ticket;
             output->input = job->input;
             const auto &in = *job->input;
+            const auto started_at = Clock::now();
+            const bool expired_in_queue = started_at >= in.deadline;
+            const auto deadline = expired_in_queue || in.execution_budget.count() == 0
+                                      ? in.deadline
+                                      : started_at + in.execution_budget;
             // The analysis host may retain a settled request/token in its
             // mailbox. A token must not keep this dispatcher's pixel slot alive.
             // The worker/active owner keeps Job valid for the synchronous call.
-            desktop::CancelToken cancel([weak = std::weak_ptr<Job>(job), stop] {
+            desktop::CancelToken cancel([weak = std::weak_ptr<Job>(job), stop, deadline] {
                 auto active = weak.lock();
                 return !active || stop.stop_requested() || active->cancel.cancelled() ||
-                       active->input->cancel.cancelled() || Clock::now() >= active->input->deadline;
+                       active->input->cancel.cancelled() || Clock::now() >= deadline;
             });
-            if (!cancel.cancelled()) {
+            const bool started = !cancel.cancelled();
+            if (started) {
                 try {
-                    output->sample = c.observer(in, c.source, cancel);
+                    output->sample = c.observer(in, c.source, cancel, deadline);
                     output->kind = output->sample.ok ? Kind::completed : Kind::failed;
                     if (!result_fits(output->sample)) {
                         output->sample = {};
@@ -201,15 +211,32 @@ class Worker final : public kairo::IBlockingIoWorker {
                     output->sample.error = {"analysis_exception", "recognition observer threw"};
                 }
             }
+            const auto ended_at = Clock::now();
+            const auto elapsed_ms = [](auto duration) {
+                return static_cast<std::uint64_t>(
+                    std::chrono::duration_cast<std::chrono::milliseconds>(duration).count());
+            };
             {
                 std::lock_guard lock(c.mutex);
+                const auto queue_ms = elapsed_ms(started_at - job->submitted_at);
+                c.counters.queue_ms += queue_ms;
+                c.counters.max_queue_ms = std::max(c.counters.max_queue_ms, queue_ms);
+                if (started) {
+                    const auto execution_ms = elapsed_ms(ended_at - started_at);
+                    ++c.counters.started;
+                    c.counters.execution_ms += execution_ms;
+                    c.counters.max_execution_ms =
+                        std::max(c.counters.max_execution_ms, execution_ms);
+                }
                 const bool retired = c.stopped || in.generation != c.counters.generation;
                 if (retired || stop.stop_requested() || job->cancel.cancelled() ||
                     in.cancel.cancelled())
                     output->kind = Kind::cancelled;
-                else if (Clock::now() >= in.deadline)
+                else if (ended_at >= deadline ||
+                         (!output->sample.ok && output->sample.error.code == "deadline_exceeded")) {
                     output->kind = Kind::timed_out;
-                else if (output->sample.cancelled)
+                    output->execution_timeout = !expired_in_queue;
+                } else if (output->sample.cancelled)
                     output->kind = Kind::cancelled;
                 if (output->kind != Kind::completed) {
                     auto error =
@@ -234,6 +261,10 @@ class Worker final : public kairo::IBlockingIoWorker {
                     break;
                 case Kind::timed_out:
                     ++c.counters.timed_out;
+                    if (output->execution_timeout)
+                        ++c.counters.execution_timeouts;
+                    else
+                        ++c.counters.queue_timeouts;
                     break;
                 case Kind::failed:
                     ++c.counters.failed;
@@ -350,6 +381,7 @@ ContinuousRecognitionHost::Admission ContinuousRecognitionHost::submit(Input inp
     auto job = std::make_shared<Job>();
     job->ticket = ++c.next;
     job->input = std::make_shared<const Input>(std::move(input));
+    job->submitted_at = Clock::now();
     if (!c.requests.try_publish(std::weak_ptr<Job>(job))) {
         ++c.counters.rejected;
         out.error = "recognition_mailbox_rejected";

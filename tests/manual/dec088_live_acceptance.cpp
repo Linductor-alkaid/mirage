@@ -151,8 +151,9 @@ int run(const Options &options) {
         context.session = mira::SessionId::generate();
         context.task_epoch = 7;
         const std::size_t before = samples.size();
-        auto future =
-            executor.submit_auto([&] { return model.complete_harness_turn("", task, context); });
+        auto future = executor.submit_auto([&] {
+            return model.complete_turn(mirage::integration::DesktopAccess::Full, task, context);
+        });
         const auto completion = future.get();
 
         std::uint64_t input_total = 0, output_total = 0, reasoning_total = 0;

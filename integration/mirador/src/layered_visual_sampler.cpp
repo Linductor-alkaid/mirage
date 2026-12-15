@@ -2,6 +2,7 @@
 #include <algorithm>
 #include <cmath>
 #include <mira/model_digest.hpp>
+#include <mira/recognition_schedule.hpp>
 #include <mirador/color_convert.hpp>
 #include <mirador/crop.hpp>
 #include <mirador/resize.hpp>
@@ -126,7 +127,7 @@ mirador::Result<void> LayeredVisualSampler::mark_submitted() {
 }
 mirador::Result<LayeredVisualSampler::Probe>
 LayeredVisualSampler::sample(const mirador::Frame &frame, std::chrono::milliseconds refresh,
-                             const mirador::ExecutionContext &ctx) {
+                             const mirador::ExecutionContext &ctx, bool fresh_requested) {
     if (auto status = interrupted(ctx); !status)
         return status;
     auto compact = cv_work_image(frame.image);
@@ -143,6 +144,7 @@ LayeredVisualSampler::sample(const mirador::Frame &frame, std::chrono::milliseco
     if (!signature)
         return signature.status();
     Probe out;
+    out.source_epoch = epoch_;
     out.cv_width = cv.image.width;
     out.cv_height = cv.image.height;
     out.cv_bytes = compact.value().byte_size();
@@ -200,18 +202,15 @@ LayeredVisualSampler::sample(const mirador::Frame &frame, std::chrono::milliseco
                            b.y + b.height <= (media_.y + media_.height) * frame.image.height;
                 }));
     };
-    const bool expired = !recognized_ || frame.timestamp - recognized_at_ >= refresh;
-    const bool tracks = out.tracking && out.tracking->requires_recognition;
-    const bool changed = out.cumulative.classification != mirador::ChangeClassification::kNone;
-    out.recognize =
-        expired || confirming_ || tracks ||
-        (changed && !(media_.active && inside_media(out.adjacent) && inside_media(out.cumulative)));
-    out.reason = confirming_     ? "confirmation_pending"
-                 : expired       ? "age_or_bootstrap"
-                 : tracks        ? "tracking_revalidation"
-                 : out.recognize ? "cumulative_change"
-                                 : "sampling_unknown";
-    if (out.recognize && !expired && !confirming_ && !tracks &&
+    const auto plan = mira::perception::schedule_recognition(
+        {frame.timestamp, recognized_ ? std::optional{recognized_at_} : std::nullopt, refresh,
+         confirming_, out.tracking && out.tracking->requires_recognition,
+         out.cumulative.classification != mirador::ChangeClassification::kNone,
+         media_.active && inside_media(out.adjacent) && inside_media(out.cumulative),
+         fresh_requested});
+    out.recognize = plan.recognize;
+    out.reason = plan.reason;
+    if (plan.allow_region &&
         out.cumulative.classification == mirador::ChangeClassification::kPartial &&
         !out.cumulative.changed_regions.empty()) {
         int left = frame.image.width, top = frame.image.height, right = 0, bottom = 0;
@@ -337,9 +336,7 @@ mirador::Result<void> LayeredVisualSampler::recognize(const mirador::Frame &fram
     source_width_ = frame.image.width;
     source_height_ = frame.image.height;
     recognized_at_ = frame.timestamp;
-    confirming_ = std::any_of(sample.objects.begin(), sample.objects.end(), [](const auto &o) {
-        return o.object.pending || !o.object.identity_confirmed;
-    });
+    confirming_ = mira::perception::needs_confirmation(sample);
     media_ = sample.media;
     epoch_ = sample.source_epoch;
     hints_.clear();

@@ -1,12 +1,17 @@
 #include "../../integration/mirador/src/perception_journal.hpp"
 #include "../../integration/mirador/src/task_attention.hpp"
 #include "../support/fake_desktop_environment.hpp"
+#include "../support/scripted_model_provider.hpp"
 #include "../support/test.hpp"
 #include <atomic>
 #include <kairo/executor.hpp>
 #include <limits>
+#include <mira/agent_loop.hpp>
+#include <mira/scene_world.hpp>
+#include <mira/workflow_runtime.hpp>
 #include <mirage/integration/continuous_desktop_session.hpp>
 #include <mirage/integration/fake_visual_backend.hpp>
+#include <mirage/integration/mira_environment_binding.hpp>
 #include <mirage/integration/visual_observation_pipeline.hpp>
 #include <stdexcept>
 #include <thread>
@@ -300,6 +305,184 @@ class Raw final : public d::DesktopCaptureSession {
         return {true, false, {}, true, true};
     }
 };
+// One live feed supplies the chat lease, agent and post-effect verification.
+// The tool only changes a counter. No real desktop input or network is used.
+void verify_resident_paths(kairo::Executor &executor,
+                           const std::shared_ptr<MiraEnvironmentBinding> &binding,
+                           const std::string &source, std::atomic<bool> &authorized) {
+    using namespace mira;
+    MiraRuntime runtime;
+    MIRAGE_CHECK(runtime.initialize());
+    auto session = runtime.open_session(binding);
+    MIRAGE_CHECK(session && session.value().command.outcome(5s));
+    auto profile = std::make_shared<ModelProfile>();
+    profile->id = ModelProfileId::generate();
+    profile->display_name = "resident-test";
+    profile->version = {1, 0, 0};
+    profile->endpoint_origin = "https://resident.invalid";
+    profile->api_prefix = "/v1";
+    profile->model_selector = "scripted";
+    profile->credential = {"fixture-unused"};
+    profile->capabilities.text =
+        profile->capabilities.strict_json_schema = {true, CapabilityEvidence::FixtureVerified, ""};
+    ModelRouter router;
+    router.register_profile(profile);
+    ModelGateway gateway(executor, std::move(router), nullptr, PriceTable{});
+    auto provider = std::make_shared<mirage::testing::ScriptedModelProvider>(
+        R"({"action":"done","reason":"Search is visible"})");
+    provider->bind_profile(*profile);
+    gateway.register_provider(provider);
+    AgentLoopSpec spec;
+    spec.session_id = session.value().id;
+    spec.task_id = TaskId::generate();
+    spec.task_epoch = 1;
+    spec.profile_id = profile->id;
+    spec.goal = "Confirm the search box is visible";
+    auto gate = std::make_shared<SimpleAdmissionGate>();
+    gate->activate(spec.task_id, spec.task_epoch);
+    gateway.set_admission_gate(gate);
+    struct Verify final : ILoopVerifier {
+        std::string source;
+        Verdict verify(const Observation &obs, const DecisionCandidate &) override {
+            auto world = perception::project_scene(obs);
+            return world && world.value().entities.size() == 1 &&
+                           obs.perception.front().provenance.source == source &&
+                           obs.perception.front().value.label == "Search"
+                       ? Verdict::Satisfied
+                       : Verdict::Invalid;
+        }
+    } verifier;
+    verifier.source = source;
+    auto ctx = make_control_context();
+    ctx.session = spec.session_id;
+    ctx.task = spec.task_id;
+    ctx.deadline = Clock::now() + 10s;
+    AgentLoop loop(binding, gateway, AgentLoopConfig{1, 0});
+    auto done = loop.run(spec, ctx, verifier);
+    MIRAGE_CHECK(done && done.value().outcome == LoopOutcome::Completed && provider->calls() == 1);
+
+    int effects = 0;
+    auto tools = std::make_shared<BuiltinToolRegistry>();
+    BuiltinToolRegistration tool;
+    tool.spec.wire_name = "fixture.effect";
+    tool.spec.description = "Record one simulated effect";
+    tool.spec.parameters_schema = JsonSchema{
+        parse_json(R"({"type":"object","properties":{},"additionalProperties":false})").value()};
+    tool.spec.has_side_effects = true;
+    MIRAGE_CHECK(
+        tools->register_tool(std::move(tool.spec),
+                             [&](const JsonValue &, const OperationContext &) -> Result<JsonValue> {
+                                 if (++effects == 2)
+                                     authorized = false;
+                                 return JsonValue{"sent"};
+                             }));
+    WorkflowRuntime workflow(executor, runtime, spec.session_id, binding);
+    workflow.set_tool_registry(tools);
+    WorkflowDefinition definition;
+    definition.workflow_id = WorkflowId::generate();
+    definition.name = "resident verification";
+    definition.allowed_policies = {WorkflowPolicy::Strict};
+    WorkflowStep step;
+    step.id = StepId::generate();
+    step.name = "simulated effect";
+    step.arguments = JsonValue::Object{{"tool", "fixture.effect"}};
+    step.verification = WorkflowPredicate{"step_result:" + step.id.to_string(),
+                                          WorkflowPredicateOp::Eq, JsonValue{"sent"}};
+    definition.steps = {step};
+    for (const auto expected : {WorkflowRunState::Completed, WorkflowRunState::Failed}) {
+        auto run = workflow.create_run(definition, JsonValue{JsonValue::Object{}}, std::nullopt);
+        MIRAGE_CHECK(run);
+        auto result = workflow.execute_run(run.value().run_id, ctx);
+        MIRAGE_CHECK(result && result.value().state == expected);
+    }
+    MIRAGE_CHECK(effects == 2);
+    MIRAGE_CHECK(workflow.shutdown().clean);
+    auto stop = runtime.request_shutdown();
+    MIRAGE_CHECK(stop && stop.value().outcome(5s));
+    MIRAGE_CHECK(runtime.finish_shutdown().clean);
+}
+void resident_environment_query() {
+    Owner owner;
+    auto state = std::make_shared<SessionState>();
+    std::atomic<bool> allowed{true};
+    ResidentDesktopPerception resident([&](auto raw, auto options) {
+        return connect_continuous_desktop(
+            owner.executor, std::move(raw), std::move(options),
+            [](const auto &image, const auto &, const auto &, const auto &, const auto &) {
+                auto sample = event();
+                sample.frame_sequence = image.source_sequence;
+                sample.objects_complete = true;
+                sample.objects.push_back({{7,
+                                           1,
+                                           1,
+                                           d::VisualRegionSource::kOcr,
+                                           {1, 2, 5, 6},
+                                           "Search",
+                                           "",
+                                           .9,
+                                           true,
+                                           false},
+                                          true,
+                                          false});
+                return sample;
+            });
+    });
+    auto binding = std::make_shared<MiraEnvironmentBinding>(
+        std::make_shared<mirage::testing::FakeDesktopEnvironment>());
+    auto &env = *binding;
+    env.bind_resident([&] { return resident.attach(false, {}); });
+    MIRAGE_CHECK(!env.capabilities().perception_sources);
+    PerceptionSessionOptions options;
+    options.authorized = [&] { return allowed.load(); };
+    options.sample_period = 500ms;
+    MIRAGE_CHECK(resident.adopt(std::make_unique<Raw>(state), options));
+    auto chat = resident.attach(false, {});
+    MIRAGE_CHECK(until([&] { return chat.feed->view().scene.has_value(); }));
+    const auto sample = chat.feed->view();
+    const auto calls = state->calls.load();
+    MIRAGE_CHECK(env.capabilities().perception_sources == 1 && !env.capabilities().screen_capture);
+    mira::ObservationRequest request;
+    request.required.perception = 1;
+    auto ctx = mira::make_control_context();
+    ctx.session = mira::SessionId::generate();
+    auto result = env.observe(request, ctx);
+    MIRAGE_CHECK(result && result.value().perception.size() == 1);
+    if (result && !result.value().perception.empty() && sample.scene) {
+        const auto &item = result.value().perception.front();
+        MIRAGE_CHECK(item.value.label == "Search" &&
+                     item.provenance.source == sample.scene->source_session);
+        MIRAGE_CHECK(item.capture.normalized_end.monotonic == sample.scene_observed_at);
+        MIRAGE_CHECK(mira::evaluate_observation(result.value(), request, mira::Timestamp::now())
+                         .satisfies_request);
+    }
+    request.mode = mira::ObservationMode::Verification;
+    ctx.deadline = std::chrono::steady_clock::now() + 20ms;
+    MIRAGE_CHECK(!env.observe(request, ctx));
+    MIRAGE_CHECK(state->calls.load() == calls);
+    ctx.deadline.reset();
+    const auto barrier = std::chrono::steady_clock::now();
+    auto fresh = env.observe(request, ctx);
+    MIRAGE_CHECK(fresh && fresh.value().aggregate_span.normalized_begin.monotonic > barrier);
+    ctx.cancellation_requested = [] { return true; };
+    MIRAGE_CHECK(!env.observe(request, ctx));
+    ctx.cancellation_requested = {};
+    request.mode = mira::ObservationMode::Full;
+    {
+        auto pause = chat.feed->pause();
+        MIRAGE_CHECK(!env.observe(request, ctx));
+    }
+    MIRAGE_CHECK(!env.observe(request, ctx));
+    MIRAGE_CHECK(until([&] { return bool(env.observe(request, ctx)); }));
+    verify_resident_paths(owner.executor, binding, sample.scene->source_session, allowed);
+    MIRAGE_CHECK(!allowed && state->inputs == 0);
+    MIRAGE_CHECK(!env.observe(request, ctx));
+    MIRAGE_CHECK(!env.capabilities().perception_sources);
+    resident.invalidate();
+    allowed = true;
+    MIRAGE_CHECK(!env.observe(request, ctx));
+    MIRAGE_CHECK(chat.feed->view().state == "stopped");
+    resident.stop();
+}
 void resident_lifetime_and_consumers() {
     Owner owner;
     auto state = std::make_shared<SessionState>();
@@ -540,6 +723,41 @@ class AttentionFeed final : public DesktopPerceptionFeed {
                 scene.frame_sequence};
     }
 };
+void resident_delivery_survives_journal_eviction() {
+    auto producer = std::make_shared<AttentionFeed>();
+    ResidentDesktopPerception resident(
+        [&](auto raw, auto) { return PerceptionConnection{std::move(raw), producer}; });
+    MIRAGE_CHECK(resident.adopt(std::make_unique<Raw>(std::make_shared<SessionState>()), {}, true));
+    auto first = resident.attach(true, {}), second = resident.attach(true, {});
+    auto &view = producer->state;
+    view.oldest = 1;
+    view.newest = 256;
+    const PerceptionDelivery delivered{16, 256, view.source_epoch, view.gap_generation};
+    view.oldest = 11; // Ten previously offered rows were evicted during inference.
+    view.newest = 266;
+    view.dropped = 10;
+    MIRAGE_CHECK(first.feed->view().resync);
+    MIRAGE_CHECK(first.feed->acknowledge_delivery(delivered) ==
+                 PerceptionAcknowledgement::accepted);
+    MIRAGE_CHECK(!first.feed->view().resync && second.feed->view().resync);
+
+    // When eviction overtakes the delivered prefix, ACK still advances and
+    // the actual missing prefix is visible in the next request.
+    const PerceptionDelivery next{32, 266, view.source_epoch, view.gap_generation};
+    view.oldest = 40;
+    view.newest = 295;
+    view.dropped = 39;
+    MIRAGE_CHECK(first.feed->acknowledge_delivery(next) == PerceptionAcknowledgement::accepted);
+    MIRAGE_CHECK(first.feed->view().resync);
+    const PerceptionDelivery resumed{55, 295, view.source_epoch, view.gap_generation};
+    MIRAGE_CHECK(first.feed->acknowledge_delivery(resumed) == PerceptionAcknowledgement::accepted);
+    MIRAGE_CHECK(!first.feed->view().resync && second.feed->view().resync);
+    MIRAGE_CHECK(first.feed->acknowledge_delivery(next) ==
+                 PerceptionAcknowledgement::invalid_cursor);
+    ++view.source_epoch;
+    MIRAGE_CHECK(first.feed->acknowledge_delivery(resumed) ==
+                 PerceptionAcknowledgement::source_changed);
+}
 void versioned_attention_and_task_isolation() {
     auto producer = std::make_shared<AttentionFeed>();
     ResidentDesktopPerception resident(
@@ -738,6 +956,18 @@ void multi_object_priority_and_wait() {
     MIRAGE_CHECK(first.feed->view().events.size() == 1 && producer->state.events.size() == 1);
     MIRAGE_CHECK(second.feed->wait(0, 1ms, {}) == "event"); // independent global consumer
     MIRAGE_CHECK(first.feed->acknowledge(1)); // cannot remove shared or deferred history
+    MIRAGE_CHECK(first.feed->view().consumer_start == 0);
+    const PerceptionDelivery offer{1, 1, producer->state.source_epoch,
+                                   producer->state.gap_generation};
+    ++producer->state.gap_generation; // Explicit gap with the producer's dropped counter unchanged.
+    MIRAGE_CHECK(first.feed->acknowledge_delivery(offer) == PerceptionAcknowledgement::source_gap);
+    MIRAGE_CHECK(first.feed->view().resync && second.feed->view().resync);
+    MIRAGE_CHECK(first.feed->acknowledge(1));
+    MIRAGE_CHECK(!first.feed->view().resync && second.feed->view().resync);
+    auto later = resident.attach(true, {});
+    MIRAGE_CHECK(later.feed->view().consumer_start == 1 && !later.feed->view().resync &&
+                 later.feed->view().events.empty());
+    MIRAGE_CHECK(first.feed->focus_objects(targets));
     MIRAGE_CHECK(producer->state.events.size() == 1);
     // Event delivery during wait: lower priority wakes the raw subscription,
     // but does not finish the task wait; the next foreground event does.
@@ -805,6 +1035,7 @@ void task_adapter() {
     // carries the real capture error. The pre-DEC-116 session published
     // "failed" and cleared the journal here instead.
     MIRAGE_CHECK(until([&] { return connection.feed->view().state == "degraded"; }));
+    MIRAGE_CHECK(connection.feed->view().failure_stage == PerceptionFailureStage::capture);
     MIRAGE_CHECK(connection.feed->view().error == "source_lost");
     MIRAGE_CHECK(!connection.feed->view().events.empty() &&
                  connection.feed->view().preview_bytes > 0);
@@ -978,9 +1209,11 @@ void cancellation_exception_and_shutdown() {
 } // namespace
 int main() {
     try {
+        resident_environment_query();
         resident_lifetime_and_consumers();
         feed_focus_clear_semantics();
         versioned_attention_and_task_isolation();
+        resident_delivery_survives_journal_eviction();
         attention_invalidation_matrix();
         multi_object_priority_and_wait();
         resident_blocking_shutdown_and_failure();

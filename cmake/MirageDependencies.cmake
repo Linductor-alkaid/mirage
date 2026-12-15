@@ -106,6 +106,17 @@ function(_mirage_verify_commit dep_name dep_dir expected_commit)
 endfunction()
 
 function(_mirage_verify_nested dep_name dep_dir nested_path expected_commit)
+    # git rev-parse cannot traverse a gitlink. Verify each parent before
+    # reading the next pin from that checkout's own tree.
+    if(nested_path MATCHES "^(third_party/[^/]+)/(third_party/.+)$")
+        set(parent "${CMAKE_MATCH_1}")
+        set(child "${CMAKE_MATCH_2}")
+        execute_process(COMMAND git rev-parse "HEAD:${parent}" WORKING_DIRECTORY "${dep_dir}"
+            OUTPUT_VARIABLE parent_pin OUTPUT_STRIP_TRAILING_WHITESPACE COMMAND_ERROR_IS_FATAL ANY)
+        _mirage_verify_commit("${dep_name}:${parent}" "${dep_dir}/${parent}" "${parent_pin}")
+        _mirage_verify_nested("${dep_name}:${parent}" "${dep_dir}/${parent}" "${child}" "${expected_commit}")
+        return()
+    endif()
     execute_process(
         COMMAND git rev-parse "HEAD:${nested_path}"
         WORKING_DIRECTORY "${dep_dir}"

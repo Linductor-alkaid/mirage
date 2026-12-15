@@ -984,8 +984,9 @@ void real_canvas(const std::string &manifest, const std::string &before, const s
                  : std::string{"Click the numbered target and verify the Canvas result"};
         const auto result = executor
                                 .submit_auto([&] {
-                                    auto completed = model.complete_harness_turn(
-                                        "", prompt, ctx, live ? reasoning : "", true, {}, process);
+                                    auto completed = model.complete_turn(
+                                        mirage::integration::DesktopAccess::Full, prompt, ctx,
+                                        live ? reasoning : "", {}, process);
                                     if (live)
                                         service_canvas();
                                     return completed;

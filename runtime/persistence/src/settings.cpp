@@ -183,6 +183,8 @@ std::string encode_settings(const LocalSettings &settings) {
     if (settings.vision) {
         JsonValue vision = make_object();
         put(vision, "ocr_manifest", settings.vision->ocr_manifest);
+        if (settings.vision->temporal_motion)
+            put(vision, "temporal_motion", true);
         put(object, "vision", std::move(vision));
     }
     if (settings.basic_tools) {
@@ -243,12 +245,21 @@ SettingsDecode decode_settings(std::string_view body) {
     }
     if (const auto *vision = member(document, "vision")) {
         const auto path = string_member(*vision, "ocr_manifest", kMaxPathBytes);
-        if (!vision->is_object() || has_unknown_member(*vision, {"ocr_manifest"}) || !path ||
+        if (!vision->is_object() ||
+            has_unknown_member(*vision, {"ocr_manifest", "temporal_motion"}) || !path ||
             !valid_ocr_manifest_path(*path)) {
             result.error = "vision requires an absolute bounded ocr_manifest path or empty string";
             return result;
         }
         settings.vision = VisionSettings{*path};
+        if (const auto *flag = member(*vision, "temporal_motion")) {
+            const auto enabled = flag->as_boolean();
+            if (!enabled) {
+                result.error = "vision temporal_motion must be boolean";
+                return result;
+            }
+            settings.vision->temporal_motion = *enabled;
+        }
     }
     if (const auto *tools_value = member(document, "basic_tools")) {
         if (!tools_value->is_object() ||

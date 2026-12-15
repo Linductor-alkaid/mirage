@@ -187,7 +187,7 @@ struct PageState {
     bool model_page = false;
     bool desktop_page = false;
     mirage::runtime::ipc::VisionConfiguration vision;
-    std::string vision_path;
+    bool vision_temporal_motion = false;
     std::string vision_notice;
     mirage::runtime::ipc::DesktopAuthorizationConfiguration desktop_authorization;
     bool desktop_authorization_loaded = false;
@@ -198,7 +198,6 @@ struct PageState {
     bool vision_pending = false;
     std::uint64_t vision_revision = 0;
     bool model_chooser = false;
-    bool agent_mode = true;
     std::vector<mirage::runtime::persistence::ModelSettings> models;
     std::size_t model_index = 0;
     std::vector<mirage::runtime::persistence::ModelSettings> provider_models;
@@ -339,6 +338,7 @@ void load_provider(const persistence::ModelSettings &profile) {
 }
 void load_preset(std::size_t index);
 void select_preset(std::size_t index);
+void refresh_desktop_settings();
 void accept_model_configuration(const persistence::LocalSettings &document, const std::string &tag,
                                 const std::string &warning) {
     auto &s = state();
@@ -453,6 +453,7 @@ void execute_model_navigation(const PageState::ModelNavigation &navigation) {
     case PageState::ModelDestination::Desktop:
         s.model_page = false;
         s.desktop_page = true;
+        refresh_desktop_settings();
         break;
     case PageState::ModelDestination::Appearance:
         s.desktop_page = false;
@@ -760,8 +761,34 @@ void request_desktop_authorization(std::optional<bool> remember = std::nullopt) 
     if (!s.desktop_authorization_pending)
         s.desktop_authorization_notice = s.runtime_notice;
 }
+// Settings have no manual save/reload controls; reads never supersede an in-flight write.
+void refresh_desktop_settings() {
+    auto &s = state();
+    if (!s.vision_pending) {
+        s.vision_notice.clear();
+        s.vision_pending = call_runtime(ipc::GetVisionRequest{}, "vision", ++s.vision_revision);
+        if (!s.vision_pending)
+            s.vision_notice = "无法读取选项，请重新进入此页重试。";
+    }
+    request_desktop_authorization();
+}
+void set_temporal_motion(bool enabled) {
+    auto &s = state();
+    if (!s.vision_loaded || s.vision_pending || !s.vision.temporal_motion ||
+        (enabled && !s.vision.temporal_motion_supported))
+        return;
+    s.vision_temporal_motion = enabled;
+    s.vision_pending = call_runtime(ipc::SetVisionRequest{std::nullopt, enabled}, "vision.save",
+                                    ++s.vision_revision);
+    if (s.vision_pending)
+        s.vision_notice = "正在保存…";
+    else {
+        s.vision_temporal_motion = *s.vision.temporal_motion;
+        s.vision_notice = "保存失败，已恢复原设置。" + s.runtime_notice;
+    }
+}
 std::string desktop_mode_label(const std::string &access) {
-    return access == "default" ? "完全访问" : access == "read_only" ? "视觉模式" : "对话模式";
+    return access == "default" ? "完全访问" : access == "read_only" ? "视觉模式" : "禁止桌面访问";
 }
 void select_desktop_mode(const std::string &access) {
     auto &s = state();
@@ -781,8 +808,8 @@ std::string desktop_authorization_status() {
     const auto &s = state();
     const auto &authorization = s.desktop_authorization;
     return s.desktop_authorization_pending ? "正在处理授权，请完成系统共享窗口中的操作。"
-           : !s.desktop_authorization_loaded ? "尚未读取授权状态，请刷新。"
-           : !authorization.supported        ? "当前桌面不支持记住系统授权。"
+           : !s.desktop_authorization_loaded ? "无法读取授权状态，请重新进入此页重试。"
+           : !authorization.supported ? "当前桌面不支持记住系统授权。"
            : authorization.remembered ? "已记住授权，后续任务及重启后尝试恢复。"
            : authorization.remember   ? "尚未完成授权，请重新授权。"
                                       : "每个任务单独询问系统授权。";
@@ -825,8 +852,8 @@ composer_thinking_options(const mirage::runtime::persistence::ModelSettings &mod
 }
 bool send_prepared(LocalSession &session) {
     return call_runtime(ipc::SessionChatRequest{session.remote_id, session.pending_prompt,
-                                                state().agent_mode, session.pending_access,
-                                                session.pending_reasoning, session.edit_turn_id},
+                                                session.pending_access, session.pending_reasoning,
+                                                session.edit_turn_id},
                         "send", session.id);
 }
 void submit_turn() {
@@ -837,7 +864,7 @@ void submit_turn() {
         return;
     const auto prompt = s.chat.submission_text();
     if (prompt.empty()) {
-        s.runtime_notice = "请输入消息，并将输入和引用合计缩短到 16 KiB 以内。";
+        s.runtime_notice = "请输入消息。";
         return;
     }
     session.pending_prompt = prompt;
@@ -910,6 +937,8 @@ std::string display_error(const std::string &error) {
         return "最后一轮已发生变化，请取消编辑并重新选择最后一条输入。";
     if (error == "conversation replacement could not be persisted")
         return "无法保存修改，原对话已保留。请检查存储空间后重试。";
+    if (error == "cannot save vision settings")
+        return "无法写入设置，请检查存储空间后重试。";
     if (error == "model task admission failed")
         return "服务繁忙，消息未提交。请稍后重试。";
     if (error == "dialog turn was cancelled")
@@ -1033,7 +1062,7 @@ void drain_runtime() {
                     s.desktop_authorization_notice = view->notice;
                 } else {
                     s.desktop_authorization_loaded = false;
-                    s.desktop_authorization_notice = "无法读取桌面授权状态，请刷新重试。";
+                    s.desktop_authorization_notice = "无法读取桌面授权状态，请重新进入此页重试。";
                 }
                 if (message.tag == "desktop.authorization.save" &&
                     !s.desktop_authorization_notice.empty())
@@ -1045,17 +1074,22 @@ void drain_runtime() {
                     continue;
                 s.vision_pending = false;
                 if (!message.response.ok) {
-                    s.vision_notice = display_error(message.response.error.message);
+                    s.vision_temporal_motion = s.vision.temporal_motion.value_or(false);
+                    s.vision_notice =
+                        (message.tag == "vision.save" ? "保存失败，已恢复原设置。" : "") +
+                        display_error(message.response.error.message);
                 } else if (const auto *vision =
                                std::get_if<ipc::VisionConfiguration>(&message.response.payload)) {
                     s.vision = *vision;
-                    s.vision_path = vision->ocr_manifest;
+                    s.vision_temporal_motion = vision->temporal_motion.value_or(false);
                     s.vision_loaded = true;
+                    s.vision_notice.clear();
+                } else {
+                    s.vision_temporal_motion = s.vision.temporal_motion.value_or(false);
                     s.vision_notice = message.tag == "vision.save"
-                                          ? "已保存。清单与权重将在下次启动时校验。"
-                                          : "";
-                } else
-                    s.vision_notice = "无法读取桌面视觉配置，请刷新重试。";
+                                          ? "无法确认保存结果，请重新进入此页检查后重试。"
+                                          : "无法读取选项，请重新进入此页重试。";
+                }
                 continue;
             }
             auto *session = s.chat.find(message.local_id);
@@ -1668,122 +1702,66 @@ void desktop_settings_page(eui::Ui &ui, const eui::Screen &screen, float x, floa
                     .hitTestMode(eui::dsl::HitTestMode::None)
                     .build();
             };
-            std::string status = !s.vision_loaded ? "正在读取视觉配置…"
-                                 : !s.vision.supported
-                                     ? "当前构建未包含 OCR；截图识图仍可独立使用。"
-                                 : s.vision.running ? "OCR 与编号图管线已运行。"
-                                                    : "OCR 未启用；选择本地资源清单后保存并重启。";
-            note("desktop.status", status, 44, 14, p.text);
-            list.column("desktop.resources")
-                .size(w, 94)
-                .gap(6)
-                .content([&] {
-                    text(list, "desktop.resources.label", "本地视觉资源清单", 0, 0, w, 22, 14,
-                         p.text, 500);
-                    auto style = components::InputStyle(tokens);
-                    style.background = style.focused = p.surface;
-                    style.text = p.text;
-                    style.placeholder = p.muted;
-                    style.border = p.border;
-                    style.focusBorder = p.action;
-                    style.cursor = p.text;
-                    style.shadow = {};
-                    style.radius = 8;
-                    if (!s.vision_loaded || s.vision_pending)
-                        text(list, "desktop.resources.pending",
-                             s.vision_path.empty() ? "等待服务响应…"
-                                                   : fitted_title(s.vision_path, w, 14),
-                             0, 0, w, 36, 14, p.muted);
-                    else
-                        components::input(list, "desktop.resources.path")
-                            .size(w, 36)
-                            .value(s.vision_path)
-                            .placeholder("选择审核过的 JSON 清单；留空关闭 OCR")
-                            .fontSize(ui_font_size(14))
-                            .inset(control_text_inset)
-                            .style(style)
-                            .onChange([](const auto &value) {
-                                auto &v = state();
-                                if (v.vision_pending || value.size() > persistence::kMaxPathBytes)
-                                    return;
-                                v.vision_path = value;
-                                v.vision_notice = "有未保存的修改。";
-                            })
-                            .build();
-                    text(list, "desktop.resources.help",
-                         "资源保留在本机，不自动下载。保存后重启整个应用生效。", 0, 0, w, 24, 12,
-                         p.muted);
-                })
-                .build();
-            list.stack("desktop.controls")
+            list.stack("desktop.temporal.row")
                 .size(w, 32)
                 .content([&] {
-                    control_button(list, "desktop.resources.choose")
-                        .size(104, 32)
-                        .text("选择清单")
-                        .icon(icons::open_manifest)
-                        .iconSize(13)
-                        .fontSize(ui_font_size(13))
-                        .style(button_style(p))
-                        .disabled(!s.vision_loaded || s.vision_pending)
-                        .onClick([] {
-                            const auto chosen = eui::platform::openFileDialog(
-                                {"选择视觉资源清单", {".json"}, "", "JSON 清单"});
-                            if (chosen.selected() && !chosen.paths.empty()) {
-                                state().vision_path = chosen.paths.front();
-                                state().vision_notice = "有未保存的修改。";
-                            } else if (chosen.status == eui::platform::FileDialogStatus::Failed)
-                                state().vision_notice = "无法打开选择器；可直接填写清单绝对路径。";
-                        })
-                        .build();
-                    control_button(list, "desktop.resources.save")
-                        .position(116, 0)
-                        .size(88, 32)
-                        .text(s.vision_pending ? "处理中…" : "保存")
-                        .icon(icons::save)
-                        .iconSize(13)
-                        .fontSize(ui_font_size(13))
-                        .style(button_style(p, true))
-                        .disabled(!s.vision_loaded || s.vision_pending)
-                        .onClick([] {
-                            auto &v = state();
-                            if (!persistence::valid_ocr_manifest_path(v.vision_path)) {
-                                v.vision_notice = "请填写绝对路径，或留空关闭 OCR。";
-                                return;
+                    text(list, "desktop.temporal.label", "累计运动选帧（实验）", 0, 0, w - 68, 32,
+                         14, p.text, 500);
+                    list.stack("desktop.temporal.control")
+                        .position(w - 48, 0)
+                        .size(48, 32)
+                        .content([&] {
+                            const bool editable =
+                                s.vision_loaded && !s.vision_pending &&
+                                s.vision.temporal_motion.has_value() &&
+                                (s.vision.temporal_motion_supported || s.vision_temporal_motion);
+                            if (editable) {
+                                auto style = components::SwitchStyle(tokens);
+                                style.on = p.action;
+                                style.off = p.border;
+                                style.knob = p.inverse;
+                                components::toggleSwitch(list, "desktop.temporal.enabled")
+                                    .size(48, 32)
+                                    .trackSize(32, 18)
+                                    .checked(s.vision_temporal_motion)
+                                    .style(style)
+                                    .onChange([](bool enabled) { set_temporal_motion(enabled); })
+                                    .build();
+                            } else {
+                                list.rect("desktop.temporal.readonly.track")
+                                    .position(8, 7)
+                                    .size(32, 18)
+                                    .radius(9)
+                                    .color(s.vision_temporal_motion ? p.muted : p.border)
+                                    .hitTestMode(eui::dsl::HitTestMode::None)
+                                    .build();
+                                list.rect("desktop.temporal.readonly.knob")
+                                    .position(s.vision_temporal_motion ? 24.0f : 10.0f, 9.0f)
+                                    .size(14, 14)
+                                    .radius(7)
+                                    .color(p.surface)
+                                    .hitTestMode(eui::dsl::HitTestMode::None)
+                                    .build();
                             }
-                            v.vision_pending = call_runtime(ipc::SetVisionRequest{v.vision_path},
-                                                            "vision.save", ++v.vision_revision);
-                            if (!v.vision_pending)
-                                v.vision_notice = v.runtime_notice;
-                        })
-                        .build();
-                    control_button(list, "desktop.resources.refresh")
-                        .position(216, 0)
-                        .size(88, 32)
-                        .text("重新读取")
-                        .icon(icons::refresh)
-                        .iconSize(13)
-                        .fontSize(ui_font_size(13))
-                        .style(button_style(p))
-                        .disabled(s.vision_pending)
-                        .onClick([] {
-                            auto &v = state();
-                            v.vision_pending = call_runtime(ipc::GetVisionRequest{}, "vision",
-                                                            ++v.vision_revision);
-                            if (!v.vision_pending)
-                                v.vision_notice = v.runtime_notice;
                         })
                         .build();
                 })
                 .build();
-            note("desktop.notice", s.vision_notice, 44, 13, p.muted);
-            if (s.vision_loaded && s.vision.restart_required)
-                note("desktop.restart", "配置与当前运行不同。请从托盘退出应用后重新启动。", 44, 13,
-                     p.warning);
-            note("desktop.images", "截图识图：在「模型」中为支持图片的模型开启「识图」。", 44, 14,
-                 p.text);
-            note("desktop.permissions.heading", "桌面权限", 28, 16, p.text);
+            const std::string temporal_help =
+                !s.vision_loaded ? "正在读取选帧配置…"
+                : !s.vision.temporal_motion ? "当前服务版本不支持此选项，请更新并重启应用。"
+                : !s.vision.temporal_motion_supported
+                    ? "当前运行模式暂不支持开启此选项。"
+                    : "画面缓慢变化时保留中间过程。更改自动保存，重启 Mirage 后生效。";
+            note("desktop.temporal.help", temporal_help, 40, 12, p.muted);
+            if (!s.vision_notice.empty())
+                note("desktop.notice", s.vision_notice, 44, 13, p.warning);
+            if (s.vision_loaded && !s.vision_pending && s.vision.restart_required)
+                note("desktop.restart", "已保存，重启 Mirage 后生效。", 28, 13, p.warning);
             const auto &authorization = s.desktop_authorization;
+            if (s.desktop_authorization_loaded && !authorization.supported)
+                return;
+            note("desktop.permissions.heading", "桌面权限", 28, 16, p.text);
             note("desktop.permissions.status", desktop_authorization_status(), 48, 14, p.text);
             list.row("desktop.permissions.controls")
                 .size(w, 36)
@@ -1812,27 +1790,15 @@ void desktop_settings_page(eui::Ui &ui, const eui::Screen &screen, float x, floa
                                   !s.desktop_authorization_loaded || !authorization.remember)
                         .onClick([] { request_desktop_authorization(false); })
                         .build();
-                    control_button(list, "desktop.permissions.refresh")
-                        .size(88, 36)
-                        .text("刷新状态")
-                        .icon(icons::refresh)
-                        .iconSize(13)
-                        .fontSize(ui_font_size(13))
-                        .style(button_style(p))
-                        .disabled(s.desktop_authorization_pending)
-                        .onClick([] { request_desktop_authorization(); })
-                        .build();
                 })
                 .build();
-            note("desktop.permissions.notice", s.desktop_authorization_notice, 48, 13, p.warning);
+            if (!s.desktop_authorization_notice.empty())
+                note("desktop.permissions.notice", s.desktop_authorization_notice, 48, 13,
+                     p.warning);
             note("desktop.permissions.help",
                  "共享前打开「允许远程交互」，并允许记住选择。系统撤销授权或显示器变化时可能再次询"
-                 "问。完全访问模式可申请键鼠；视觉模式只观察，对话模式不读屏。",
+                 "问。完全访问模式可申请键鼠；视觉模式只观察，禁止桌面访问不读屏。",
                  66, 13, p.muted);
-            note("desktop.scope",
-                 "支持 Linux Xorg 与已授权的 Wayland "
-                 "共享桌面。\n取消会释放本轮输入；工具过程展示动作及验证证据。",
-                 48, 13, p.muted);
         })
         .build();
 }
@@ -4085,7 +4051,7 @@ void conversation_page(eui::Ui &ui, const eui::Screen &screen, float sidebar, co
                         session.running || session.submitting || s.desktop_authorization_pending;
                     row(
                         "conversation",
-                        session.access == "chat_only" ? "对话模式 · 已选择" : "对话模式",
+                        session.access == "chat_only" ? "禁止桌面访问 · 已选择" : "禁止桌面访问",
                         icons::mode_chat, 8, [] { select_desktop_mode("chat_only"); }, mode_busy);
                     row(
                         "readonly",

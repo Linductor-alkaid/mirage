@@ -494,8 +494,14 @@ ipc::Request request_from_body(const mira::JsonValue &body) {
         return ipc::SetDesktopAuthorizationRequest{vector_boolean(body, "remember")};
     if (op == "vision.get")
         return ipc::GetVisionRequest{};
-    if (op == "vision.set")
-        return ipc::SetVisionRequest{vector_string(body, "ocr_manifest")};
+    if (op == "vision.set") {
+        ipc::SetVisionRequest request;
+        if (body.find("ocr_manifest"))
+            request.ocr_manifest = vector_string(body, "ocr_manifest");
+        if (body.find("temporal_motion"))
+            request.temporal_motion = vector_boolean(body, "temporal_motion");
+        return request;
+    }
     if (op == "model.set") {
         ipc::SetModelRequest request{vector_string(body, "settings")};
         if (body.find("api_key"))
@@ -541,8 +547,6 @@ ipc::Request request_from_body(const mira::JsonValue &body) {
         ipc::SessionChatRequest chat;
         chat.session_id = vector_string(body, "session_id");
         chat.text = vector_string(body, "text");
-        if (const auto *agent = body.find("agent"); agent && agent->as_boolean())
-            chat.agent = *agent->as_boolean();
         if (body.find("access"))
             chat.access = vector_string(body, "access");
         if (body.find("reasoning"))
@@ -739,6 +743,7 @@ void check_request_equal(const std::string &name, const ipc::Request &expected,
                 MIRAGE_CHECK(std::get<T>(actual).remember == expected_value.remember);
             } else if constexpr (std::is_same_v<T, ipc::SetVisionRequest>) {
                 MIRAGE_CHECK(std::get<T>(actual).ocr_manifest == expected_value.ocr_manifest);
+                MIRAGE_CHECK(std::get<T>(actual).temporal_motion == expected_value.temporal_motion);
             } else if constexpr (std::is_same_v<T, ipc::ListModelsRequest>) {
                 const auto &request = std::get<T>(actual);
                 MIRAGE_CHECK(request.provider_id == expected_value.provider_id);
@@ -803,7 +808,6 @@ void check_request_equal(const std::string &name, const ipc::Request &expected,
                 check_string_equal(name, "chat session_id", chat.session_id,
                                    expected_value.session_id);
                 check_string_equal(name, "chat text", chat.text, expected_value.text);
-                MIRAGE_CHECK(chat.agent == expected_value.agent);
                 check_string_equal(name, "chat access", chat.access, expected_value.access);
                 check_string_equal(name, "chat reasoning", chat.reasoning,
                                    expected_value.reasoning);
@@ -1087,10 +1091,16 @@ ipc::Response response_from_vector(const mira::JsonValue &vector) {
             vector_boolean(value, "remembered"), vector_string(value, "state"),
             vector_string(value, "notice")};
     } else if (kind == "vision-configuration") {
-        response.payload = ipc::VisionConfiguration{
+        ipc::VisionConfiguration vision{
             vector_string(value, "ocr_manifest"), vector_string(value, "active_manifest"),
             vector_boolean(value, "supported"), vector_boolean(value, "running"),
             vector_boolean(value, "restart_required")};
+        if (value.find("temporal_motion")) {
+            vision.temporal_motion = vector_boolean(value, "temporal_motion");
+            vision.active_temporal_motion = vector_boolean(value, "active_temporal_motion");
+            vision.temporal_motion_supported = vector_boolean(value, "temporal_motion_supported");
+        }
+        response.payload = std::move(vision);
     } else if (kind == "model-configuration") {
         response.payload =
             ipc::ModelConfiguration{vector_string(value, "settings"),
@@ -1237,6 +1247,7 @@ ipc::Response response_from_vector(const mira::JsonValue &vector) {
         view.definition_json = mira::to_json_string(vector_member(value, "definition"));
         response.payload = std::move(view);
     } else if (kind == "workflow-recovery") {
+        const auto *attempt = value.find("attempt_id");
         response.payload = ipc::WorkflowRecoveryStatus{
             vector_string(value, "run_id"),
             vector_string(value, "action"),
@@ -1249,7 +1260,8 @@ ipc::Response response_from_vector(const mira::JsonValue &vector) {
             vector_string(value, "patch_id"),
             vector_string(value, "model_request_id"),
             vector_string(value, "lesson_id"),
-            vector_string(value, "lesson_digest")};
+            vector_string(value, "lesson_digest"),
+            attempt ? vector_string(value, "attempt_id") : std::string{}};
     } else if (kind == "workflow-experience-draft") {
         response.payload =
             ipc::WorkflowExperienceDraft{vector_string(value, "source_run_id"),

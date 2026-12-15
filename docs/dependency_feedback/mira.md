@@ -88,28 +88,31 @@
 
 | 编号 | 主题 | 类型/分级 | 状态 | 本轮证据 | 上游 |
 | --- | --- | --- | --- | --- | --- |
-| MIRA-20261112-002 | Workflow 恢复的 provider/future 异常结算与关停 | P2：恢复异常生命周期缺口 | Open | provider 故障注入导致 future.get 穿透并在析构阶段 abort；Adapter 临时边界防护 | 本地登记，未发送 |
-| MIRA-20261112-003 | 异步恢复 wait 返回旧缓存，无法可靠关联新尝试 | P2：多轮恢复接线缺口 | Open | 第二轮先返回旧 ordinal，游标过滤后仍等不到次数耗尽的新回执 | 本地登记，未发送；Host 单 Run 限一次 |
-| MIRA-20261112-001 | 持久视觉记忆的总量准入与部分写入恢复 | P2：产品长期存储接线缺口 | Open（SQLite 元数据已补） | 单字节工件正文上限下反复擦除，目录元数据仍增长；公开接口无统一预留/盘点 | 本地登记，未发送；扩展既有 MIRA-20261027-001 / M31 |
-| MIRA-20261111-001 | 普通 Agent 执行事实到成功轨迹的公开提取 | P2：经验生成接线缺口 | Open | 当前 Run 捕获可用；普通历史提取仍为上游 DEC-038 未实现方向 | 本地登记，未发送 |
+| MIRA-20261119-002 | 会话词法检索不识别中文词项 | P2：多语言召回缺口 | Open | 现用 pin 的词法腿只识别 ASCII；Mirage 在会话适配层补充有界中文词项 | 本地登记，待上游提供等价分词 |
+| MIRA-20261119-001 | 会话召回的原生角色前置与工作槽回收 | P2：记忆产品接线缺口 | Open（部分消费） | 原生角色前置已在 Linux 对话与桌面 Agent 验收；常驻 MemoryAgentService owner 待接入 | [Mira PR #132](https://github.com/Linductor-alkaid/mira/pull/132)；[M15-26](../plans/m15-supervised-rpa-experience.md) |
+| MIRA-20261112-002 | Workflow 恢复的 provider/future 异常结算与关停 | P2：恢复异常生命周期缺口 | Resolved（Linux 消费） | 移除临时 provider 包装；pin a70f10a 的异常结算、诊断和关停通过 Host/IPC 回归 | [Mira PR #132](https://github.com/Linductor-alkaid/mira/pull/132)；[M15-26](../plans/m15-supervised-rpa-experience.md) |
+| MIRA-20261112-003 | 异步恢复 wait 返回旧缓存，无法可靠关联新尝试 | P2：多轮恢复接线缺口 | Resolved（Linux 消费） | 使用上游 attempt_id 关联接纳、超时再试和预算耗尽，旧 IPC 编码保持兼容 | [Mira PR #132](https://github.com/Linductor-alkaid/mira/pull/132)；[M15-26](../plans/m15-supervised-rpa-experience.md) |
+| MIRA-20261112-001 | 持久视觉记忆的总量准入与部分写入恢复 | P2：产品长期存储接线缺口 | Open（部分消费） | 独占工件目录和事件日志上限通过视觉持久夹具；跨存储预留、共享引用及归档由 M31 跟踪 | [Mira PR #132](https://github.com/Linductor-alkaid/mira/pull/132)；[M15-26](../plans/m15-supervised-rpa-experience.md) |
+| MIRA-20261111-001 | 普通 Agent 执行事实到成功轨迹的公开提取 | P2：经验生成接线缺口 | Open（上游 API 已交付） | pin 提供 ConversationLoop 轨迹入口；Mirage 一般历史尚缺同一操作的获准实参和验证事件 | [Mira PR #132](https://github.com/Linductor-alkaid/mira/pull/132)；[M15-26](../plans/m15-supervised-rpa-experience.md) |
 | MIRA-20261015-002 | ConversationLoop 缺少不按累计步骤/工具次数终止的模式 | P1：长程任务循环能力缺口 | Resolved | a29374a 消费契约：1,025 轮/1,024 工具；干净 Debug 82/82，ASAN/UBSAN 各 5/5 | [Mira PR #99](https://github.com/Linductor-alkaid/mira/pull/99) 已合并；[升级 PR #97](https://github.com/Linductor-alkaid/mirage/pull/97)、[接线 PR #103](https://github.com/Linductor-alkaid/mirage/pull/103) |
-| MIRA-20260922-001 | Executor MinGW POSIX native_handle转换 | 构建缺陷 | Open | 最小编译复现同类错误 | [#75](https://github.com/Linductor-alkaid/mira/issues/75)，已提交 |
+| MIRA-20260922-001 | Executor MinGW POSIX native_handle转换 | 构建缺陷 | Resolved（上游构建范围） | 当前 pin 的 Kairo `10e870bcb94b` 通过 MinGW-w64 GCC 13 POSIX 构建 | [#75](https://github.com/Linductor-alkaid/mira/issues/75) 已关闭；完整 Mirage Windows 构建另验 |
 | MIRA-20260927-001 | 同digest草稿遮蔽已验证workflow记录 | 版本语义缺陷 | Resolved | 公共版本API离线复现 | [#74](https://github.com/Linductor-alkaid/mira/issues/74)，已提交 |
 | MIRA-20261004-001 | 无屏幕通用harness与规范工具回填入口 | P2：harness边界结构性缺口 | Resolved | 无屏幕环境在模型路由前失败；核对输入契约 | [#73](https://github.com/Linductor-alkaid/mira/issues/73)，已提交 |
 | MIRA-20261004-002 | OpenSSL ClientHello缺少SNI | 传输缺陷 | Resolved | socketpair捕获真实adapter ClientHello，无server_name | [#72](https://github.com/Linductor-alkaid/mira/issues/72)，已提交 |
 | MIRA-20261008-001 | Responses/Chat Completions方言丢弃思考输出 | P2：方言能力缺口 | Resolved | 双服务在线对照 + 升级后真机复验（chat-completions 1059字符思考可见，Messages回归正常） | [#83](https://github.com/Linductor-alkaid/mira/issues/83)，PR[#84](https://github.com/Linductor-alkaid/mira/pull/84)已合并 |
-| MIRA-20261008-002 | core_contracts纳秒转换触发-Wuseless-cast | 构建摩擦 | Open | GCC/libstdc++全量消费TU复现useless_cast错误 | 未提交 |
+| MIRA-20261008-002 | core_contracts纳秒转换触发-Wuseless-cast | 构建摩擦 | Resolved（GCC 消费） | pin a70f10a 公共头通过 -Wuseless-cast -Werror | [Mira PR #132](https://github.com/Linductor-alkaid/mira/pull/132)；[M15-26](../plans/m15-supervised-rpa-experience.md) |
 | MIRA-20261009-001 | ConversationLoop 工具产生图片的逐轮结构化输入入口 | P2：多模态工具接入能力缺口 | Resolved | 授权消费 698fc77；三方言 fixture、MiniMax 截图工具在线识图 2/2（Linux 合成图） | [#85](https://github.com/Linductor-alkaid/mira/issues/85)，[PR#86](https://github.com/Linductor-alkaid/mira/pull/86) |
 | MIRA-20261009-002 | Messages SSE 解析器对 max_tokens 截断流 fail-closed | P1：真实供应商截断流不可解码 | Resolved | 真实 MiniMax 抓流复现；PR#87 合并后 pin 消费 c75378b，mira 105/105 + Mirage 全量回归 + 真实抓流 4/4 解码为 Incomplete 终态 | [PR#87](https://github.com/Linductor-alkaid/mira/pull/87)，已合并 |
 | MIRA-20261012-001 | 网络阶段超时被标记不可重试，单次停滞判死整轮 | P2：传输错误分类与重试语义缺口 | Resolved | 真实会话复现（DeepSeek 单轮 turn 失败）；上游 CI 24/24 + 本地 mira 105/105；pin 消费 57c3062 后 mirage 71/71 全量 + 集成 356 checks 行为复验 | [PR#88](https://github.com/Linductor-alkaid/mira/pull/88)，已合并 |
 | MIRA-20261014-004 | 无公开实时思考分类预览入口 | P2：呈现能力缺口 | Resolved | 独立 thinking sink；三方言分片、取消重试与 Runtime/IPC fixture 复验 | [PR#94](https://github.com/Linductor-alkaid/mira/pull/94)，授权消费合并提交22d9577 |
 | MIRA-20261014-005 | ConversationLoop 供给缝无跨轮输入复用身份标注入口 | P2：多轮上下文成本缺口 | Resolved | PR#95 授权合并 9e7b729；Mirage 随 pin 消费跨轮计数并复验 fixture；真实会话对照待真实 provider 补跑 | [PR#95](https://github.com/Linductor-alkaid/mira/pull/95)，已合并 |
-| MIRA-20261013-001 | `Result<T>::value()` 对 error 态 UB 解引用 | P2：公开 API 防线缺口 | Open | 非法 JSON `.value()` 触发 SIGSEGV 且无符号栈（DEC-085 测试现场）；详见详细条目 | 未提交（待维护者评估） |
-| MIRA-20261016-001 | 语义相似度计算能力（M10 记忆系统前瞻确认） | P3：前瞻能力确认 | Accepted（部分交付） | pin 68a8bf1 已有 embedding 生产者/索引修复与向量召回契约；模型供给、质量与产品接线未验收 | 上游 [PR#103](https://github.com/Linductor-alkaid/mira/pull/103)，无需重复提报已有契约 |
-| MIRA-20261027-001 | 统一输入下的会话/任务/上下文/记忆完整编排 | P3：前瞻演进提案，非线上故障 | Accepted（部分交付） | 上游 M28（PR#112/113）随 pin be44e36 交付主体级输入接纳与最小路由闭环（interaction_coordinator，M29/M30/M31 仅范围边界）；Mirage 未接线，后续评估 | [mira#111](https://github.com/Linductor-alkaid/mira/issues/111)、[PR#112](https://github.com/Linductor-alkaid/mira/pull/112)/[113](https://github.com/Linductor-alkaid/mira/pull/113)，[反馈计划](../plans/agent-memory-upstream-feedback-20261027.md) |
+| MIRA-20261012-002 | ProviderCircuit 冷却失效 | P2：故障恢复缺口 | Resolved（上游交付） | pin a70f10a 直接消费 Mira 单探针熔断与 fallback；真实供应商恢复待环境验证 | [Mira PR #132](https://github.com/Linductor-alkaid/mira/pull/132)；[M15-26](../plans/m15-supervised-rpa-experience.md) |
+| MIRA-20261013-001 | `Result<T>::value()` 对 error 态 UB 解引用 | P2：公开 API 防线缺口 | Resolved（上游交付） | pin a70f10a 非活动分支确定抛出 std::bad_optional_access | [Mira PR #132](https://github.com/Linductor-alkaid/mira/pull/132)；[M15-26](../plans/m15-supervised-rpa-experience.md) |
+| MIRA-20261016-001 | 语义相似度计算能力（M10 记忆系统前瞻确认） | P3：前瞻能力确认 | Accepted（上游能力可用） | pin `39db9bc` 提供 embedding 装配、索引修复与混合检索；真实模型、质量与产品接线待验收 | [PR#128](https://github.com/Linductor-alkaid/mira/pull/128)、[PR#129](https://github.com/Linductor-alkaid/mira/pull/129) |
+| MIRA-20261027-001 | 统一输入下的会话/任务/上下文/记忆完整编排 | P3：前瞻演进提案，非线上故障 | Accepted（部分交付） | 当前 pin 有 M28/M29 和 M30 的记忆生命周期；M31 跨存储治理及 Mirage 主体交互接线继续开放 | [mira#111](https://github.com/Linductor-alkaid/mira/issues/111)，[反馈计划](../plans/agent-memory-upstream-feedback-20261027.md) |
 | MIRA-20261016-002 | 会话循环对 provider error 与输出截断的韧性/续写语义（DEC-085 系列） | P1：真实会话整轮失败 | Resolved（追记） | PR#91（error 分类入恢复白名单）/PR#92（截断恢复反馈差异化）/PR#93（有界输出续写）均已授权合并并随 pin 消费复验；见 [DEC-085](../decisions/DEC-085-session-loop-resilience-and-tool-failure-handling.md) | [PR#91](https://github.com/Linductor-alkaid/mira/pull/91)/[92](https://github.com/Linductor-alkaid/mira/pull/92)/[93](https://github.com/Linductor-alkaid/mira/pull/93)，已合并 |
 | MIRA-20261016-003 | kairo 0.7.0 延期能力：QoS 标注与 AdaptiveScheduler 触发条件未到期 | P3：分层采用延期能力 | Open | 上游 DEC-054 分层采用；v0.7.4（随 pin be44e36）交付 keyed admission/TaskResult/CpuGpuTask/空 cpu_affinity 自由调度，QoS 与 AdaptiveScheduler 仍延期；见 [审计](../supply-chain/mira-kairo-070-20261013.md)、[2026-11-11 审计](../supply-chain/mira-upstream-sync-20261111.md) | [PR#89](https://github.com/Linductor-alkaid/mira/pull/89) 已合并（延期部分未交付）；[PR#127](https://github.com/Linductor-alkaid/mira/pull/127) 收敛 v0.7.4（延期项仍未交付） |
-| MIRA-20261016-004 | 观察管线无 RGBA→PNG 转码缝，host 自理编码 | P2：多模态供给依赖自研编解码 | Open | `observation.hpp` 明示 host 负责 RGBA→PNG；Mirage 以 `desktop_png.cpp` 手写 DEFLATE/PNG 承载（integration 边界内） | 未提交 |
+| MIRA-20261016-004 | 观察管线无 RGBA→PNG 转码缝，host 自理编码 | P2：多模态供给依赖自研编解码 | Open（Linux 已消费） | Linux 已使用 Mira PNG，独立解码和 DEB 通过；Windows 保留兼容编码待目标包验收 | [Mira PR #132](https://github.com/Linductor-alkaid/mira/pull/132)；[M15-26](../plans/m15-supervised-rpa-experience.md) |
 | MIRA-20261022-001 | ConversationLoop 终态截断原因缺少结构化表达 | P2：可观测性缺口 | Resolved（Linux 消费范围） | 68a8bf1，terminal_incomplete_reason 替代文本锚点；结果/事件与消费回归见[审计](../supply-chain/mira-upstream-sync-20261025.md) | [PR#108](https://github.com/Linductor-alkaid/mira/pull/108)/[109](https://github.com/Linductor-alkaid/mira/pull/109) |
 
 <a id="mira-20261009-001"></a>
@@ -608,6 +611,10 @@ SqliteMemoryStore 支持向量查询、缺失向量降级、内容变更失效�
 代替上游召回面。此次不引入 embedding 运行时、不启用产品记忆；真实模型的
 召回质量/资源预算与 M10 接线仍未验收，不能标为 Resolved。
 负责人 Mirage 维护者；补跑条件：M10 设计冻结、选定获准模型与标注数据集。
+
+2026-11-19 复核：pin `39db9bc` 纳入生产者身份、OpenAI 兼容 embedding/rerank 适配、
+RRF 与 `wire_hybrid_retrieval`。宿主负责配置、repair 触发和 Layer 2 调用时机，
+产品质量与启用状态继续开放。见[升级审计](../supply-chain/mira-upstream-sync-20261119.md)。
 
 <a id="mira-20261027-001"></a>
 
@@ -1109,9 +1116,10 @@ Failed + MaxOutputTokens，删除 summary 锚点；其它原因不误报 output_
   接口，输入为有权限的 Task/Session 事件范围，输出已存在的 `WorkflowTrajectory`
   候选及来源事件/验证证据、缺失/截断/不支持原因。相同事实前缀确定性重建，失败、
   取消、中间态、迟到结果不能被提升为成功，模型生成解释保留派生标记。
-- 延期影响与临时处置：M15-03 保持未实现；只接已交付 Run 编译接口，不私建通用
-  Trace、不修改第三方、不补造历史。不新增线程、队列或调度器。没有需要未来删除
-  的临时编译器；上游交付后直接装配公开提取接口。
+- 延期影响与当前接线：M15-03 的通用提取仍开放，在 Mira `2c42627` 复核公开边界。
+  [DEC-156](../decisions/DEC-156-agent-task-experience.md) 只读 Mirage 已有的应用
+  运行验证，在产品 Adapter 内通过 Mira 公开编译器产生一个独立应用步骤。通用事件
+  投影、旧历史补采和多步骤轨迹仍等待公开接口。无临时编译器、依赖修改、队列或线程。
 - 可验收结果：同任务配对工具执行/验证产生带来源候选；多任务混合、前缀缺失、
   截断、未知工具、失败/取消、重放及迟到结果返回明确结果；回放零副作用，预算、
   执行中取消、接纳拒绝、超时、shutdown 可观察。Mirage 在获准 pin 消费后以真实
@@ -1166,6 +1174,11 @@ SQLite 增量修复，视觉工件、EventStore 和跨层恢复/清理仍 Open�
   已删证据不复活。负责人 Mira/Mirage 维护者，待上游公开实现与授权升级后补跑。
   本地登记不代表上游已接受/排期。
 
+2026-11-19 复核：Mira [PR #131](https://github.com/Linductor-alkaid/mira/pull/131)
+保留独占数据库/WAL/SHM/回滚日志总量准入与容量快照，主线编号为 DEC-116。
+当前 pin 已接收 SQLite 元数据能力，长期工件跨存储准入、孤儿恢复和共享引用回收仍跟踪本条。
+见[升级审计](../supply-chain/mira-upstream-sync-20261119.md)。
+
 <a id="mira-20261112-002"></a>
 
 ## MIRA-20261112-002：Workflow 恢复的异常结算与关停
@@ -1218,3 +1231,73 @@ SQLite 增量修复，视觉工件、EventStore 和跨层恢复/清理仍 Open�
 - 验收/移除限制条件：同 Run 连续异步尝试、第二轮阻塞/完成/预算耗尽/拒绝、迟到结果、
   重复通知/关闭，查询必须返回对应 ordinal/attempt 而非旧缓存；上游交付并授权升级后
   再开放 Host 多轮配置。负责人 Mira/Mirage 维护者；不代表上游接受/排期。
+
+
+<a id="mira-20261119-001"></a>
+
+## MIRA-20261119-001 会话召回的原生角色前置与工作槽回收
+
+状态 Open，2026-11-19，负责人 Mira/Mirage 维护者。关联 DEC-157 和 MIRA-20261027-001。
+证据为 Mira pin `39db9bc` 的 `model_context_admission.hpp`、`conversation_loop.hpp`、
+`memory_agent.hpp`，以及对应 API 文档和测试。
+
+- 原生角色排序。构造 `[System, 当前 User]` 并提供 `context_items_from_candidate`
+  生成的 `[旧 User, 旧 Assistant]`，`admit_model_request` 保留原始输入且只在末尾
+  追加可选候选，模型收到 `[System, 当前 User, 旧 User, 旧 Assistant]`。
+  ConversationLoop 的 history_transformer 首次空 tool replay 时不调用，input supplier
+  将内容装入当前 User 消息，因此不能在当前 User 前装配闭合的原生历史。
+  期望按公开、受 Layer 0 裁决的入口明确历史插入点，保持当前用户消息与在途 tool 群组
+  的顺序与配对。验收覆盖首轮和后续工具轮，并核对 Chat Completions、Responses、
+  Messages 的最终角色顺序、预算降级和完整请求摘要。
+- 工作槽回收。以 `MemoryAgentConfig::max_works=1` 初始化，同主体绑定任务 A 后
+  `retire(A)` 或 `revoke(A)`，再 `reap()` 并 bind 新任务 B，容量仍拒绝。
+  `retire` 保留显式 Record 窗口，`reap` 只释放作业，`works` 在 `close()`
+  才清空。以当前 pin 的 SQLite Store 和 MemoryEventStore 离线运行微配额序列，第二次
+  bind 确认返回 `ResourceExhausted`。期望公开完成结算/撤权后释放绑定的边界，保留 revision、迟到回执和 scope
+  删除屏障。验收在微配额下持续完成超过 `max_works` 的不同 Task ID，旧任务仍拒绝
+  供给和写入，且新任务可接纳，覆盖缓存、取消与有界关闭。
+
+Mirage 在单一 ModelLayer 适配边界经 Mira 检索和 Gateway 供给带标记的旧会话文本，
+保持短会话体验及工具协议。切换原生角色顺序和长期 MemoryAgentService 产品生命周期
+待上述公开入口及兼容验证，无需自建常驻记忆调度器。
+
+## 2026-11-19 Mira 开放项复核
+
+Mirage 工作树 gitlink、`dependencies.lock.json` 及 Mira 远端 `master` 均为
+`39db9bc63adb27282c36a6a6cc1b25f476632926`。上表为本轮状态，条目正文保留首次
+复现环境。改动在基于该提交的 Mira 分支完成，再提交 [Mira PR #132](https://github.com/Linductor-alkaid/mira/pull/132)。
+上游 Linux GCC Release 开启可选 PNG 适配器，全量 CTest 195/195，格式、文档、
+依赖、平台边界和架构门禁通过。旧 MinGW 缺口的 pinned Kairo 目标复跑通过。
+新分支的工件与事件存储、记忆代理与上下文准入、轨迹和恢复六个翻译单元也通过
+MinGW POSIX 交叉编译。本机未运行 Windows 产品测试；上游平台门禁由 PR 跟踪。
+
+Mirage 维护者在 PR 合并与 pin 同步后，按以下边界验收产品消费。
+
+| 消费点 | 复用与验收 |
+| --- | --- |
+| [ModelLayer](../../integration/mira/src/model_layer.cpp) | 原生角色历史替换同一历史的文本前置；保持桌面工具群组、缓存和会话隔离。Runtime Service 获得长期记忆 owner 后用已排空工作释放替代累积绑定。 |
+| [恢复模型适配](../../integration/mira/src/workflow_recovery_model.cpp)和[恢复控制](../../runtime/service/src/workflow_recovery_control.cpp) | 按 attempt handle 结算；复验 provider 异常、连续恢复和关停后收掉多轮回执限制及重合异常防护。产品仍裁决恢复权限和触发条件。 |
+| [桌面 PNG](../../integration/mira/src/desktop_png.cpp) | 核对 Linux/Windows 构建与打包依赖和三方言供图后，用共享编码器替换 DEFLATE/PNG 实现。产品保留帧选择、裁剪、脱敏与工件写入。 |
+| [普通任务经验](../../integration/mira/src/agent_task_experience.cpp) | 有获准实参和真实验证事件的会话接 Mira 轨迹入口与编译器。缺证据的历史继续报不可提取，产品保留审阅。 |
+| [视觉记忆写入](../../integration/mira/src/visual_memory_write.cpp) | 接入独占目录和事件日志的字节准入，复验重开时提交状态。跨存储引用保护、回收及完整归档继续由 M31 跟踪。 |
+
+QoS 标注与 AdaptiveScheduler 按既有采用条件跟踪。混合检索和 embedding 使用当前 pin 的
+公开接口，真实模型配置、质量与统一交互端到端仍待 Mirage 验收。
+
+<a id="mira-20261119-002"></a>
+
+## MIRA-20261119-002：会话词法检索不识别中文词项
+
+- 状态 Open，本地登记。负责人 Mira/Mirage 维护者。关联 M15-25 和 DEC-157。
+- 已核对 pin `39db9bc` 的 `mira/context_retrieval.hpp`、Context API、M17 检索测试与
+  `InMemoryContextIndex::retrieve`。其词法腿仅识别 ASCII 字母、数字与下划线。
+  SQLite `unicode61` 属于另一套持久记录后端，连续中文也不会被切成可匹配的相邻词项。
+- 复现：用有界会话资产「火星任务的发射窗口」查询「再查一下火星任务」，无向量时
+  词法覆盖为零，中文主题切换不能召回曾讨论的相关轮次。
+- 期望：Mira 公共检索实现对 UTF-8 的中文连续文本提供可重现、有预算的词法匹配；
+  核对同一主题共享词项、无共同词项、混合中英文、非法输入、预算、作用域隔离及
+  原始片段的无损回流。获得已验证的 embedding 时继续复用混合检索。
+- 临时方案：`integration/mira/src/dialog_history.cpp` 在一个会话适配边界对当前查询
+  和历史投影补充有限汉字词项。临时词项与投影随本轮释放，排序、内容门禁和预算继续
+  使用 pinned Mira。分词近似将近义词识别留给语义召回。上游支持同等中文词法行为并
+  经 Mirage 话题切换回归后，移除本地补充投影。

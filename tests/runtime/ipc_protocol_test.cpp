@@ -60,6 +60,32 @@ void scenario_workflow_learning_status() {
     }
 }
 
+void scenario_agent_experience_lookup() {
+    const std::string turn_id(32, '1');
+    const auto request =
+        ipc::decode_request(ipc::encode_request(1, ipc::WorkflowLearningStatusRequest{turn_id}));
+    const auto *lookup = std::get_if<ipc::WorkflowLearningStatusRequest>(&request.body);
+    MIRAGE_CHECK(request.ok && lookup && lookup->experience_turn_id == turn_id);
+    MIRAGE_CHECK(
+        !ipc::decode_request(ipc::encode_request(1, ipc::WorkflowLearningStatusRequest{"invalid"}))
+             .ok);
+    ipc::Response response;
+    response.id = 1;
+    response.ok = true;
+    const std::string metadata =
+        R"({"type":"mirage.agent.task.v1","outcome":"completed",)"
+        R"("turn_id":"11111111111111111111111111111111","session_id":"22222222222222222222222222222222",)"
+        R"("task_id":"33333333333333333333333333333333","settlement_event_id":"44444444444444444444444444444444",)"
+        R"("goal_digest":"0000000000000000000000000000000000000000000000000000000000000000","model_steps":2,"tool_calls":1})";
+    response.payload = ipc::WorkflowLearningStatus{true, 100, 1ULL << 20, 65536, 200, metadata};
+    const auto decoded = ipc::decode_response(ipc::encode_response(response));
+    const auto *status = std::get_if<ipc::WorkflowLearningStatus>(&decoded.response.payload);
+    MIRAGE_CHECK(decoded.ok && status && !status->agent_experience_json.empty());
+    std::get<ipc::WorkflowLearningStatus>(response.payload).agent_experience_json =
+        R"({"type":"wrong"})";
+    MIRAGE_CHECK(!ipc::decode_response(ipc::encode_response(response)).ok);
+}
+
 void scenario_workflow_recovery() {
     const std::string run_id(32, '1');
     for (const std::string action : {"start", "status", "cancel", "lesson"}) {
@@ -140,6 +166,24 @@ void scenario_workflow_recovery() {
     status.lesson_digest = std::string(64, 'a');
     response.payload = status;
     MIRAGE_CHECK(ipc::decode_response(ipc::encode_response(response)).ok);
+    status = {};
+    status.run_id = run_id;
+    status.action = "start";
+    status.attempt_id = std::string(32, 'a');
+    response.payload = status;
+    const auto start = ipc::decode_response(ipc::encode_response(response));
+    const auto *receipt = std::get_if<ipc::WorkflowRecoveryStatus>(&start.response.payload);
+    MIRAGE_CHECK(start.ok && receipt && receipt->attempt_id == status.attempt_id);
+    status.action = "status";
+    status.settled = true;
+    status.ordinal = 2;
+    status.workflow_id = std::string(32, '2');
+    status.outcome = "deferred-to-host";
+    response.payload = status;
+    MIRAGE_CHECK(ipc::decode_response(ipc::encode_response(response)).ok);
+    status.attempt_id = "bad";
+    response.payload = status;
+    MIRAGE_CHECK(!ipc::decode_response(ipc::encode_response(response)).ok);
 }
 
 // --- framing ----------------------------------------------------------------
@@ -1475,9 +1519,25 @@ void scenario_vision_configuration() {
         ipc::encode_request(2, ipc::SetVisionRequest{"/tmp/visual resources/a.json"}));
     MIRAGE_CHECK(request.ok && std::get<ipc::SetVisionRequest>(request.body).ocr_manifest ==
                                    "/tmp/visual resources/a.json");
+    MIRAGE_CHECK(request.ok && !std::get<ipc::SetVisionRequest>(request.body).temporal_motion);
+    for (const bool enabled : {false, true}) {
+        const auto toggle =
+            ipc::decode_request(ipc::encode_request(4, ipc::SetVisionRequest{"", enabled}));
+        MIRAGE_CHECK(toggle.ok &&
+                     std::get<ipc::SetVisionRequest>(toggle.body).temporal_motion == enabled);
+        const auto preference = ipc::decode_request(
+            ipc::encode_request(5, ipc::SetVisionRequest{std::nullopt, enabled}));
+        MIRAGE_CHECK(preference.ok &&
+                     !std::get<ipc::SetVisionRequest>(preference.body).ocr_manifest &&
+                     std::get<ipc::SetVisionRequest>(preference.body).temporal_motion == enabled);
+    }
     for (const auto *bad :
          {R"({"id":1,"op":"vision.set"})", R"({"id":1,"op":"vision.set","ocr_manifest":1})",
-          R"({"id":1,"op":"vision.set","ocr_manifest":"/a\u0000b"})"})
+          R"({"id":1,"op":"vision.set","ocr_manifest":null,"temporal_motion":false})",
+          R"({"id":1,"op":"vision.set","temporal_motion":null})",
+          R"({"id":1,"op":"vision.set","ocr_manifest":"/a\u0000b"})",
+          R"({"id":1,"op":"vision.set","ocr_manifest":"","temporal_motion":null})",
+          R"({"id":1,"op":"vision.set","ocr_manifest":"","temporal_motion":"true"})"})
         MIRAGE_CHECK(!ipc::decode_request(bad).ok);
     MIRAGE_CHECK(
         !ipc::decode_request(ipc::encode_request(3, ipc::SetVisionRequest{std::string(4097, 'a')}))
@@ -1490,6 +1550,17 @@ void scenario_vision_configuration() {
     const auto decoded = ipc::decode_response(encoded);
     MIRAGE_CHECK(decoded.ok);
     MIRAGE_CHECK(decoded.ok && ipc::encode_response(decoded.response) == encoded);
+    MIRAGE_CHECK(decoded.ok &&
+                 !std::get<ipc::VisionConfiguration>(decoded.response.payload).temporal_motion);
+    response.payload = ipc::VisionConfiguration{"", "", true, false, true, true, false, true};
+    const auto configured = ipc::decode_response(ipc::encode_response(response));
+    MIRAGE_CHECK(configured.ok &&
+                 std::get<ipc::VisionConfiguration>(configured.response.payload).temporal_motion ==
+                     true);
+    MIRAGE_CHECK(
+        !ipc::decode_response(
+             R"({"id":1,"ok":true,"vision_manifest":"","active_manifest":"","vision_supported":true,"vision_running":false,"restart_required":false,"temporal_motion":true})")
+             .ok);
     response.payload = ipc::VisionConfiguration{"", "", false, false, false};
     MIRAGE_CHECK(ipc::decode_response(ipc::encode_response(response)).ok);
     response.payload = ipc::VisionConfiguration{std::string(4097, 'a'), "", false, false, false};
@@ -1706,6 +1777,7 @@ int main() {
     run_scenario("framing_round_trip", scenario_framing_round_trip);
     run_scenario("workflow_recovery", scenario_workflow_recovery);
     run_scenario("workflow_learning_status", scenario_workflow_learning_status);
+    run_scenario("agent_experience_lookup", scenario_agent_experience_lookup);
     run_scenario("framing_little_endian_header", scenario_framing_little_endian_header);
     run_scenario("framing_empty_payload", scenario_framing_empty_payload);
     run_scenario("framing_partial_feeds", scenario_framing_partial_feeds);

@@ -57,6 +57,8 @@ def session(args):
         raise TimeoutError('private product acceptance condition')
 
     def command(*args_):
+        if args_ and args_[0]=='start' and '--no-tray' not in args_:
+            args_=(args_[0], '--tray', str(args.build/'apps/tray/mirage-tray'), '--shell', str(args.build/'apps/native/mirage-native'), *args_[1:])
         return subprocess.run([str(args.build / 'apps/mirage'), *args_], env=env, capture_output=True, text=True, timeout=25)
 
     try:
@@ -191,16 +193,17 @@ def session(args):
         click(100, 282)
         time.sleep(.8)
         capture('settings-disabled-light')
-        # Content column starts at x=320 at this size; form path row y=242.
-        click(470, 243)
-        key('a', ctrl=True)
-        type_ascii(str(args.manifest))
-        time.sleep(.3)
-        click(490, 334)
-        config = wait_value(lambda: wire.call('vision.get'), lambda c: c['vision_manifest'] == str(args.manifest))
-        check('native save persists without hot pipeline changes', config['restart_required'] and config['vision_running'] == args.bundled_default)
+        # DEC-153: resource setup is internal. Native preference interactions have
+        # their own temporal_settings_acceptance driver; this driver tests OCR/tool wiring.
+        if args.bundled_default:
+            wire.call('vision.set', temporal_motion=False)
+        else:
+            wire.call('vision.set', ocr_manifest=str(args.manifest))
+        config = wire.call('vision.get')
+        check('settings save preserves actual pipeline', config['vision_running'] == args.bundled_default and
+              config['restart_required'] == (not args.bundled_default))
         saved = json.loads(settings_path.read_text())
-        check('native save preserves model configuration', all(saved['model'].get(k, False if isinstance(v, bool) else '') == v for k, v in initial['model'].items()))
+        check('settings save preserves model configuration', all(saved['model'].get(k, False if isinstance(v, bool) else '') == v for k, v in initial['model'].items()))
         capture('settings-saved-light')
         wire.call('product.control', action='quit', exit_epoch=0)
         wire.sock.close()
@@ -283,33 +286,48 @@ def session(args):
             check('real native conversation invokes OCR and mark', all(any(p.get('name') == name and p.get('status') == 'complete' for p in tools) for name in ('desktop.vision.ocr', 'desktop.vision.mark')))
             check('read-only task issues no desktop mutations', not any(p.get('name') in ('desktop.vision.click', 'desktop.vision.scroll', 'desktop.vision.drag') or p.get('name', '').startswith('desktop.input.') for p in tools))
             results['native_turn'] = dict(status=turn['status'], tools=[dict(name=p['name'], status=p['status']) for p in tools])
-        wire.call('vision.set', ocr_manifest='')
-        check('clearing manifest waits for restart', wire.call('vision.get')['restart_required'])
-        wire.call('product.control', action='quit', exit_epoch=0)
-        wire.sock.close()
-        wire = None
-        wait_value(lambda: Path(endpoint).exists(), lambda x: not x)
-        for old_child in children[-2:]:
-            old_child.wait(timeout=10)
-        wire, owner = launch(args.manifest)
-        config = wire.call('vision.get')
-        check('explicit launcher override forwarded despite saved disable', config['vision_running'] and config['active_manifest'] == str(args.manifest) and config['vision_manifest'] == '' and config['restart_required'])
-        wire.call('product.control', action='quit', exit_epoch=0)
-        wire.sock.close()
-        wire = None
-        wait_value(lambda: Path(endpoint).exists(), lambda x: not x)
-        for old_child in children[-2:]:
-            old_child.wait(timeout=10)
-        bad = json.loads(settings_path.read_text())
-        bad['vision'] = {'ocr_manifest': '/tmp/mirage-nonexistent-resource.json'}
-        settings_path.write_text(json.dumps(bad))
-        check('invalid persisted resource refuses startup', command('start', '--wait', '5').returncode == 1)
-        wire, owner = launch('')
-        config = wire.call('vision.get')
-        check('empty startup override recovers settings access', not config['vision_running'] and config['active_manifest'] == '' and config['restart_required'])
-        wire.call('vision.set', ocr_manifest='')
-        check('recovery can persist disabled OCR', not wire.call('vision.get')['restart_required'])
-        wire.call('product.control', action='quit', exit_epoch=0)
+        if args.bundled_default:
+            wire.call('product.control', action='quit', exit_epoch=0)
+            wire.sock.close()
+            wire = None
+            wait_value(lambda: not Path(endpoint).exists())
+            bad = json.loads(settings_path.read_text())
+            bad['vision'] = {'ocr_manifest': '/tmp/mirage-nonexistent-resource.json'}
+            settings_path.write_text(json.dumps(bad))
+            wire, owner = launch()
+            config = wire.call('vision.get')
+            check('legacy custom path cannot override product assets', config['vision_running'] and
+                  config['active_manifest']==str(args.build/'share/mirage/vision/ppocrv5-mobile-v1/manifest.json') and
+                  not config['restart_required'])
+            wire.call('product.control', action='quit', exit_epoch=0)
+        else:
+            wire.call('vision.set', ocr_manifest='')
+            check('clearing manifest waits for restart', wire.call('vision.get')['restart_required'])
+            wire.call('product.control', action='quit', exit_epoch=0)
+            wire.sock.close()
+            wire = None
+            wait_value(lambda: Path(endpoint).exists(), lambda x: not x)
+            for old_child in children[-2:]:
+                old_child.wait(timeout=10)
+            wire, owner = launch(args.manifest)
+            config = wire.call('vision.get')
+            check('explicit launcher override forwarded despite saved disable', config['vision_running'] and config['active_manifest'] == str(args.manifest) and config['vision_manifest'] == '' and config['restart_required'])
+            wire.call('product.control', action='quit', exit_epoch=0)
+            wire.sock.close()
+            wire = None
+            wait_value(lambda: Path(endpoint).exists(), lambda x: not x)
+            for old_child in children[-2:]:
+                old_child.wait(timeout=10)
+            bad = json.loads(settings_path.read_text())
+            bad['vision'] = {'ocr_manifest': '/tmp/mirage-nonexistent-resource.json'}
+            settings_path.write_text(json.dumps(bad))
+            check('invalid persisted resource refuses startup', command('start', '--wait', '5').returncode == 1)
+            wire, owner = launch('')
+            config = wire.call('vision.get')
+            check('empty startup override recovers settings access', not config['vision_running'] and config['active_manifest'] == '' and config['restart_required'])
+            wire.call('vision.set', ocr_manifest='')
+            check('recovery can persist disabled OCR', not wire.call('vision.get')['restart_required'])
+            wire.call('product.control', action='quit', exit_epoch=0)
         if args.tamper_bundle:
             # Only a private install copy may be damaged; never the developer/user package.
             assert args.bundled_default and str(args.build).startswith('/tmp/mirage-bundled-installed')
@@ -370,6 +388,8 @@ def main():
             path.mkdir(mode=0o700)
             env[name] = str(path)
         env.pop('MIRAGE_NATIVE_SOCKET', None)
+        env.pop('MIRAGE_TRAY_SOCKET', None)
+        env.pop('WAYLAND_DISPLAY', None)
         env['MIRAGE_ACCEPTANCE_PRIVATE_SESSION'] = '1'
         env['LC_ALL'] = 'C.UTF-8'
         read_fd, write_fd = os.pipe()

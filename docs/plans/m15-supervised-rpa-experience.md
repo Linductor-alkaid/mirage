@@ -5,7 +5,21 @@
 > 所属计划：[Mirage 实施总计划](mirage-implementation-plan.md)
 > 前置：M5 Workflow 服务面、M7 本地知识 atom；Mira 已交付编译/学习/恢复公开能力
 > 建议发布点：经验候选/显式恢复 CLI 预览；native 入口与发布标签另验
-> 更新日期：2026-11-17
+> 更新日期：2026-12-15
+
+## M15-28 感知归属迁移
+
+按 [DEC-160](../decisions/DEC-160-agent-perception.md) 分步消费 Mira M39。
+
+- [x] 统一依赖锁和计算会话，保留平台采集和已有 worker。
+- [x] 迁移视觉事件和历史帧保留。
+- [x] 常驻租约使用 Mira 的任务注意力、事件投影、消费游标和唤醒策略。
+- [x] 只读租约接入同步完整识别的环境观察，验证同源、暂停、恢复和撤权。
+- [x] 分层异步识别核验整帧摘要，验证细微变化和原始采集时间。
+- [x] 同一模拟常驻源联验对话租约、WorldState、AgentLoop 和工作流，含动作中撤权。
+- [x] 分层识别采用 Mira 的调度决策，验证请求可触发下一帧完整识别。
+- [x] 同权重回放静态、文字变化、自动确认和显式验证，检查短时资源开销。
+- [ ] 核查时序选帧与区域策略归属，在同一模型任务中验证资源和 Token 成本。
 
 ## 目标
 
@@ -46,7 +60,7 @@ M15-11 提供同版成功多 Run 的参数归纳及审阅；M15-12 提供用户�
 - [x] `M15-02` 成功 Workflow Run -> 只读经验草稿（Completed）：Host 只透出 std
   结果，委托 Mira 捕获/编译，保留来源、有效参数和确定性 digest；拒绝不合格 Run；
   不入库、不新增动作；Debug/ASAN/UBSAN 与边界/格式检查，状态与证据同步。
-- [ ] `M15-03` 普通 Agent 历史 -> 轨迹候选（Proposed）：先推动
+- [ ] `M15-03` 普通 Agent 历史 -> 轨迹候选（In Progress，应用步骤增量见 M15-23）：推动
   [MIRA-20261111-001](../dependency_feedback/mira.md#mira-20261111-001)，冻结可重建的
   事件投影、原生任务关联、成功/缺失/截断判定和有界提取；同事实前缀同候选，未知
   工具或缺验证明确拒绝。就绪后接 Mira 公开提取接口，不私建通用 Trace。
@@ -131,6 +145,28 @@ M15-11 提供同版成功多 Run 的参数归纳及审阅；M15-12 提供用户�
   功能矩阵、能力三态和限定复核完成；准确证据见
   [目录持久化验收](../compatibility/workflow-catalog-persistence-20261117.md)。
 
+- [x] `M15-23` 普通 Agent 结算经验与应用步骤草稿（Completed，Linux 隔离服务限定增量）：
+  [DEC-156](../decisions/DEC-156-agent-task-experience.md) 将新结算元数据写入 Mira Episode，
+  对有已验证的独立应用启动/链接交接步骤写入待审草稿。复用 Mira 轨迹编译、目录提交及
+  DEC-071 重验；验证及未执行项见[验收记录](../compatibility/agent-task-experience-20261118.md)。
+
+- [x] `M15-24` 会话召回与经验写入复用（Completed，Linux 定向增量），按
+  [DEC-157](../decisions/DEC-157-mira-dialog-memory-reuse.md) 接通 Mira 分段、检索、完整请求准入
+  及结算经验的 consolidation，验证会话隔离、无重复、预算和旧记录兼容。
+
+- [x] `M15-25` 按最新用户输入动态装卸会话上下文（Completed，Linux 定向增量）。依据
+  [DEC-157](../decisions/DEC-157-mira-dialog-memory-reuse.md)，复用 Mira 统一检索会话
+  近期和较早历史。验证话题切换卸载、再次召回、中文、短追问连续性、预算、会话隔离、
+  替换已结算轮次以及普通对话和桌面 Agent 的请求装配。
+
+- [x] `M15-26` 消费 Mira PR #132（Completed，Linux 定向增量）。按
+  [DEC-158](../decisions/DEC-158-mira-host-contract-adoption.md) 同步 master pin，
+  复用原生会话回放、逐次恢复回执和可用平台的 PNG 编码。复验上下文预算与工具往返、
+  恢复故障与多次尝试、图像解码、存储准入和当前部署边界。
+
+- [x] `M15-27` 按 [DEC-159](../decisions/DEC-159-unified-conversation.md) 同步 Mira M37-12，
+  合并会话入口、移除旧字段、接入长文阅读并完成 Linux 隔离验收。
+
 ## 风险与阻塞
 
 | 风险/依赖 | 负责人 | 解除条件/处置 |
@@ -138,7 +174,7 @@ M15-11 提供同版成功多 Run 的参数归纳及审阅；M15-12 提供用户�
 | 普通 Agent 自动轨迹提取尚无公开 API | Mira/Mirage 维护者 | 本地反馈 MIRA-20261111-001；上游契约交付并授权升级后接线；M15-02 可独立推进 |
 | 旧历史可能只有文本/有界摘要，无完整动作证据 | Mirage 维护者 | 审计真实样本；缺证据返回不支持，只从具备证据的新任务开始，不补造历史 |
 | 长期视觉容量、删除与多存储一致性未冻结 | Mira/Mirage 维护者 | [MIRA-20261112-001](../dependency_feedback/mira.md#mira-20261112-001) 与 M15-04/06：公开容量/恢复契约及 DEC-119 预算/故障/擦除测试；未通过前不启用产品长期保存 |
-| 恢复 future 异常与多轮旧回执 | Mira/Mirage 维护者 | [MIRA-20261112-002](../dependency_feedback/mira.md#mira-20261112-002)/[003](../dependency_feedback/mira.md#mira-20261112-003)：单 Adapter 异常边界、单 Run 一次；上游结算/尝试身份契约修正并授权升级后移除限制；无缝模型重绑/native 仍另验，显式服务面见 M15-19 |
+| 恢复热重绑与生产环境验证 | Mirage 维护者 | M15-26 已接 Mira 异常结算和多次尝试。无缝模型重绑待保留回执/预算的生命周期契约，Windows 产品运行和真实模型测试待目标环境 |
 | 一次成功或 DryRun 被误标为可重复技能 | Mirage 维护者 | 审阅等级、实跑门禁、新引用与后条件；错误/不确定副作用禁止盲目重放 |
 | 基于尚未合并的 Mira 同步开发线 | Mirage 维护者 | 合并/重放时确认同步线进入目标分支并补回归，不能丢失所核对的 pin 基线 |
 
@@ -749,3 +785,101 @@ In Progress，Windows/故障注入/真实桌面与在线收益的补跑边界不
 本机修正回归：Debug/ASAN/UBSAN/TSAN各6/6、0skip，格式及差异检查通过；原产品
 契约未改。修正提交后继续跟进[PR #127](https://github.com/Linductor-alkaid/mirage/pull/127)
 完整CI，不以重试旧提交替代修复；前置依赖升级在PR #126独立评审。
+
+
+### 2026-11-19：M15-24 复用 Mira 会话召回与经验写入
+
+Ubuntu 24.04.5 x86-64、GCC 13.3、CMake 3.28.3，Mira pin `39db9bc`。现有服务模型
+任务内调用 Mira ConversationSegmentation、InMemoryContextIndex 和 Gateway 准入，
+无需新增 Executor 作业。普通 Agent 在现有服务串行结算路径调用 Mira Consolidator，
+沿用学习库容量、turn ID 和查询契约。
+
+```bash
+cmake --build --preset native-release -j 8 --target mirage mirage-service runtime_service_test \
+  harness_desktop_tools_test native_agent_integration_test workflow_learning_store_test \
+  workflow_recovery_service_test visual_memory_test visual_memory_write_test
+ctest --preset native-release -j 4 \
+  -R '^(runtime_service_test|native_agent_integration_test|harness_desktop_tools_test|workflow_learning_store_test|workflow_recovery_service_test|workflow_experience_cli_test|workflow_recovery_cli_test|visual_memory_test|visual_memory_write_test)$'
+```
+
+CLI/Service/测试增量构建通过，CTest 11/11（9 项测试及 2 项隔离夹具）。
+服务夹具从真实持久会话加载，验证普通对话和 Agent 召回、角色边界、会话隔离、替换、
+历史预算、禁止内容与不重复供给。学习存储夹具确认重复提交、关闭重开及冲突身份拒绝。
+全量、Windows、真实模型、长会话质量及发布期 sanitizer 由 Mirage 维护者按目标环境补验。
+常驻 MemoryAgentService 与原生角色历史前置见
+[MIRA-20261119-001](../dependency_feedback/mira.md#mira-20261119-001)。
+
+### 2026-11-19：M15-25 会话上下文动态选择
+
+Mirage 本地工作树，Ubuntu 24.04.5 x86-64、GCC 13.3、CMake 3.28.3，Mira
+`39db9bc`。复用现有 Runtime Service 的 Executor 任务和 Mira 请求准入。在正常
+`session.chat` 路径验证普通对话、桌面 Agent、从磁盘加载历史、切换中文主题卸载旧内容、
+回到原主题重新召回、短追问保留前一轮、强相关项优先、当前输入保护、内容门禁、替换
+已结算轮和会话隔离。桌面工具测试覆盖既有请求往返。
+
+```bash
+cmake --build --preset native-release -j 8 --target mirage mirage-service runtime_service_test \
+  harness_desktop_tools_test conversation_budget_test mira_host_test workflow_learning_store_test
+ctest --preset native-release -j 4 \
+  -R '^(runtime_service_test|harness_desktop_tools_test|conversation_budget_test|mira_host_test|workflow_learning_store_test)$' \
+  --output-on-failure
+```
+
+CLI、Service 和测试构建通过，CTest 7/7（含 2 个隔离夹具）。当前索引覆盖同会话最近
+40 个已结算轮次。中文词项投影待 Mira 公共词法能力替换。跨会话长期记忆、真实模型质量、
+Windows 运行及发版 sanitizer 由 Mirage 维护者在授权作用域与目标环境就绪后补验。
+
+### 2026-11-19：M15-26 同步 Mira master 并消费宿主契约
+
+Mira `a70f10a4ad5e9b4b0b83bfb6f6cba356b31214c6` 是
+[PR #132](https://github.com/Linductor-alkaid/mira/pull/132) 的合并提交。PR 与分支
+CI 共 24/24；核对合并与通过 CI 的提交代码树一致。Mirage gitlink 和依赖锁同步，
+kairo/mbedtls 等嵌套 pin 保留。工作树基于 `feat/temporal-motion-selection`。
+
+Ubuntu 24.04.5 x86-64、GCC 13.3、libpng 1.6.43，`native-release` 验证通过。
+普通对话和桌面 Agent 的过去回答以前置原生 Assistant 角色装配；动态中英文召回、
+相关性预算、工具往返和会话隔离仍通过。恢复在 Host 与 Local IPC 中验证连续
+attempt_id、超时再试、预算拒绝、provider 异常与取消。IPC golden v29 保留旧响应。
+视觉持久夹具启用新目录/事件限制，覆盖目录耗尽、日志写前拒绝、重开核对与墓碑；
+未发布事件不会推进 SQLite。CLI、Service、Native 和 Tray 构建通过。
+
+```bash
+cmake --preset native-release -DMIRAGE_FETCH_DEPENDENCIES=OFF -DMIRAGE_WITH_MIRA_PNG=ON
+cmake --build --preset native-release -j 10 --target mirage mirage-service mirage-native mirage-tray \
+  runtime_service_test workflow_recovery_host_test workflow_recovery_service_test ipc_protocol_test \
+  ipc_protocol_golden_test desktop_image_supply_test visual_memory_test visual_memory_write_test \
+  mira_memory_capacity_contract_test mira_recovery_contract_test conversation_budget_test \
+  harness_desktop_tools_test workflow_learning_host_test workflow_learning_store_test native_workflow_model_test
+ctest --preset native-release -j 5 \
+  -R '^(runtime_service_test|workflow_recovery_host_test|workflow_recovery_service_test|workflow_recovery_cli_test|ipc_protocol_test|ipc_protocol_golden_test|desktop_image_supply_test|desktop_png_decode_check|visual_memory_test|visual_memory_write_test|mira_memory_capacity_contract_test|mira_recovery_contract_test|conversation_budget_test|harness_desktop_tools_test|workflow_learning_host_test|workflow_learning_store_test|native_workflow_model_test)$' \
+  --output-on-failure
+```
+
+定向 CTest **19/19**（17 项测试和 2 个隔离夹具）。格式、公共头边界检查和 GCC
+`-Wuseless-cast -Werror` 消费头编译通过。独立 PNG 检查核对像素/Alpha/CRC，
+Linux DEB 生成后 `dpkg-deb -f` 确认包含 `libpng16-16t64`。
+关闭 libpng 的兼容路径通过 Linux 语法编译。Windows 实跑、Windows PNG 打包替换、
+真实模型、全量 Mirage 和发版 sanitizer 由维护者在对应平台与发版门禁补验。
+长期 MemoryAgent owner、跨存储共享引用回收及具备可信实参/验证证据的普通轨迹
+仍由既有反馈项跟踪。
+
+### 2026-12-15：M15-27 统一 Mirage 对话入口
+
+按 [DEC-159](../decisions/DEC-159-unified-conversation.md) 升级本地 Mira。删除 `agent` 字段及
+分离的模型调用接口，桌面授权独立传递，桌面任务继续接受取消和动作验证。取消草稿和对话正文
+单独的 16 KiB 门槛。按模型窗口选取会话历史，去掉只能召回两段的限制。预览、索引和存储仍有预算。
+
+Linux `native-release` 全量 CTest 149/149 通过。开启依赖校验，使用私有 HOME / XDG，隐藏真实桌面。构建缓存原指向已失效的
+Openbox 路径，临时解包 Ubuntu 3.6.1 测试程序及依赖，私有 Xvfb 窗口切换 115 项检查通过。
+
+```sh
+python3 -B tests/manual/unified_conversation_acceptance.py build/native-release/apps/mirage-service
+```
+
+隔离的真实服务和回环模型通过。切换权限和服务重启后同会话可见项目代号，另一会话未收到代号。
+三种权限在 128000 窗口均一次发送 70006 字节，在 32000 窗口均读完 300015 字节中文，19 页
+拼接等于原文。辅助请求无工具，末次工具集合与短消息一致，中间笔记未出现在可见 parts 中。
+再次启动服务可取回原文。以上验证了请求内容与存储，不衡量真实模型的记忆质量。
+
+Mirage 维护者在取得目标平台、授权桌面和测试模型后补跑 Windows、真实模型与真实桌面验收。
+跨用户鉴权、主动投递和社会记忆待 Mira 与 Mirage 维护者接通托管身份、渠道和原生工具生命周期后验证。

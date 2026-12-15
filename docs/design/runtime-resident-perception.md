@@ -78,6 +78,26 @@ text_only OCR 使用独立 preview/metadata，既不生成 PNG，也不删除已
 投影。每轮依旧至多 16 条事件、8 个已读实体摘要和 8 KiB 总供给。vision.state 2.0.0
 优先读取该源，未连接时保留旧的 OCR 状态回退；它不取帧/编码。
 
+[DEC-154](../decisions/DEC-154-session-perception-event-trace.md) 增加 `consumer_start`
+（任务接入水位）、`acknowledged_cursor`（接入水位或已确认事件）、`oldest`、
+`visible_unread` 和 `failure_stage`。例如 `consumer_start=251`、`newest=251`、
+`cursor=0` 表示任务接入后尚无可返回项。模型完成响应后才确认游标。常驻源将缺口
+按租约报告，消费者的 ACK 不清掉其他任务的历史。识别工作从采集到起跑最多等
+3 秒，运行期另有 5 秒协作式期限；`dispatch` 分别报告排队和执行累计时长、
+最大时长和超时数。识别降级不会被解释为共享流中断。
+
+轮次收尾后，可在 `$XDG_STATE_HOME/mirage/sessions/<session_id>.json` 的
+`sessions[0].chat_turns[].event_trace` 检查记录。按 `detail.offer` 可关联
+`MiragePerceptionOffered`、`MiragePerceptionRequest` 和
+`MiragePerceptionConsumed`；请求行的 `included` 表示实际模型输入含此批次，
+消费行在 provider 完成响应后写入，`acknowledged_cursor` 给出确认后的水位。
+
+[DEC-155](../decisions/DEC-155-perception-progress-under-load.md) 将日志前缀
+淘汰与来源缺口标记分开。只要来源和缺口代际匹配，已收到的游标可在淘汰后确认，
+若 `oldest` 越过确认水位，下一次仍报告缺口。消费行的 `acknowledgement`
+会标记 accepted、no_events、source_gap 等结果。较大后台来源有两次全帧执行超时
+后，以最长边 960 重建识别基线；`dispatch` 提供处于低档的标志、次数和实际输入尺寸。
+
 新增 vision.wait 1.0.0：after_cursor 默认当前游标，timeout_ms 默认 5000、最大 30000。
 在已有后台生产者上等待事件/来源 gap/取消/超时，返回状态及有界观察摘要，不暂停生产、
 不额外 capture/OCR/PNG/模型调用。内部 Topic 最多 16 个等待订阅，每个容量 1；通知只

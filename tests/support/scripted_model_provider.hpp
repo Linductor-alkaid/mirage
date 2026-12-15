@@ -21,6 +21,7 @@
 
 #include <atomic>
 #include <chrono>
+#include <functional>
 #include <string>
 #include <thread>
 #include <utility>
@@ -31,12 +32,16 @@ namespace mirage::testing {
 /// answers every inference with the fixed assistant text, Completed.
 class ScriptedModelProvider final : public mira::IModelProvider {
   public:
-    explicit ScriptedModelProvider(std::string text) : text_(std::move(text)) {}
+    using RequestObserver = std::function<void(const mira::ModelRequest &)>;
+    explicit ScriptedModelProvider(std::string text, RequestObserver observe = {})
+        : text_(std::move(text)), observe_(std::move(observe)) {}
     [[nodiscard]] const mira::ModelProfile &profile() const override { return profile_; }
     mira::Result<mira::ModelResponse> infer(const mira::ModelRequest &request,
                                             const mira::OperationContext &,
                                             const mira::ProviderInferOptions &) override {
         ++calls_;
+        if (observe_)
+            observe_(request);
         mira::ModelResponse response;
         response.contract_version = mira::SchemaVersion{1, 0};
         response.request_id = request.request_id;
@@ -60,6 +65,7 @@ class ScriptedModelProvider final : public mira::IModelProvider {
     mira::ModelProfile profile_;
     std::atomic<int> calls_{0};
     std::string text_;
+    RequestObserver observe_;
 };
 
 /// A gate-blocked scripted provider: an inference holds inside infer() until

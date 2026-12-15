@@ -5,9 +5,15 @@
 > 所属计划：[Mirage 实施总计划](mirage-implementation-plan.md)
 > 前置：无（项目初始化已随本里程碑工作项完成）
 > 建议发布点：`release-alpha`（tag 待维护者授权后创建）
-> 更新日期：2026-09-16
+> 更新日期：2026-11-17（构建基线维护；历史里程碑证据保留）
 
 ## 目标
+
+2026-11-17（M1-01 构建基线维护，Completed）：按维护者要求更新 native-release 产品
+目标，清理三套 san 构建约28.0 GiB，保留 debug/native-release 和全部预设。快速开发
+不配置、构建或运行 sanitizer，仅发版前执行；普通 CI 使用 debug/release，手动
+`release_validation=true` 恢复五预设。已同步 DEC-002、协作约定与工程规范，
+[执行记录](../compatibility/native-release-refresh-20261117.md)区分本地检查与未执行的远程 CI。
 
 建立 Mirage 的基础产品骨架和 Mira Host：在 Linux 开发环境中能够启动 Mira Agent、提交
 任务，并允许 Agent 使用 Filesystem、Process/Shell 等基础 PC 能力。同时建立 Runtime

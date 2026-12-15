@@ -107,6 +107,8 @@ void print_usage(std::ostream &out) {
            "5000)\n"
         << "                    0 disables deferral in legacy mode; deferred content is unknown\n"
         << "  --object-tracking on|off  Bounded advisory tracking (layered default on)\n"
+        << "  --perception-temporal-selection events|motion  Temporal preview policy\n"
+        << "                    Default events; motion experiment requires layered mode\n"
         << "                    Historical --experimental-* options remain accepted aliases\n"
         << "  --socket PATH     IPC endpoint (default: XDG runtime dir)\n"
         << "  --read-root PATH  Filesystem path tasks may read (repeatable;\n"
@@ -218,6 +220,7 @@ int mirage::apps::run_service_host(int argc, char **argv, bool product) {
     bool basic_tools_enabled = false;
     bool exec_enabled = false;
     bool basic_tools_from_flags = false;
+    bool temporal_motion_from_flags = false;
     std::vector<std::string> perm_flags;
     std::optional<std::string> flag_socket;
     std::optional<std::string> flag_confirm;
@@ -314,6 +317,21 @@ int mirage::apps::run_service_host(int argc, char **argv, bool product) {
             config.perception_async_recognition = config.perception_object_tracking = layered;
             config.perception_recognition_refresh_ms = layered ? 5000 : 0;
             config.perception_sample_period_ms = layered ? 200 : 250;
+            if (!layered) {
+                config.perception_temporal_motion = false;
+                temporal_motion_from_flags = true;
+            }
+            continue;
+        }
+        if (argument == "--perception-temporal-selection" && index + 1 < argc) {
+            const std::string mode = argv[++index];
+            if (mode != "events" && mode != "motion") {
+                std::cerr << kProgramName
+                          << ": --perception-temporal-selection expects events|motion\n";
+                return 2;
+            }
+            config.perception_temporal_motion = mode == "motion";
+            temporal_motion_from_flags = true;
             continue;
         }
         if (argument == "--object-tracking" && index + 1 < argc) {
@@ -340,8 +358,11 @@ int mirage::apps::run_service_host(int argc, char **argv, bool product) {
                 return 2;
             }
             config.perception_recognition_refresh_ms = parsed;
-            if (argument == "--experimental-recognition-refresh-ms" && parsed == 0)
+            if (argument == "--experimental-recognition-refresh-ms" && parsed == 0) {
                 config.perception_async_recognition = config.perception_object_tracking = false;
+                config.perception_temporal_motion = false;
+                temporal_motion_from_flags = true;
+            }
             continue;
         }
         if (argument == "--experimental-async-recognition") {
@@ -460,7 +481,7 @@ int mirage::apps::run_service_host(int argc, char **argv, bool product) {
     std::cout << kProgramName << ": host dpi awareness " << dpi_mode << '\n';
 
 #if defined(MIRAGE_BUNDLED_VISION) && !defined(_WIN32)
-    // DEC-068: relocatable product assets; settings and CLI below retain precedence.
+    // DEC-153: product-owned relocatable assets; only an explicit developer CLI opts out.
     if (product && !ocr_from_flags) {
         const auto parent =
             std::filesystem::path(mirage::platform::current_executable_path()).parent_path();
@@ -469,6 +490,7 @@ int mirage::apps::run_service_host(int argc, char **argv, bool product) {
             prefix = prefix.parent_path();
         const auto resources = prefix / "share/mirage/vision/ppocrv5-mobile-v1/manifest.json";
         config.ocr_manifest = resources;
+        config.managed_vision_resources = true;
     }
 #endif
     if (product) {
@@ -525,8 +547,11 @@ int mirage::apps::run_service_host(int argc, char **argv, bool product) {
     // (REUSE-11) so the --config and default-document surfaces cannot drift;
     // the guards below are the DEC-011 flag precedence, applied identically.
     const auto apply_settings = [&](const mirage::runtime::persistence::LocalSettings &settings) {
-        if (settings.vision && !ocr_from_flags)
+        if (settings.vision && !ocr_from_flags && !config.managed_vision_resources)
             config.ocr_manifest = settings.vision->ocr_manifest;
+        if (settings.vision && !temporal_motion_from_flags)
+            config.perception_temporal_motion =
+                settings.vision->temporal_motion && config.perception_async_recognition;
         if (settings.basic_tools && !basic_tools_from_flags) {
             // M10-08 (DEC-095): the same basic-tools surface as --config
             // on both entry paths; the harness E2E passes flags and never

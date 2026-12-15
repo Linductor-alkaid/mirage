@@ -1208,7 +1208,8 @@ HostOutcome MiraHost::attach_workflow_recovery(
         options.model_call_deadline < std::chrono::milliseconds{1} ||
         options.model_call_deadline > std::chrono::seconds{30} ||
         options.max_decision_repairs > 1 || options.max_tracked_runs == 0 ||
-        options.max_tracked_runs > 32 || options.max_output_tokens < 128 ||
+        options.max_tracked_runs > 32 || options.max_attempts_per_run == 0 ||
+        options.max_attempts_per_run > 8 || options.max_output_tokens < 128 ||
         options.max_output_tokens > 8192 ||
         (options.decision_output_mode != "strict_json_schema" &&
          options.decision_output_mode != "json_object" && options.decision_output_mode != "text") ||
@@ -1216,7 +1217,7 @@ HostOutcome MiraHost::attach_workflow_recovery(
         return failed(host_error("invalid_argument", "invalid recovery model or limits"));
     mira::WorkflowRecoveryConfig config;
     config.profile_id = model->profile_id;
-    config.max_attempts_per_run = 1;
+    config.max_attempts_per_run = options.max_attempts_per_run;
     config.model_call_deadline = options.model_call_deadline;
     config.max_decision_repairs = options.max_decision_repairs;
     config.max_tracked_runs = options.max_tracked_runs;
@@ -1230,12 +1231,13 @@ HostOutcome MiraHost::attach_workflow_recovery(
         config.thinking = options.thinking == "none" ? mira::ThinkingMode::Disabled
                                                      : mira::ThinkingMode::Adaptive;
     auto retained = std::make_shared<mirage::integration::WorkflowRecoveryModel>(*model);
-    const auto guarded = mirage::integration::guard_workflow_recovery_provider(model->provider);
-    if (!guarded)
-        return failed(pinned_error(guarded.error()));
-    if (guarded.value()->profile().id != model->profile_id)
-        return failed(host_error("invalid_argument", "recovery provider profile mismatch"));
-    retained->gateway->register_provider(guarded.value());
+    try {
+        if (retained->provider->profile().id != retained->profile_id)
+            return failed(host_error("invalid_argument", "recovery provider profile mismatch"));
+        retained->gateway->register_provider(retained->provider);
+    } catch (...) {
+        return failed(host_error("invalid_argument", "recovery provider registration failed"));
+    }
     auto recovery = std::make_unique<mira::WorkflowRecoveryOrchestrator>(
         *impl_->workflow_executor, *impl_->workflow_runtime, impl_->runtime, *retained->gateway,
         impl_->session_id, config);
@@ -1249,7 +1251,10 @@ HostOutcome MiraHost::attach_workflow_recovery(
     return HostOutcome{true, {}};
 }
 
-HostOutcome MiraHost::start_workflow_recovery(const std::string &run_id_hex) {
+HostOutcome MiraHost::start_workflow_recovery(const std::string &run_id_hex,
+                                              std::string *attempt_id) {
+    if (attempt_id)
+        attempt_id->clear();
     if (!impl_->workflow_surface_active() || !impl_->workflow_recovery ||
         impl_->workflow_recovery->shut_down())
         return failed(host_error("invalid_state", "workflow recovery is not active"));
@@ -1271,18 +1276,12 @@ HostOutcome MiraHost::start_workflow_recovery(const std::string &run_id_hex) {
             return failed(pinned_error(driven.error()));
         }
     }
-    // MIRA-20261112-003: the cache can hide a later budget-rejected result.
-    // Keep this preview single-attempt without parallel attempt accounting.
-    const auto previous =
-        impl_->workflow_recovery->wait_recovery(*id, std::chrono::milliseconds{1});
-    if (previous)
-        return failed(
-            host_error("invalid_state", "workflow run already has a settled recovery attempt"));
-    if (previous.error().code != mira::ErrorCode::NotFound &&
-        previous.error().code != mira::ErrorCode::DeadlineExceeded)
-        return failed(pinned_error(previous.error()));
-    const auto started = impl_->workflow_recovery->start_recovery(*id);
-    return started ? HostOutcome{true, {}} : failed(pinned_error(started.error()));
+    const auto started = impl_->workflow_recovery->start_recovery_tracked(*id);
+    if (!started)
+        return failed(pinned_error(started.error()));
+    if (attempt_id)
+        *attempt_id = started.value().attempt_id.to_string();
+    return {true, {}};
 }
 
 WorkflowRecoveryPollResult MiraHost::poll_workflow_recovery(const std::string &run_id_hex,
@@ -1307,19 +1306,29 @@ WorkflowRecoveryPollResult MiraHost::poll_workflow_recovery(const std::string &r
         return result;
     }
     const auto &a = attempt.value();
-    if (a.ordinal <= after_ordinal) {
+    if (after_ordinal != 0 && a.ordinal <= after_ordinal) {
         result.ok = true;
         return result;
     }
+    auto workflow_id = a.workflow_id;
+    if (workflow_id.is_nil()) {
+        const auto run = impl_->workflow_runtime->run_snapshot(*id);
+        if (!run) {
+            result.error = pinned_error(run.error());
+            return result;
+        }
+        workflow_id = run.value().workflow_id;
+    }
     result.ok = result.settled = true;
     result.attempt = {a.run_id.to_string(),
-                      a.workflow_id.to_string(),
+                      workflow_id.to_string(),
                       mira::workflow_recovery_outcome_name(a.outcome),
                       a.reason_code,
                       a.ordinal,
                       a.decision_digest ? a.decision_digest->to_string() : "",
                       a.patch_id ? a.patch_id->to_string() : "",
-                      a.model_request_id ? a.model_request_id->to_string() : ""};
+                      a.model_request_id ? a.model_request_id->to_string() : "",
+                      a.attempt_id.to_string()};
     return result;
 }
 

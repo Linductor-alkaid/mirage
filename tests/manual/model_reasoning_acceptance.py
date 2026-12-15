@@ -54,7 +54,7 @@ def run(build, configuration):
                 sid = wire.call('session.open')['session_id']
                 start = time.monotonic()
                 wire.call('session.chat', session_id=sid, text='17 加 25 等于多少？请只回答 42。',
-                          agent=False, access='chat_only', reasoning=choice)
+                          access='chat_only', reasoning=choice)
                 deadline = time.monotonic() + 130
                 turn = None
                 while time.monotonic() < deadline:

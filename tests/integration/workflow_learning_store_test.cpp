@@ -71,6 +71,37 @@ void persistent_owner_and_closed_facade() {
     MIRAGE_CHECK(!take(reopened->memory->get(mutation.proposed.id, other)));
     MIRAGE_CHECK(owner->close(error));
 }
+void agent_experience_keeps_its_turn_identity() {
+    ExecutorOwner executor;
+    Directory directory;
+    std::string error;
+    auto store = i::WorkflowLearningStore::open(executor.value, directory.path, 1ULL << 20, error);
+    if (!store)
+        throw std::runtime_error("Agent experience fixture failed");
+    i::AgentTaskExperience experience;
+    experience.turn_id = mira::Id128::generate().to_string();
+    experience.session_id = mira::SessionId::generate().to_string();
+    experience.task_id = mira::TaskId::generate().to_string();
+    experience.event_id = mira::EventId::generate().to_string();
+    experience.goal_digest = mira::digest_string("private task").to_string();
+    experience.outcome = "completed";
+
+    MIRAGE_CHECK(store->record_agent_task(experience, error));
+    const auto initial = store->find_agent_task(experience.turn_id, error);
+    MIRAGE_CHECK(initial && error.empty());
+    MIRAGE_CHECK(store->record_agent_task(experience, error));
+    MIRAGE_CHECK(store->close(error));
+    store = i::WorkflowLearningStore::open(executor.value, directory.path, 1ULL << 20, error);
+    if (!store)
+        throw std::runtime_error("Agent experience reopen failed");
+    MIRAGE_CHECK(store->record_agent_task(experience, error));
+    experience.outcome = "failed";
+    MIRAGE_CHECK(!store->record_agent_task(experience, error));
+    MIRAGE_CHECK(!error.empty());
+    MIRAGE_CHECK(store->find_agent_task(experience.turn_id, error) == initial && error.empty());
+    MIRAGE_CHECK(store->close(error));
+}
+
 void production_stack_exclusive_mode() {
     Fixture f({}, false, {}, false);
     i::ModelLayerConfig config;
@@ -88,8 +119,8 @@ void production_stack_exclusive_mode() {
     MIRAGE_CHECK(model);
     if (!model)
         throw std::runtime_error("dedicated recovery stack missing");
-    const auto blocked =
-        layer.complete_dialog_turn("", "must not infer", mira::make_control_context());
+    const auto blocked = layer.complete_turn(mirage::integration::DesktopAccess::Denied,
+                                             "must not infer", mira::make_control_context());
     MIRAGE_CHECK(blocked.failed && provider->calls == 0);
     model->project_parameters = [](const Json &) {
         return Json::Object{{"safe_contract", "fixture"}};
@@ -123,6 +154,7 @@ void settings_switch() {
 int main() {
     try {
         persistent_owner_and_closed_facade();
+        agent_experience_keeps_its_turn_identity();
         production_stack_exclusive_mode();
         settings_switch();
     } catch (const std::exception &e) {

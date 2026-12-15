@@ -494,7 +494,8 @@ void loop(kairo::Executor &executor) {
         context.task_epoch = 1;
         context.deadline = std::chrono::steady_clock::now() + std::chrono::seconds{20};
         const auto completion =
-            model.complete_harness_turn("", "hold and observe", context, "", true, {}, {}, parent);
+            model.complete_turn(mirage::integration::DesktopAccess::Full, "hold and observe",
+                                context, "", {}, {}, parent);
         const bool expected = mode == "normal" || mode == "long" || mode == "recover" ||
                               mode == "move" || mode == "drag";
         if (completion.ok != expected)

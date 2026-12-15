@@ -4,7 +4,6 @@
 #include <algorithm>
 #include <mira/core_contracts.hpp>
 #include <mutex>
-#include <set>
 #include <utility>
 
 namespace mirage::integration {
@@ -149,78 +148,86 @@ class SessionLease final : public desktop::DesktopCaptureSession {
 };
 class FeedLease final : public DesktopPerceptionFeed {
     Access access_;
-    std::uint64_t beginning_ = 0;
-    std::set<std::string> consumed_;          // <=8 previews, task-serial owner.
-    mutable detail::TaskAttention attention_; // Same serialized task owner as cursor/focus.
+    mutable mira::perception::Consumer<detail::DesktopProjection> consumer_;
 
   public:
-    explicit FeedLease(Access access) : access_(std::move(access)) {
-        beginning_ = access_.resource->feed->view().newest;
-    }
+    explicit FeedLease(Access access)
+        : access_(std::move(access)), consumer_(access_.resource->feed->view()) {}
     PerceptionView view() const override {
         PerceptionView result;
         if (!access_.valid()) {
             result.state = "stopped";
-            result.attention = attention_.update(result);
+            result.attention = consumer_.attention.update(result);
             return result;
         }
         result = access_.resource->feed->view();
-        const auto &attention = attention_.update(result);
-        result.attention = attention;
-        std::erase_if(result.events, [&](const auto &event) {
-            if (event.sequence <= beginning_)
-                return true;
-            if (!attention.active || attention.mode == "objects" || event.kind == "appeared" ||
-                event.kind == "disappeared" || event.kind == "source_reset" ||
-                event.kind == "observed_unconfirmed")
-                return false;
-            const auto &r = attention.region;
-            return event.x >= r.x + r.width || event.y >= r.y + r.height ||
-                   event.x + event.width <= r.x || event.y + event.height <= r.y;
-        });
-        std::erase_if(result.previews, [&](const auto &preview) {
-            return consumed_.contains(preview.first) ||
-                   std::none_of(result.events.begin(), result.events.end(),
-                                [&](const auto &event) { return event.frame_id == preview.first; });
-        });
+        if (!access_.valid()) {
+            result = {};
+            result.state = "stopped";
+        }
+        result.consumer_start = consumer_.start();
+        result.resync = consumer_.needs_sync(result);
+        consumer_.project(result);
         return result;
     }
     bool acknowledge(std::uint64_t cursor) override {
-        // Each task owns its cursor. Do not globally ACK another task's unread history;
-        // the resident journal retains its existing bounded 120s window.
-        return access_.valid() && cursor && cursor <= view().newest;
-    }
-    bool acknowledge_frame(const std::string &id) override {
         if (!access_.valid())
             return false;
-        const auto current = view();
-        if (std::none_of(current.previews.begin(), current.previews.end(),
-                         [&](const auto &entry) { return entry.first == id; }))
-            return false;
-        if (consumed_.size() >= 8)
-            consumed_.erase(consumed_.begin());
-        consumed_.insert(id);
-        return true;
+        const auto current = access_.resource->feed->view();
+        return access_.valid() &&
+               consumer_.acknowledge(current, cursor, current.newest, current.source_epoch,
+                                     detail::DesktopProjection::gap(current)) ==
+                   mira::perception::Receipt::accepted;
+    }
+    PerceptionAcknowledgement acknowledge_delivery(const PerceptionDelivery &delivery) override {
+        using mira::perception::Receipt;
+        if (!access_.valid())
+            return PerceptionAcknowledgement::unavailable;
+        const auto current = access_.resource->feed->view();
+        if (!access_.valid())
+            return PerceptionAcknowledgement::unavailable;
+        switch (consumer_.acknowledge(current, delivery.cursor, delivery.newest,
+                                      delivery.source_epoch, delivery.gap_generation)) {
+        case Receipt::accepted:
+            return PerceptionAcknowledgement::accepted;
+        case Receipt::unavailable:
+            return PerceptionAcknowledgement::unavailable;
+        case Receipt::source_changed:
+            return PerceptionAcknowledgement::source_changed;
+        case Receipt::source_gap:
+            return PerceptionAcknowledgement::source_gap;
+        case Receipt::invalid_cursor:
+            return PerceptionAcknowledgement::invalid_cursor;
+        }
+        return PerceptionAcknowledgement::rejected;
+    }
+    bool acknowledge_frame(const std::string &id) override {
+        return consumer_.acknowledge_frame(view(), id);
+    }
+    bool request_fresh(std::chrono::steady_clock::time_point deadline) override {
+        return access_.valid() && access_.resource->feed->request_fresh(deadline);
     }
     void focus(const desktop::WindowGeometry &region) override {
         // Focus is consumer-local; one task must not suppress another task's
         // events. A non-positive extent clears the attention region (DEC-118).
         if (!access_.valid())
             return;
-        (void)attention_.region(region, access_.resource->feed->view());
+        (void)consumer_.attention.region(region, access_.resource->feed->view());
     }
     bool focus_object(const desktop::VisualSemanticBinding &binding) override {
-        return access_.valid() && attention_.object(binding, access_.resource->feed->view());
+        return access_.valid() &&
+               consumer_.attention.object(binding, access_.resource->feed->view());
     }
     bool focus_objects(const std::vector<PerceptionFocusTarget> &targets) override {
-        return access_.valid() && attention_.objects(targets, access_.resource->feed->view());
+        return access_.valid() &&
+               consumer_.attention.objects(targets, access_.resource->feed->view());
     }
     std::unique_ptr<PerceptionPause> pause() override {
         return access_.valid() ? access_.resource->feed->pause() : nullptr;
     }
     std::string wait(std::uint64_t after, std::chrono::milliseconds timeout,
                      const desktop::CancelToken &cancel) override {
-        after = std::max(after, beginning_);
+        after = std::max(after, consumer_.start());
         const auto deadline =
             std::chrono::steady_clock::now() +
             std::clamp(timeout, std::chrono::milliseconds{0}, std::chrono::milliseconds{30000});
@@ -229,16 +236,8 @@ class FeedLease final : public DesktopPerceptionFeed {
             if (cancel.cancelled() || !access_.valid())
                 return "cancelled";
             const auto current = view();
-            if (current.attention && !current.attention->invalidation_reason.empty())
-                return "attention_invalidated";
-            if (current.oldest > after && current.oldest - after > 1)
-                return "gap";
-            if (current.source_epoch != initial.source_epoch || current.dropped != initial.dropped)
-                return "gap";
-            if (std::any_of(current.events.begin(), current.events.end(), [&](const auto &event) {
-                    return event.sequence > after && attention_.wakes(event);
-                }))
-                return "event";
+            if (const auto *reason = consumer_.attention.poll(initial, current, after))
+                return reason;
             if (std::chrono::steady_clock::now() >= deadline)
                 return "timeout";
             bool attention_invalidated = false;
@@ -249,13 +248,13 @@ class FeedLease final : public DesktopPerceptionFeed {
                 if (!access_.valid()) {
                     PerceptionView retired;
                     retired.state = "stopped";
-                    (void)attention_.update(retired);
+                    (void)consumer_.attention.update(retired);
                     return true;
                 }
                 if (!watch_attention)
                     return false;
-                attention_invalidated =
-                    !attention_.update(access_.resource->feed->view()).invalidation_reason.empty();
+                attention_invalidated = !consumer_.attention.update(access_.resource->feed->view())
+                                             .invalidation_reason.empty();
                 return attention_invalidated;
             }};
             const auto status =

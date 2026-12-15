@@ -84,7 +84,9 @@ void repair_and_projection() {
 void decisions_and_limits() {
     for (const std::string action : {"need_user", "cancel", "resume", "invalid", "bad_patch",
                                      "unavailable", "throw", "diagnostics"}) {
-        Fixture f;
+        r::WorkflowRecoveryOptions options;
+        options.max_attempts_per_run = 2;
+        Fixture f(options);
         const auto run = f.waiting();
         f.provider->decision = action == "invalid"     ? "invalid json"
                                : action == "bad_patch" ? patch(mira::StepId::generate().to_string())
@@ -107,10 +109,20 @@ void decisions_and_limits() {
         }
         if (action == "need_user") {
             const auto calls = f.provider->calls.load();
-            MIRAGE_CHECK(!f.host.start_workflow_recovery(run.id).ok);
             const auto already_read = f.host.poll_workflow_recovery(run.id, result.ordinal);
             MIRAGE_CHECK(already_read.ok && !already_read.settled);
-            MIRAGE_CHECK(f.provider->calls == calls);
+            std::string next_id;
+            ok(f.host.start_workflow_recovery(run.id, &next_id));
+            const auto next = f.settled(run.id, result.ordinal);
+            MIRAGE_CHECK(!next_id.empty() && next.attempt_id == next_id);
+            MIRAGE_CHECK(next.attempt_id != result.attempt_id && next.ordinal == 2);
+            std::string exhausted_id;
+            ok(f.host.start_workflow_recovery(run.id, &exhausted_id));
+            const auto exhausted = f.settled(run.id);
+            MIRAGE_CHECK(exhausted.attempt_id == exhausted_id && exhausted.attempt_id != next_id);
+            MIRAGE_CHECK(exhausted.ordinal == next.ordinal);
+            MIRAGE_CHECK(exhausted.reason_code == "attempt-budget-exhausted");
+            MIRAGE_CHECK(f.provider->calls == calls + 1);
         }
         const auto page = take(f.events->read(
             {*mira::SessionId::parse(f.host.primary_session().id), std::nullopt, 1000}));

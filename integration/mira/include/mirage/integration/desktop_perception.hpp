@@ -23,7 +23,7 @@ struct PerceptionEvent {
                   instance_generation = 0;
     std::string kind, text, frame_id;
     bool confirmed = false;
-    // DEC-136: emitted by product media-keyframe branches, not inferred from text.
+    // DEC-136/138: emitted by media/temporal selection, not inferred from text.
     bool temporal_keyframe = false;
     double x = 0, y = 0, width = 0, height = 0;
     std::chrono::steady_clock::time_point observed_at{};
@@ -81,6 +81,13 @@ struct PerceptionDispatch {
     std::size_t retained_pixel_bytes = 0;
     bool pending = false;
     std::uint64_t regional = 0, ocr_completed = 0, detector_completed = 0;
+    std::uint64_t temporal_candidates = 0, temporal_retained = 0, temporal_rejected = 0;
+    std::uint64_t started = 0, queue_timeouts = 0, execution_timeouts = 0;
+    std::uint64_t queue_ms = 0, execution_ms = 0;
+    std::uint64_t max_queue_ms = 0, max_execution_ms = 0;
+    std::uint64_t recognition_fallbacks = 0;
+    int recognition_width = 0, recognition_height = 0;
+    bool compact_recognition = false;
 };
 // DEC-131: authenticated by the caller; the feed atomically revalidates all targets.
 struct PerceptionFocusTarget {
@@ -100,8 +107,22 @@ struct PerceptionAttention {
     std::uint64_t entity = 0, instance_generation = 0, content_revision = 0;
     std::vector<PerceptionAttentionTarget> targets; // DEC-131: at most four, objects mode only.
 };
+enum class PerceptionFailureStage { none, capture, analysis };
+
+// An asynchronous full-frame recognition is historical until the binding
+// checks its raw image digest against the authorized immutable latest frame.
+struct RecognizedFrame {
+    desktop::VisualSceneDelta scene;
+    std::string digest;
+    int width = 0, height = 0;
+    std::size_t stride = 0;
+    std::uint64_t gap = 0;
+};
 struct PerceptionView {
     std::string state = "starting", error;
+    PerceptionFailureStage failure_stage = PerceptionFailureStage::none;
+    std::uint64_t consumer_start = 0; ///< Source watermark at task attachment.
+    std::uint64_t gap_generation = 0; ///< Changes on a source discontinuity.
     std::uint64_t newest = 0, oldest = 0, dropped = 0, filtered = 0, source_epoch = 0;
     bool resync = false;
     std::uint64_t frames = 0, analyzed = 0, skipped = 0, analysis_failed = 0;
@@ -119,19 +140,66 @@ struct PerceptionView {
     std::optional<desktop::VisualSceneDelta> scene;
     std::string scene_error;
     std::chrono::steady_clock::time_point scene_observed_at{};
+    std::shared_ptr<const RecognizedFrame> recognized;
+    // Physical capture identity, separate from recognition and event counters.
+    std::uint64_t scene_source_sequence = 0, scene_pause = 0, scene_gap = 0;
     // Weak handles prevent old mailbox generations from pinning retired pixels.
     std::vector<std::pair<std::string, std::weak_ptr<const PerceptionPreview>>> previews;
 };
+inline bool perception_source_unavailable(const PerceptionView &view) {
+    return view.state == "failed" || view.state == "stopped" ||
+           (view.state == "degraded" && view.failure_stage != PerceptionFailureStage::analysis);
+}
+
 class PerceptionPause {
   public:
     virtual ~PerceptionPause() = default;
 };
+struct PerceptionDelivery {
+    std::uint64_t cursor = 0, newest = 0, source_epoch = 0, gap_generation = 0;
+};
+enum class PerceptionAcknowledgement {
+    accepted,
+    no_events,
+    unavailable,
+    source_changed,
+    source_gap,
+    invalid_cursor,
+    rejected
+};
+inline const char *perception_acknowledgement_name(PerceptionAcknowledgement result) {
+    switch (result) {
+    case PerceptionAcknowledgement::accepted:
+        return "accepted";
+    case PerceptionAcknowledgement::no_events:
+        return "no_events";
+    case PerceptionAcknowledgement::unavailable:
+        return "unavailable";
+    case PerceptionAcknowledgement::source_changed:
+        return "source_changed";
+    case PerceptionAcknowledgement::source_gap:
+        return "source_gap";
+    case PerceptionAcknowledgement::invalid_cursor:
+        return "invalid_cursor";
+    case PerceptionAcknowledgement::rejected:
+        return "rejected";
+    }
+    return "rejected";
+}
+
 class DesktopPerceptionFeed {
   public:
     virtual ~DesktopPerceptionFeed() = default;
     virtual PerceptionView view() const = 0;
     virtual bool acknowledge(std::uint64_t cursor) = 0;
+    /// ACK the exact journal snapshot included in a completed model request.
+    virtual PerceptionAcknowledgement acknowledge_delivery(const PerceptionDelivery &delivery) {
+        return acknowledge(delivery.cursor) ? PerceptionAcknowledgement::accepted
+                                            : PerceptionAcknowledgement::rejected;
+    }
     virtual bool acknowledge_frame(const std::string &) = 0;
+    // Request one full scan on a subsequent capture. Admission does not certify freshness.
+    virtual bool request_fresh(std::chrono::steady_clock::time_point) { return false; }
     virtual void focus(const desktop::WindowGeometry &) = 0;
     // The caller authenticates model provenance; the feed rechecks observation versions.
     virtual bool focus_object(const desktop::VisualSemanticBinding &) { return false; }
@@ -158,6 +226,9 @@ struct PerceptionSessionOptions {
     /// the session clamps accepted values to 100–1000ms (5–10Hz stays a
     /// configurable choice whose resource cost is separately accepted).
     std::chrono::milliseconds sample_period{0};
+    /// DEC-152: opt-in temporal preview selection on the layered capture owner.
+    /// Does not change recognition coverage, model consumption or input authority.
+    bool temporal_motion = false;
 };
 using PerceptionSessionFactory = std::function<PerceptionConnection(
     std::unique_ptr<desktop::DesktopCaptureSession>, PerceptionSessionOptions)>;

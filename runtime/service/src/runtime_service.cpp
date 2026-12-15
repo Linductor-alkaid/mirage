@@ -5,6 +5,7 @@
 
 #include <mirage/desktop/observation_assembler.hpp>
 #include <mirage/integration/continuous_desktop_session.hpp>
+#include <mirage/integration/mira_environment_binding.hpp>
 #include <mirage/integration/model_catalog.hpp>
 #include <mirage/integration/session_journal.hpp>
 #include <mirage/runtime/ipc/endpoint.hpp>
@@ -79,13 +80,9 @@ constexpr std::size_t kDefaultHistoryLimit = 50;
 constexpr std::size_t kMaxWorkflowDefinitionBytes = 256 * 1024;
 /// Byte budget for one session.chat user text (DEC-027); larger inputs are
 /// refused instead of silently cropped.
-constexpr std::size_t kMaxDialogTextBytes = 16 * 1024;
 /// Read-roots bound carried by the policy face (mirrors the persistence
 /// module's settings bounds).
 constexpr std::size_t kMaxPolicyReadRoots = 64;
-/// Rendered-transcript bound of one dialog turn: the newest settled turns
-/// that fit the model layer's input budget are rendered oldest-first.
-constexpr std::size_t kDialogTranscriptTurns = 20;
 /// Overlay event subscription capacity (M5-09, DEC-029): the presentation
 /// is a best-effort view — drops converge through later snapshots instead
 /// of surfacing as errors (the drop-oldest discipline, DEC-012).
@@ -152,33 +149,26 @@ std::string make_turn_id() {
     return out;
 }
 
-/// Renders the newest settled turns as the dialog transcript block
-/// (oldest-first, "user:" / "assistant:" lines, DEC-027). Bounded by the
-/// turn count; the model layer enforces the byte budget on top.
-std::string render_dialog_transcript(const std::shared_ptr<detail::ServiceCore> &core,
-                                     const std::string &session_id) {
+/// Snapshot only the authorized session's settled history. Mira segments,
+/// retrieves and admits these data on the existing dialog task.
+std::vector<integration::DialogHistoryTurn>
+snapshot_dialog_history(const std::shared_ptr<detail::ServiceCore> &core,
+                        const std::string &session_id) {
     std::lock_guard lock(core->dialogs.mutex);
     const auto found = core->dialogs.sessions.find(session_id);
-    if (found == core->dialogs.sessions.end()) {
+    if (found == core->dialogs.sessions.end())
         return {};
+    const auto &turns = found->second.turns;
+    std::vector<integration::DialogHistoryTurn> history;
+    history.reserve(std::min(turns.size(), integration::dialog_memory_turns));
+    for (auto it = turns.rbegin();
+         it != turns.rend() && history.size() < integration::dialog_memory_turns; ++it) {
+        if (it->status != "pending")
+            history.push_back({it->sequence, it->user_text,
+                               it->status == "ok" ? std::optional{it->reply_text} : std::nullopt});
     }
-    auto &log = found->second;
-    std::size_t begin =
-        log.turns.size() > kDialogTranscriptTurns ? log.turns.size() - kDialogTranscriptTurns : 0;
-    std::string transcript;
-    for (std::size_t index = begin; index < log.turns.size(); ++index) {
-        const detail::DialogTurnRecord &record = log.turns[index];
-        if (record.status == "pending") {
-            continue;
-        }
-        if (!transcript.empty()) {
-            transcript += "\n";
-        }
-        transcript += "user: " + record.user_text;
-        transcript += record.status == "ok" ? "\nassistant: " + record.reply_text
-                                            : "\nassistant: (previous turn failed)";
-    }
-    return transcript;
+    std::reverse(history.begin(), history.end());
+    return history;
 }
 
 /// Settles one dialog turn (DEC-027): records the outcome, clears the
@@ -241,6 +231,7 @@ void settle_dialog_turn(const std::shared_ptr<detail::ServiceCore> &core,
                     conversation::retain_terminal_reply(event.parts, completion.reply_text);
                 record.parts = event.parts;
                 record.timings = event.timings;
+                record.event_trace = completion.event_trace;
                 if (!event.parts.empty() || record.process_sequence)
                     ++record.process_sequence;
                 event.process_sequence = record.process_sequence;
@@ -292,21 +283,27 @@ void settle_dialog_turn(const std::shared_ptr<detail::ServiceCore> &core,
     persist_session_state(core);
 }
 
+using AgentTaskLearner =
+    std::function<void(const integration::AgentTaskExperience &,
+                       const std::optional<integration::AgentApplicationExperience> &)>;
+
 /// Body of one dialog turn task (DEC-027): the bounded model completion and
 /// its settlement; driver wrapper reports unexpected exceptions to Executor.
 void run_dialog_turn(const std::shared_ptr<detail::ServiceCore> &core, std::string session_id,
-                     std::string turn_id, const std::string &transcript, const std::string &text,
-                     kairo::StopToken stop, bool agent, const std::string &agent_task_id,
-                     const std::string &reasoning, bool tools_allowed,
-                     const std::string &host_session_id, const std::function<void()> &refresh_pet,
-                     const std::shared_ptr<detail::PetTextFeed> &pet_feed) {
+                     std::string turn_id,
+                     const std::vector<integration::DialogHistoryTurn> &history,
+                     const std::string &text, kairo::StopToken stop,
+                     integration::DesktopAccess access, const std::string &agent_task_id,
+                     const std::string &reasoning, const std::string &host_session_id,
+                     const std::function<void()> &refresh_pet,
+                     const std::shared_ptr<detail::PetTextFeed> &pet_feed,
+                     const AgentTaskLearner &learn) {
     mira::OperationContext context;
     context.session = mira::SessionId::parse(host_session_id).value_or(mira::SessionId{});
     context.task = mira::TaskId::parse(agent_task_id).value_or(mira::TaskId{});
     context.operation = mira::OperationId::generate();
     context.started_at = mira::Timestamp::now();
-    context.deadline = std::chrono::steady_clock::now() +
-                       (agent ? core->model.harness_deadline : core->model.request_deadline);
+    context.deadline = std::chrono::steady_clock::now() + core->model.harness_deadline;
     context.cancellation_requested = [stop, deadline = *context.deadline]() {
         return stop.stop_requested() || std::chrono::steady_clock::now() >= deadline;
     };
@@ -406,24 +403,42 @@ void run_dialog_turn(const std::shared_ptr<detail::ServiceCore> &core, std::stri
     };
     mirage::integration::DialogCompletion completion =
         core->model_layer
-            ? (agent ? core->model_layer->complete_harness_turn(
-                           transcript, text, context, reasoning, tools_allowed, preview, process,
-                           desktop_cancel, activity, thinking_preview)
-                     : core->model_layer->complete_dialog_turn(transcript, text, context, reasoning,
-                                                               tools_allowed, preview, process,
-                                                               activity, thinking_preview))
+            ? core->model_layer->complete_turn(access, text, context, reasoning, preview, process,
+                                               desktop_cancel, activity, thinking_preview,
+                                               session_id, history)
             : mirage::integration::DialogCompletion{};
     if (!agent_task_id.empty()) {
         const auto settled =
             core->executor
-                .submit_on(core->serial,
-                           [core, agent_task_id, completion] {
-                               return completion.cancelled
-                                          ? core->host.cancel_task(TaskIdentity{agent_task_id})
-                                          : core->host.complete_task(TaskIdentity{agent_task_id},
-                                                                     completion.ok,
-                                                                     completion.error);
-                           })
+                .submit_on(
+                    core->serial,
+                    [&] {
+                        const auto result =
+                            completion.cancelled
+                                ? core->host.cancel_task(TaskIdentity{agent_task_id})
+                                : core->host.complete_task(TaskIdentity{agent_task_id},
+                                                           completion.ok, completion.error);
+                        if (result.ok && core->workflow_learning && core->session_state_store &&
+                            !completion.settlement_event_id.empty()) {
+                            try {
+                                learn({.session_id = session_id,
+                                       .turn_id = turn_id,
+                                       .task_id = agent_task_id,
+                                       .event_id = completion.settlement_event_id,
+                                       .outcome = completion.cancelled ? "cancelled"
+                                                  : completion.ok      ? "completed"
+                                                                       : "failed",
+                                       .goal_digest = mira::digest_string(text).to_string(),
+                                       .model_steps = completion.model_steps,
+                                       .tool_calls = completion.tool_calls,
+                                       .candidate_id = {}},
+                                      completion.application_experience);
+                            } catch (...) {
+                                std::cerr << "mirage-service: Agent experience processing failed\n";
+                            }
+                        }
+                        return result;
+                    })
                 .get();
         if (!settled.ok) {
             completion.ok = false;
@@ -497,6 +512,7 @@ bool persist_session_state(const std::shared_ptr<ServiceCore> &core,
                     turn.reply_text = record.reply_text;
                     turn.parts = record.parts;
                     turn.timings = record.timings;
+                    turn.event_trace = record.event_trace;
                     turn.process_sequence = record.process_sequence;
                     turn.error = record.error;
                     turn.sequence = record.sequence;
@@ -1531,7 +1547,7 @@ struct RuntimeService::Impl {
                 fail(connection_id, correlation_id, result.error.code, result.error.message);
             return;
         }
-        if (std::holds_alternative<ipc::WorkflowLearningStatusRequest>(decoded.body)) {
+        if (const auto *request = std::get_if<ipc::WorkflowLearningStatusRequest>(&decoded.body)) {
             ipc::WorkflowLearningStatus status;
             if (core->workflow_learning) {
                 const auto snapshot = core->workflow_learning->capacity_snapshot();
@@ -1543,6 +1559,28 @@ struct RuntimeService::Impl {
                 const auto &value = snapshot.value();
                 status = {true, value.file_bytes, value.limit_bytes, value.reserve_bytes,
                           value.peak_admitted_file_bytes};
+            }
+            if (!request->experience_turn_id.empty()) {
+                if (!core->workflow_learning) {
+                    fail(connection_id, correlation_id, "unavailable",
+                         "workflow learning disabled");
+                    return;
+                }
+                std::string error;
+                auto metadata =
+                    core->workflow_learning->find_agent_task(request->experience_turn_id, error);
+                if (!metadata) {
+                    fail(connection_id, correlation_id, error.empty() ? "not_found" : "unavailable",
+                         error.empty() ? "Agent experience not found" : error);
+                    return;
+                }
+                auto parsed = mira::parse_json(*metadata);
+                if (const auto *id = parsed.value().find("candidate_id"); id && id->as_string()) {
+                    std::lock_guard lock(core->workflows.mutex);
+                    const bool exists = core->workflows.workflows.contains(*id->as_string());
+                    parsed.value().set("catalog_entry_present", exists);
+                }
+                status.agent_experience_json = mira::canonical_json_string(parsed.value());
             }
             respond(connection_id, correlation_id, status);
             return;
@@ -2406,7 +2444,18 @@ struct RuntimeService::Impl {
     void handle_vision(std::uint64_t connection, std::uint64_t correlation,
                        const ipc::SetVisionRequest *request) {
         persistence::LocalSettings settings;
-        if (request && !persistence::valid_ocr_manifest_path(request->ocr_manifest)) {
+        const bool motion_supported =
+            integration::PpOcrPipeline::supported() && config.perception_async_recognition;
+        if (request && request->temporal_motion.value_or(false) && !motion_supported) {
+            fail(connection, correlation, "unavailable", "当前运行模式暂不支持开启累计运动选帧。");
+            return;
+        }
+        if (request && request->ocr_manifest && config.managed_vision_resources) {
+            fail(connection, correlation, "invalid_argument", "本地视觉资源由 Mirage 自动管理。");
+            return;
+        }
+        if (request && request->ocr_manifest &&
+            !persistence::valid_ocr_manifest_path(*request->ocr_manifest)) {
             fail(connection, correlation, "invalid_argument",
                  "OCR manifest must be an absolute bounded path or empty");
             return;
@@ -2430,7 +2479,12 @@ struct RuntimeService::Impl {
             }
         }
         if (request) {
-            settings.vision = persistence::VisionSettings{request->ocr_manifest};
+            const bool motion = request->temporal_motion.value_or(
+                settings.vision ? settings.vision->temporal_motion
+                                : config.perception_temporal_motion);
+            const auto path = request->ocr_manifest.value_or(
+                settings.vision ? settings.vision->ocr_manifest : config.ocr_manifest.string());
+            settings.vision = persistence::VisionSettings{path, motion};
             const auto saved = core->settings_store->save(persistence::encode_settings(settings));
             if (!saved.ok) {
                 fail(connection, correlation, "internal", "cannot save vision settings");
@@ -2438,11 +2492,18 @@ struct RuntimeService::Impl {
             }
         }
         const auto active = config.ocr_manifest.string();
-        const auto path = settings.vision ? settings.vision->ocr_manifest : active;
-        respond(connection, correlation,
-                ipc::VisionConfiguration{path, active, integration::PpOcrPipeline::supported(),
-                                         core->ocr_pipeline && core->ocr_pipeline->running(),
-                                         path != active});
+        const auto path = settings.vision && !config.managed_vision_resources
+                              ? settings.vision->ocr_manifest
+                              : active;
+        const bool motion =
+            settings.vision ? settings.vision->temporal_motion : config.perception_temporal_motion;
+        respond(
+            connection, correlation,
+            ipc::VisionConfiguration{
+                path, active, integration::PpOcrPipeline::supported(),
+                core->ocr_pipeline && core->ocr_pipeline->running(),
+                path != active || (motion_supported && motion != config.perception_temporal_motion),
+                motion, config.perception_temporal_motion, motion_supported});
     }
 
     void handle_model_get(std::uint64_t connection, std::uint64_t correlation,
@@ -2702,14 +2763,10 @@ struct RuntimeService::Impl {
                  "selected thinking option is not supported by this model");
             return;
         }
-        if (request.text.size() > kMaxDialogTextBytes) {
-            fail(connection_id, correlation_id, "invalid_argument",
-                 "dialog text exceeds the " + std::to_string(kMaxDialogTextBytes) + " byte budget");
-            return;
-        }
-        // DEC-080: chat_only selects the tool-free path even if an IPC caller
-        // asks for an agent. It never creates a desktop harness task.
-        request.agent = request.agent && request.access != "chat_only";
+        const auto access = request.access == "default"     ? integration::DesktopAccess::Full
+                            : request.access == "read_only" ? integration::DesktopAccess::ReadOnly
+                                                            : integration::DesktopAccess::Denied;
+        const bool desktop = access != integration::DesktopAccess::Denied;
         std::string turn_id;
         auto pet_feed = std::make_shared<detail::PetTextFeed>();
         std::string agent_task_id;
@@ -2730,8 +2787,7 @@ struct RuntimeService::Impl {
                     std::find_if(log.turns.begin(), log.turns.end(), [&log](const auto &turn) {
                         return turn.turn_id == log.in_flight_turn_id;
                     });
-                if (request.agent ||
-                    (active != log.turns.end() && !active->agent_task_id.empty())) {
+                if (desktop || (active != log.turns.end() && !active->agent_task_id.empty())) {
                     fail(connection_id, correlation_id, "invalid_state",
                          "another model turn is active");
                     return;
@@ -2778,7 +2834,7 @@ struct RuntimeService::Impl {
                 }
                 previous_log = log;
             }
-            if (request.agent) {
+            if (desktop) {
                 if (core->hydrated_sessions.contains(request.session_id)) {
                     auto rebound = core->harness_sessions.find(request.session_id);
                     if (rebound == core->harness_sessions.end()) {
@@ -2827,12 +2883,12 @@ struct RuntimeService::Impl {
         // Bounded worker: the pinned model stack enforces its own transport
         // deadlines; the executor stop token ends the wait on teardown.
         const std::string session_id = request.session_id;
-        const std::string transcript = render_dialog_transcript(core, session_id);
+        auto history = snapshot_dialog_history(core, session_id);
         auto ready = std::make_shared<kairo::comm::PhaseGate>("dialog-admission");
         auto dialog_submission = core->executor.submit_cancellable(
-            [core = core, ready, session_id, turn_id, transcript, pet_feed, text = request.text,
-             agent = request.agent, agent_task_id, host_session_id, reasoning = request.reasoning,
-             tools_allowed = request.access == "default", raw = this](kairo::StopToken stop) {
+            [core = core, ready, session_id, turn_id, history = std::move(history), pet_feed,
+             text = request.text, access, agent_task_id, host_session_id,
+             reasoning = request.reasoning, raw = this](kairo::StopToken stop) {
                 // Startup coordination belongs to Executor; no private queue or waiter.
                 while (!ready->has_reached(1)) {
                     if (ready->is_closed() || stop.stop_requested())
@@ -2841,9 +2897,12 @@ struct RuntimeService::Impl {
                 }
                 try {
                     run_dialog_turn(
-                        core, session_id, turn_id, transcript, text, stop, agent, agent_task_id,
-                        reasoning, tools_allowed, host_session_id,
-                        [raw] { raw->refresh_pet_from_dialog(); }, pet_feed);
+                        core, session_id, turn_id, history, text, stop, access, agent_task_id,
+                        reasoning, host_session_id, [raw] { raw->refresh_pet_from_dialog(); },
+                        pet_feed,
+                        [raw](const auto &experience, const auto &step) {
+                            raw->learn_agent_task(experience, step);
+                        });
                 } catch (...) {
                     mirage::integration::DialogCompletion failed;
                     failed.failed = true;
@@ -3231,9 +3290,8 @@ struct RuntimeService::Impl {
         }
         return result;
     }
-    bool commit_workflow_catalog(std::uint64_t connection, std::uint64_t correlation,
-                                 const persistence::WorkflowCatalog &records,
-                                 const std::string &remove = {}) {
+    HostOutcome commit_workflow_catalog_records(const persistence::WorkflowCatalog &records,
+                                                const std::string &remove) {
         // Build the visible projection before durable commit; swapping it cannot allocate.
         auto projection = workflow_catalog_projection(records);
         auto committed = workflow_committed;
@@ -3248,9 +3306,7 @@ struct RuntimeService::Impl {
         }
         if (versions > 1024) {
             core->host.discard_workflow_publication();
-            fail(connection, correlation, "unavailable",
-                 "committed workflow version capacity exhausted");
-            return false;
+            return {false, {"unavailable", "committed workflow version capacity exhausted"}};
         }
         persistence::SaveResult stored{true, {}};
         if (workflow_store)
@@ -3262,22 +3318,82 @@ struct RuntimeService::Impl {
         }
         if (!stored.ok) {
             core->host.discard_workflow_publication();
-            fail(connection, correlation, "io_error", stored.error);
-            return false;
+            return {false, {"io_error", stored.error}};
         }
         const auto activated = remove.empty() ? core->host.activate_workflow_publication()
                                               : core->host.remove_workflow_call(remove);
         if (!activated.ok) {
             core->host.discard_workflow_publication();
             workflow_catalog_healthy = false;
-            fail(connection, correlation, "unavailable",
-                 "workflow catalog activation failed; restart service");
-            return false;
+            return {false, {"unavailable", "workflow catalog activation failed; restart service"}};
         }
         std::lock_guard lock(core->workflows.mutex);
         core->workflows.workflows.swap(projection);
         workflow_committed.swap(committed);
-        return true;
+        return {true, {}};
+    }
+    bool commit_workflow_catalog(std::uint64_t connection, std::uint64_t correlation,
+                                 const persistence::WorkflowCatalog &records,
+                                 const std::string &remove = {}) {
+        const auto result = commit_workflow_catalog_records(records, remove);
+        if (!result.ok)
+            fail(connection, correlation, result.error.code, result.error.message);
+        return result.ok;
+    }
+
+    // DEC-156: one scoped metadata record per settled turn, independently
+    // of the optional catalog draft. Never overwrite a user's draft or publish a tool.
+    void learn_agent_task(integration::AgentTaskExperience experience,
+                          const std::optional<integration::AgentApplicationExperience> &step) {
+        bool eligible = false;
+        {
+            std::lock_guard lock(core->dialogs.mutex);
+            const auto session = core->dialogs.sessions.find(experience.session_id);
+            if (session == core->dialogs.sessions.end() ||
+                session->second.in_flight_turn_id != experience.turn_id ||
+                session->second.turns.empty())
+                return;
+            const auto &turn = session->second.turns.back();
+            if (turn.turn_id != experience.turn_id || turn.status != "pending")
+                return;
+            eligible = step && experience.outcome == "completed" && !turn.cancel_requested;
+        }
+        integration::AgentWorkflowDraft draft;
+        if (eligible)
+            draft = integration::compile_agent_application_draft(*step);
+        experience.candidate_id = draft.id;
+
+        std::string error;
+        if (!core->workflow_learning->record_agent_task(experience, error)) {
+            std::cerr << "mirage-service: " << error << '\n';
+            return;
+        }
+        if (draft.id.empty() || !workflow_store)
+            return;
+        if (!workflow_catalog_healthy) {
+            std::cerr << "mirage-service: Agent Workflow draft catalog unavailable\n";
+            return;
+        }
+        auto records = workflow_catalog_snapshot();
+        if (records.contains(draft.id))
+            return;
+        if (records.size() >= core->workflows.capacity) {
+            std::cerr << "mirage-service: Agent Workflow draft catalog is full\n";
+            return;
+        }
+        const auto document = integration::read_workflow_document(draft.definition_json);
+        if (!document || document.document.id != draft.id) {
+            std::cerr << "mirage-service: Agent Workflow draft failed validation\n";
+            return;
+        }
+        auto &record = records[draft.id];
+        record.head_json = std::move(draft.definition_json);
+        record.head_digest = document.document.digest;
+        record.updated_at_ms = wall_now_ms();
+        const auto stored = commit_workflow_catalog_records(records, {});
+        if (!stored.ok)
+            std::cerr << "mirage-service: Agent Workflow draft persistence failed ("
+                      << stored.error.code << ")\n";
     }
     HostOutcome restore_workflow_catalog() {
         if (!config.persist_workflow_state)
@@ -4092,6 +4208,12 @@ RuntimeService::start(std::shared_ptr<mirage::integration::DesktopEnvironmentBin
         return outcome;
     }
     const auto refresh = impl_->config.perception_recognition_refresh_ms;
+    if (impl_->config.perception_temporal_motion && !impl_->config.perception_async_recognition) {
+        outcome.error = {"invalid_argument",
+                         "motion temporal selection requires layered perception"};
+        impl_->lifecycle.store(Impl::Lifecycle::Terminal, std::memory_order_release);
+        return outcome;
+    }
     if (refresh < 0 || refresh > 5000 || (refresh > 0 && refresh < 100) ||
         ((impl_->config.perception_object_tracking || impl_->config.perception_async_recognition) &&
          refresh == 0)) {
@@ -4218,7 +4340,10 @@ RuntimeService::start(std::shared_ptr<mirage::integration::DesktopEnvironmentBin
             error = "OCR initialization rejected or failed";
         }
         if (!impl_->core->ocr_pipeline) {
-            outcome.error = {"unavailable", error};
+            outcome.error = {"unavailable",
+                             impl_->config.managed_vision_resources
+                                 ? "Mirage 本地视觉资源不可用，请修复或重新安装 Mirage。" + error
+                                 : error};
             impl_->core->executor.shutdown(true);
             impl_->lifecycle.store(Impl::Lifecycle::Terminal, std::memory_order_release);
             return outcome;
@@ -4227,9 +4352,11 @@ RuntimeService::start(std::shared_ptr<mirage::integration::DesktopEnvironmentBin
         impl_->resident_perception = std::make_shared<integration::ResidentDesktopPerception>(
             [pipeline = impl_->core->ocr_pipeline.get(), executor = &impl_->core->executor,
              async = impl_->config.perception_async_recognition,
+             temporal_motion = impl_->config.perception_temporal_motion,
              tracking = impl_->config.perception_object_tracking,
              refresh = std::chrono::milliseconds{impl_->config.perception_recognition_refresh_ms}](
                 auto session, auto options) {
+                options.temporal_motion = temporal_motion;
                 if (async)
                     return integration::connect_layered_desktop(
                         *executor, std::move(session), std::move(options),
@@ -4394,6 +4521,7 @@ RuntimeService::start(std::shared_ptr<mirage::integration::DesktopEnvironmentBin
                         record.reply_text = turn.reply_text;
                         record.parts = turn.parts;
                         record.timings = turn.timings;
+                        record.event_trace = turn.event_trace;
                         record.process_sequence = turn.process_sequence;
                         record.error = turn.error;
                         record.sequence = turn.sequence;
@@ -4412,6 +4540,15 @@ RuntimeService::start(std::shared_ptr<mirage::integration::DesktopEnvironmentBin
         }
     }
 
+    if (auto desktop = std::dynamic_pointer_cast<integration::MiraEnvironmentBinding>(binding);
+        desktop && impl_->resident_perception) {
+        std::weak_ptr<integration::ResidentDesktopPerception> resident = impl_->resident_perception;
+        desktop->bind_resident([resident] {
+            if (auto source = resident.lock())
+                return source->attach(false, {});
+            return integration::PerceptionConnection{};
+        });
+    }
     const HostOutcome hosted = impl_->core->host.start(binding);
     if (!hosted.ok) {
         impl_->publish_host_status(HostStatus::Failed);

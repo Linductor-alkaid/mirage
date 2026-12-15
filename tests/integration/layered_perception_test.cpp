@@ -7,6 +7,7 @@
 #include <kairo/executor.hpp>
 #include <mirage/integration/continuous_desktop_session.hpp>
 #include <mirage/integration/fake_visual_backend.hpp>
+#include <mirage/integration/mira_environment_binding.hpp>
 #include <mirage/integration/visual_observation_pipeline.hpp>
 #include <thread>
 
@@ -100,6 +101,15 @@ void independent_baselines_age_media_and_cancel() {
                      .reason == "confirmation_pending");
     sampler.reset();
     sample = recognized();
+    MIRAGE_CHECK(sampler.sample(frame, 2s, {}).ok());
+    // Content of an established identity can still be awaiting semantic debounce.
+    sample.events.emplace_back().kind = "visual_region_changed";
+    MIRAGE_CHECK(sampler.recognize(frame, sample, {}).ok());
+    auto verify = sampler.sample(detail::sampled_frame(original, "sample", 7, at + 100ms), 2s, {});
+    MIRAGE_CHECK(verify && verify.value().reason == "confirmation_pending" &&
+                 verify.value().recognize && !verify.value().work.roi);
+    sampler.reset();
+    sample.events.clear();
     MIRAGE_CHECK(sampler.sample(frame, 2s, {}).ok());
     sample.media = {true, .25, .25, .5, .5};
     MIRAGE_CHECK(sampler.recognize(frame, sample, {}).ok());
@@ -235,6 +245,56 @@ class Raw final : public d::DesktopCaptureSession {
         return {true, false, std::move(image), {}};
     }
 };
+void resident_exact_pixels() {
+    Owner owner;
+    auto state = std::make_shared<SourceState>();
+    ResidentDesktopPerception resident([&](auto raw, auto options) {
+        return connect_layered_desktop(
+            owner.executor, std::move(raw), std::move(options),
+            [](const auto &image, const auto &, const auto &, const auto &, auto, auto,
+               std::uint64_t generation, const auto &) {
+                auto sample = recognized();
+                sample.source_epoch = generation;
+                sample.frame_sequence = image.source_sequence;
+                return sample;
+            },
+            5s);
+    });
+    MiraEnvironmentBinding env(std::make_shared<mirage::testing::FakeDesktopEnvironment>());
+    env.bind_resident([&] { return resident.attach(false, {}); });
+    PerceptionSessionOptions options;
+    options.sample_period = 100ms;
+    MIRAGE_CHECK(resident.adopt(std::make_unique<Raw>(state), options));
+    auto chat = resident.attach(false, {});
+    mira::ObservationRequest query;
+    query.required.perception = 1;
+    auto ctx = mira::make_control_context();
+    ctx.session = mira::SessionId::generate();
+    MIRAGE_CHECK(until([&] { return bool(env.observe(query, ctx)); }));
+    const auto before = chat.feed->view();
+    MIRAGE_CHECK(!before.scene && before.recognition_deferred && before.recognized);
+    auto evidence = env.observe(query, ctx);
+    MIRAGE_CHECK(evidence && evidence.value().perception.front().value.label == "button" &&
+                 evidence.value().aggregate_span.normalized_end.monotonic ==
+                     before.scene_observed_at);
+    state->intensity = 101;
+    MIRAGE_CHECK(until([&] { return chat.feed->view().frames >= before.frames + 2; }));
+    MIRAGE_CHECK(chat.feed->view().analyzed == before.analyzed);
+    MIRAGE_CHECK(!env.observe(query, ctx));
+    // Both changed and static pixels need a later full scan within the verification budget.
+    query.mode = mira::ObservationMode::Verification;
+    query.max_age = 0ms;
+    for (int n = 0; n < 2; ++n) {
+        const auto analyzed = chat.feed->view().analyzed;
+        ctx.started_at = mira::Timestamp::now();
+        ctx.deadline = ctx.started_at.monotonic + 2s;
+        auto fresh = env.observe(query, ctx);
+        MIRAGE_CHECK(fresh && fresh.value().aggregate_span.normalized_begin.monotonic >
+                                  ctx.started_at.monotonic);
+        MIRAGE_CHECK(chat.feed->view().analyzed > analyzed);
+    }
+    resident.stop();
+}
 struct Ocr final : m::OcrBackend {
     FakeOcrBackend identity;
     std::atomic<unsigned> calls{0}, cancelled{0};
@@ -528,12 +588,74 @@ void timeout_and_executor_shutdown_close_the_source() {
     }));
     const auto timed = source.feed->view();
     MIRAGE_CHECK(timed.events.empty() && !timed.scene && timed.error == "deadline_exceeded");
+    MIRAGE_CHECK(timed.failure_stage == PerceptionFailureStage::analysis &&
+                 !perception_source_unavailable(timed));
+    MIRAGE_CHECK(timed.dispatch && timed.dispatch->execution_timeouts > 0);
     MIRAGE_CHECK(state->calls > 5 && timed.dispatch->sampled > 5);
     owner.executor.shutdown(true);
     MIRAGE_CHECK(source.feed->view().state == "stopped");
     MIRAGE_CHECK(!source.session->reusable());
     source.session.reset();
     MIRAGE_CHECK(state->closed == 1);
+}
+
+void repeated_execution_timeout_reduces_recognition_resolution() {
+    Owner owner;
+    auto state = std::make_shared<SourceState>();
+    state->width = 1600;
+    state->height = 320;
+    PerceptionSessionOptions options;
+    options.source_id = "compact-after-timeouts";
+    options.sample_period = 100ms;
+    std::atomic<unsigned> full_calls{0}, compact_calls{0};
+    auto source = connect_layered_desktop(
+        owner.executor, std::make_unique<Raw>(state), options,
+        [&](const auto &image, const auto &, const auto &, const auto &, auto, auto,
+            std::uint64_t generation, const auto &) {
+            if (image.width > 960) {
+                ++full_calls;
+                PerceptionSample failure;
+                failure.error = {"deadline_exceeded", "simulated backend execution timeout"};
+                return failure;
+            }
+            ++compact_calls;
+            auto result = recognized();
+            result.source_epoch = generation;
+            result.frame_sequence = image.source_sequence;
+            PerceptionEvent observed;
+            observed.kind = "appeared";
+            observed.source_epoch = generation;
+            observed.frame_sequence = image.source_sequence;
+            observed.x = 48;
+            observed.y = 24;
+            observed.width = 24;
+            observed.height = 12;
+            result.events.push_back(observed);
+            return result;
+        },
+        5s);
+    MIRAGE_CHECK(until([&] { return !source.feed->view().events.empty(); }));
+    const auto reduced = source.feed->view();
+    MIRAGE_CHECK(reduced.dispatch && reduced.dispatch->compact_recognition &&
+                 reduced.dispatch->recognition_fallbacks == 1 &&
+                 reduced.dispatch->recognition_width == 960 &&
+                 reduced.dispatch->recognition_height == 192);
+    MIRAGE_CHECK(reduced.dispatch && reduced.dispatch->execution_timeouts == 2 &&
+                 reduced.dispatch->queue_timeouts == 0);
+    MIRAGE_CHECK(full_calls == 2 && compact_calls >= 1 && reduced.analyzed >= 1);
+    if (!reduced.events.empty()) {
+        const auto &observed = reduced.events.front();
+        MIRAGE_CHECK(observed.x == 80 && observed.y == 40 && observed.width == 40);
+    }
+    const auto next_frame = reduced.frames + 1;
+    state->width = 1601;
+    MIRAGE_CHECK(until([&] {
+        const auto view = source.feed->view();
+        return view.frames >= next_frame && view.dispatch && !view.dispatch->compact_recognition &&
+               view.dispatch->recognition_width == 1600;
+    }));
+    source.session.reset();
+    MIRAGE_CHECK(source.feed->view().state == "stopped");
 }
 
 void paint(d::ImageFrame &image, int x, int y, int width, int height, int value) {
@@ -989,11 +1111,13 @@ int main() {
     capture_owner_routes_real_regional_work_and_suppresses_equal_content();
     regional_gates_select_capabilities_without_renewing_full_baseline();
     actual_regional_backend_execution_preserves_global_state();
+    resident_exact_pixels();
     independent_baselines_age_media_and_cancel();
     confirmed_recognition_seeds_live_cv_tracking();
     production_pipeline_cv_progresses_during_ocr_and_preserves_history();
     original_dimensions_late_result_and_generation_barrier();
     rejection_failure_timeout_and_authority();
     timeout_and_executor_shutdown_close_the_source();
+    repeated_execution_timeout_reduces_recognition_resolution();
     return mirage::testing::finish("layered_perception_test");
 }

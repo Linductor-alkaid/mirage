@@ -1134,16 +1134,10 @@ void scenario_session_state_strict_rejections() {
                                   R"(","chat_turns":[{"turn_id":"t","status":"ok","user_text":")" +
                                   oversized_text + R"(","reply_text":"r"}]}]})";
     const auto turn_decoded = persistence::decode_session_state(turn_body);
-    MIRAGE_CHECK(!turn_decoded.ok);
-    if (!turn_decoded.ok) {
-        MIRAGE_CHECK(turn_decoded.error.find("16384") != std::string::npos);
-    }
-
-    // NOTE (independent verification, M5-08 round 1): the 16 KiB text bound
-    // is NOT asserted — bounded_string failures are swallowed for the turn
-    // and journal string members (no else branch), so an oversized text is
-    // silently dropped and the document decodes instead of being rejected;
-    // the bound assertions land together with the fix.
+    MIRAGE_CHECK(turn_decoded.ok && turn_decoded.state.sessions.size() == 1 &&
+                 turn_decoded.state.sessions.front().chat_turns.size() == 1 &&
+                 turn_decoded.state.sessions.front().chat_turns.front().user_text ==
+                     oversized_text);
 }
 
 } // namespace
@@ -1155,9 +1149,16 @@ void scenario_vision_settings() {
     const auto decoded = persistence::decode_settings(persistence::encode_settings(settings));
     MIRAGE_CHECK(decoded.ok && decoded.settings.vision &&
                  decoded.settings.vision->ocr_manifest == settings.vision->ocr_manifest);
+    MIRAGE_CHECK(decoded.ok && !decoded.settings.vision->temporal_motion);
+    settings.vision->temporal_motion = true;
+    const auto motion = persistence::decode_settings(persistence::encode_settings(settings));
+    MIRAGE_CHECK(motion.ok && motion.settings.vision && motion.settings.vision->temporal_motion);
+    settings.vision->temporal_motion = false;
     MIRAGE_CHECK(persistence::decode_settings(R"({"schema":1,"vision":{"ocr_manifest":""}})").ok);
     for (const auto *body : {R"({"schema":1,"vision":[]})", R"({"schema":1,"vision":{}})",
                              R"({"schema":1,"vision":{"ocr_manifest":1}})",
+                             R"({"schema":1,"vision":{"ocr_manifest":"","temporal_motion":1}})",
+                             R"({"schema":1,"vision":{"ocr_manifest":"","temporal_motion":null}})",
                              R"({"schema":1,"vision":{"ocr_manifest":"relative.json"}})",
                              R"({"schema":1,"vision":{"ocr_manifest":"/tmp/a\u0000b"}})",
                              R"({"schema":1,"vision":{"ocr_manifest":"/tmp/a\nb"}})",

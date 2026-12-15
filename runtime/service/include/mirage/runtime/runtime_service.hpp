@@ -135,6 +135,9 @@ struct ServiceConfig {
     /// DEC-057: explicit local PP-OCR artifact manifest. Empty disables OCR;
     /// unavailable build/resources fail start instead of claiming perception.
     std::filesystem::path ocr_manifest;
+    /// DEC-153: product-owned bundled resources. Ignore saved path overrides and
+    /// reject IPC path changes; function preferences remain independently writable.
+    bool managed_vision_resources = false;
     /// DEC-118: continuous perception sampling period in milliseconds.
     /// Linux defaults to 200ms (DEC-128); explicit 0 retains the legacy
     /// 250ms fallback. Accepted periods are 100–1000ms. Target rates are
@@ -155,6 +158,8 @@ struct ServiceConfig {
     bool perception_object_tracking = true;
     bool perception_async_recognition = true;
 #endif
+    /// DEC-152: bounded temporal selection experiment; requires layered sampling.
+    bool perception_temporal_motion = false;
     /// Model layer configuration (DEC-027, M5-06): when `enabled` and valid,
     /// start() assembles the pinned model stack and the session.chat dialog
     /// face is served (hello `chat` = true). An enabled-but-invalid config
