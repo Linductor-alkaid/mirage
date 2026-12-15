@@ -13,6 +13,7 @@
 
 - [x] 文件和进程工具使用受信任的模块目录，验证权限、取消、身份和实际文件操作。
 - [x] M15-29a 会话桌面原子和基础工具共同准入，验证观察身份、只读拒绝、动作及平台验证。
+- [ ] M15-29a 补验 X11 窗口列表与前台查询一致性，在私有桌面切换会话权限。
 - [ ] 桌面原子动作、观察和验证接入受管入口，复核授权和观察生命周期。
 
 2026-12-15，Linux Debug，Mira `77e9e7a`。`basic_agent_toolset_test`、`desktop_image_supply_test` 和状态隔离夹具共 4/4 通过。
@@ -36,6 +37,9 @@ Linux Debug 不含 native frontend。首轮 138/139，私有总线激活了系�
 
 2026-12-15，M15-29a。Linux Debug 在上述私有桌面下运行 `harness_desktop_tools_test`、`desktop_action_policy_test`、`action_contract_test`、`post_action_verification_test`、`input_method_state_fixture_test`、`basic_agent_toolset_test`、`managed_desktop_tools_test` 和两个隔离夹具，9/9 通过。
 首轮旧断言要求每轮首个工具随机换 ID。改为按名检查 `desktop.window.front` 跨轮的身份和规格摘要，另验证同任务新一轮拒绝旧观察、只读视图拒绝完整权限的文本输入提案，两次均未进入平台授权和输入。复测动作验证、语义树、取消和失败处理。工作流编辑器的独立参数契约保持不变。
+
+2026-12-15，`566fa93`，`managed_desktop_tools_test` 的 21 项检查通过。模型上限 10 和 4 时，受管入口在六次请求中发现工具、加载并读取真实临时文件、切换到模拟窗口前台查询、回传结果并回复。64 槽用例仅授权 `read`。私有桌面全量 140/140 和真实服务三档权限长文联验通过。
+额外启动真实托盘，在 Openbox 下 `desktop_window_list` 返回标题为空的窗口装饰框，未找到已显示的 `xmessage` 客户端。按 DEC-161 补验。
 
 ## M15-28 感知归属迁移
 
