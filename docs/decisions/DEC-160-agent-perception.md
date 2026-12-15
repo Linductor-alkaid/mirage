@@ -30,3 +30,5 @@ Linux `8c5632d` 开发工作树含原有未提交修改，启用 PP-OCR 和 YOLO
 2026-12-15，Mira `de579d8`。`task_perception_test` 与隔离夹具 3/3 通过。同一模拟常驻源保留对话只读租约，AgentLoop 经脚本模型和新观察确认场景，WorldState 投影对照来源与实体。WorkflowRuntime 首次执行模拟工具并通过验证，第二次在工具内撤权后拒绝完成。计数器共递增两次，桌面输入次数为零。
 
 2026-12-15，Mira `edc3c29` 的 `schedule_recognition` 决定首帧、过期、跟踪复核、媒体抑制和局部识别资格。分层验证及零时效读取经授权租约向原 kairo 队列提交一次整帧需求，采集端合并同一暂停代次的有效请求。排队成功不代表观察成功，仍需验证新采集时间、原始画面与授权。宿主保留采样、区域计算、时序选帧和有界识别派发。Linux native-release 开发工作树 `layered_perception_test`、`task_perception_test` 和隔离夹具 4/4 通过。5 秒识别周期下，微变和静态两次验证各在 2 秒截止前获得新帧，普通读取拒绝复用已变化的画面。
+
+2026-12-15，M15-28，`67e8ecd` 开发工作树。`layered_perception_acceptance.py` 使用本地 PP-OCRv5、YOLO 和 NotoSansCJK 合成 640、1600 宽图片，每档 14/14 通过。各有两段 20 帧静态输入无后端调用，文字变化仅调用局部 OCR，验证触发整帧 OCR 和检测并读到 SAVED。另用 `layered_production_acceptance` 同权重 640 宽、5 Hz、15 秒回放，连续同步对照通过，分层组未通过 `saved_observed`。跟踪显示第 52 帧完整识别读到 SAVED，但仅发布区域变化，下一次整帧时已进入空白阶段。由 Mirage 和 Mira 维护者补充确认调度后以相同参数复跑。

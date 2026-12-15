@@ -209,6 +209,22 @@ int run(kairo::Executor &executor, char **argv) {
     timer.future.get();
     auto aged = tick(changed, "age-audit");
     gate("age_forces_full_scan", aged.recognize && !aged.work.roi);
+    // Verification of identical pixels must bypass the age and change gates.
+    const auto frame = i::detail::sampled_frame(changed, "real-replay", ++sequence, Clock::now());
+    auto fresh = sampler.sample(frame, 5s, {}, true);
+    const bool full = fresh && fresh.value().recognize && !fresh.value().work.roi &&
+                      fresh.value().work.ocr && fresh.value().work.detector &&
+                      fresh.value().reason == "fresh_observation";
+    gate("verification_requests_full_scan", full);
+    if (full) {
+        auto result = observe(changed, "verification", fresh.value().work);
+        gate("verification_has_current_text",
+             result.ok && result.objects_complete && !result.skipped &&
+                 std::any_of(result.objects.begin(), result.objects.end(), [](const auto &entry) {
+                     return entry.content_observed &&
+                            entry.object.text.find("SAVED") != std::string::npos;
+                 }));
+    }
     auto negative = observe(blank, "blank", {}, "negative-control");
     gate("blank_negative", negative.ok && negative.objects_complete && negative.objects.empty());
     gate("no_capture_or_action_refs",
