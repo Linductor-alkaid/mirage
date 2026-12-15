@@ -23,9 +23,8 @@ class Model(BaseHTTPRequestHandler):
         reading = 'Next excerpt\n' in str(body['messages'][-1]['content'])
         message = dict(role='assistant', content='private notes' if reading else 'answer')
         finish = 'stop'
-        if getattr(self.server, 'next_tool', None):
-            name, arguments = self.server.next_tool
-            self.server.next_tool = None
+        if getattr(self.server, 'tool_sequence', None):
+            name, arguments = self.server.tool_sequence.pop(0)
             call = dict(id='call_' + name, type='function', function=dict(
                 name=name, arguments=json.dumps(arguments)))
             if body.get('stream'):
@@ -51,8 +50,10 @@ class Model(BaseHTTPRequestHandler):
 
 
 @contextlib.contextmanager
-def service(binary, root, server, window, *options):
+def service(binary, root, server, window, *options, desktop_env=None):
     env = dict(HOME=str(root), PATH='/usr/bin:/bin', LANG='C.UTF-8', FIXTURE_TOKEN='synthetic')
+    if desktop_env:
+        env.update(desktop_env)
     for name in ('CONFIG_HOME', 'DATA_HOME', 'CACHE_HOME', 'STATE_HOME', 'RUNTIME_DIR'):
         path = root / name
         path.mkdir(mode=0o700, exist_ok=True)
@@ -88,7 +89,7 @@ def latest(wire, session):
     return wire.call('session.chat.history', session_id=session, limit=1)['turns'][-1]
 
 
-def chat(server, wire, session, text, **fields):
+def chat(server, wire, session, text, *, expected_reply='answer', **fields):
     server.requests = []
     turn = wire.call('session.chat', session_id=session, text=text, **fields)['turn_id']
     deadline = time.monotonic() + 30
@@ -97,7 +98,7 @@ def chat(server, wire, session, text, **fields):
         entry = latest(wire, session)
         if entry['turn_id'] == turn and entry['status'] != 'pending':
             assert entry['status'] == 'ok', entry.get('error')
-            assert entry['user_text'] == text and entry['reply_text'] == 'answer'
+            assert entry['user_text'] == text and entry['reply_text'] == expected_reply
             assert 'private notes' not in json.dumps(entry.get('parts', []))
             return server.requests
     raise TimeoutError('chat settlement')
@@ -149,9 +150,9 @@ def run(binary, root, server):
         for access, expected in [('default', {'read', 'write', 'edit'}),
                                  ('read_only', {'read'}), ('chat_only', set())]:
             if access == 'default':
-                server.next_tool = ('write', dict(path='denied.txt', content='denied'))
+                server.tool_sequence = [('write', dict(path='denied.txt', content='denied'))]
             elif access == 'read_only':
-                server.next_tool = ('read', dict(path='notes.txt'))
+                server.tool_sequence = [('read', dict(path='notes.txt'))]
             calls = chat(server, wire, sid, 'Check workspace access', access=access)
             for request in calls:
                 names = {tool['function']['name'] for tool in request.get('tools', [])}
