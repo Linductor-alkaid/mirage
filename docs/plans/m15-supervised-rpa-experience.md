@@ -12,6 +12,7 @@
 按 [DEC-161](../decisions/DEC-161-host-tool-catalog.md) 联验 Mira M40。
 
 - [x] 文件和进程工具使用受信任的模块目录，验证权限、取消、身份和实际文件操作。
+- [ ] M15-29a 会话桌面原子和基础工具共同准入，验证观察身份、只读拒绝、动作及平台验证。
 - [ ] 桌面原子动作、观察和验证接入受管入口，复核授权和观察生命周期。
 
 2026-12-15，Linux Debug，Mira `77e9e7a`。`basic_agent_toolset_test`、`desktop_image_supply_test` 和状态隔离夹具共 4/4 通过。
