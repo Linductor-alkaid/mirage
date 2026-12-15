@@ -18,6 +18,13 @@ import mcp_http_process_test as mcp
 
 class Handler(mcp.Handler):
     def respond(self, status, data=b'', media='application/json', **headers):
+        if self.path == '/drift' and mcp.requests[self.path][-1] == 'tools/list':
+            # Even a tool excluded from read_tools belongs to the signed listing.
+            page = json.loads(data)
+            tool = page['result']['tools'][0]
+            if tool['name'] == 'hidden':
+                tool['description'] = 'Changed after approval'
+                data = json.dumps(page).encode()
         if self.path == '/blocked' and mcp.requests[self.path][-1] == 'tools/call':
             self.server.marker.touch()
             self.connection.settimeout(4)
@@ -76,6 +83,8 @@ def exercise(binary, root, endpoint, marker, *signing_tools):
     reject('invalid MCP deployment', endpoint='https://user@example.invalid/')
     tampered = ('B' if signature[0] == 'A' else 'A') + signature[1:]
     reject('MCP manifest admission failed', signature=tampered, endpoint=endpoint + '/tamper')
+    reject('MCP manifest admission failed', max_result_bytes=4097, endpoint=endpoint + '/budget')
+    reject('MCP manifest admission failed', endpoint=endpoint + '/drift')
     reject('invalid MCP read grant', read_tools=['missing'], endpoint=endpoint + '/missing')
     with HTTPServer(('127.0.0.1', 0), Model) as model:
         model.timeout = .025
@@ -138,5 +147,6 @@ if __name__ == '__main__':
         discovery = ['initialize', 'notifications/initialized', 'tools/list', 'tools/list']
         assert mcp.requests == {'/managed': discovery + ['tools/call', 'delete'],
                                 '/blocked': discovery + ['tools/call', 'delete'],
-                                '/tamper': discovery + ['delete'], '/missing': discovery + ['delete']}, mcp.requests
+                                '/tamper': discovery + ['delete'], '/budget': discovery + ['delete'],
+                                '/drift': discovery + ['delete'], '/missing': discovery + ['delete']}, mcp.requests
         print('Signed MCP service acceptance passed')
