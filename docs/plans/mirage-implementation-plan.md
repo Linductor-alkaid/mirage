@@ -14,7 +14,7 @@ native-release 与 DEB 交付完成；Release 120/120、真实推理与包校验
 
 ## 当前状态
 
-2026-12-15：[M15-29](m15-supervised-rpa-experience.md) 已在生产 `ModelLayer` 联验桌面工具及签名 HTTP MCP 部署目录，生产受管会话迁移仍在进行。
+2026-12-15：[M15-29](m15-supervised-rpa-experience.md) 已在生产 `ModelLayer` 和真实服务 IPC 联验签名 HTTP MCP 部署目录，启动参数见[接入示例](../examples/deployment-tools.md)，生产受管会话迁移仍在进行。
 
 2026-11-19：Mira 旧分支的容量与恢复增量经
 [Mira #131](https://github.com/Linductor-alkaid/mira/pull/131) 合入上游 master，

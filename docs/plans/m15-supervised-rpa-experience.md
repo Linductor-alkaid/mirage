@@ -18,7 +18,7 @@
 - [x] M15-29c 受管会话按任务构造桌面目录，联验重投与跨轮观察隔离。
 - [x] M15-29d 组合已准入的文件工具和任务桌面目录，验证身份、授权和观察隔离。
 - [x] M15-29e 在生产 ModelLayer 上联验已签名的 HTTP MCP 工具、会话授权与桌面工具共同投影。
-- [ ] M15-29f 服务启动读取部署文件，验证真实 IPC 会话调用、授权、配置拒绝及关停。
+- [x] M15-29f 服务启动读取部署文件，验证真实 IPC 会话调用、授权、配置拒绝及关停。
 - [ ] 桌面原子动作、观察和验证接入受管入口，复核授权和观察生命周期。
 
 2026-12-15，Linux Debug，Mira `77e9e7a`。`basic_agent_toolset_test`、`desktop_image_supply_test` 和状态隔离夹具共 4/4 通过。
@@ -73,6 +73,10 @@ Linux Debug 私有 HOME、XDG、Xvfb、Openbox 和 D-Bus 全量 140/140 通过�
 2026-12-15，M15-29e `0967f65`、`2eb13ad`，核验 Mira `1568f7c` 依赖锁。生产 `ModelLayer` 使用[部署目录](../examples/deployment-tools.md)、脚本模型和模拟桌面。`deployment_tools_test` 47 项检查通过。独立回环服务提供两页清单，固定公钥验证 Ed25519 签名。六轮输入共七次模型请求，服务只收到一次工具调用和一次会话删除。覆盖桌面与外部工具共同投影、实参和结果授权、跨会话隔离、撤权、断连、名称冒用及只读限制。
 Linux Debug 私有 HOME、XDG、Xvfb、Openbox 和 D-Bus 全量 141/141 通过。格式和公共头边界检查通过。真实服务和托盘仍使用原生工具与回环模型，三档权限各 19 页、重启恢复、窗口激活及焦点复核通过。
 本项验证 C++ 嵌入配置。CLI 和 `service.json` 尚未提供接入入口。Mirage 维护者在生产受管入口、第三方服务及凭据可用后补验相应接线，Windows 和 native frontend 待对应环境补验。
+
+2026-12-15，M15-29f `f3e786a`，核验 Mira `affcd3c`。服务新增[部署文件](../examples/deployment-tools.md)，`deployment_tools_test` 和 `mcp_service_acceptance` 2/2 通过。私有目录内执行真实 IPC 会话恢复、会话名单、纯聊天隔离、只读调用与结果回流。无效文件拒绝启动。篡改签名与工具名错误均未调用工具，远端各收到一次 DELETE。
+首轮测试按裸值检查工具响应，按实际 `status` 和 `result` 协议更正断言。阻塞关停时发现经验存储先于对话任务关闭。调整为先取消并等待对话写入，再关闭学习存储、MCP 和 Executor。连续 5 次验证阻塞请求收拢、一次 DELETE 和重启后查到 `cancelled` 经验。
+Linux Debug 私有桌面全量 142/142，格式与公共头检查通过。原生目录三档权限长文各 19 页、恢复与托盘窗口激活通过。MCP 使用独立回环服务和回环模型。Mirage 维护者在提供目标服务和凭据后补验真实第三方服务，Windows、native frontend 和生产受管入口仍待前述条件。
 
 ## M15-28 感知归属迁移
 

@@ -1,10 +1,40 @@
 # 给 Mirage 会话接入外部工具
 
-适用于嵌入 `RuntimeService` 的 C++ 宿主，依据 [DEC-161](../decisions/DEC-161-host-tool-catalog.md)。
-`ModelLayerConfig::deployment_tools` 接收一个已经过 Mira 准入的目录，以及宿主提供的实时授权函数。
-CLI、`service.json` 和模型设置界面尚未提供服务器配置入口。
+服务启动时可装配一个已签名的 HTTP MCP 目录。嵌入 `RuntimeService` 的 C++ 宿主也可以直接提供原生或 MCP 目录和实时授权函数。两种入口共用 [DEC-161](../decisions/DEC-161-host-tool-catalog.md) 的会话授权规则，不能同时指定。
 
-## 装配
+## 通过服务启动参数接入
+
+使用具备 OpenSSL Ed25519 验签支持的构建。将部署文件与模型配置分开保管，仅允许受信任的部署者写入。启动时传入两个路径。
+
+```bash
+mirage-service --config /path/to/service.json --mcp-config /path/to/mcp.json
+```
+
+下面是 `mcp.json` 模板。替换端点、会话 ID、公钥、离线签名及清单对应字段后使用。
+
+```json
+{
+  "schema": 1,
+  "endpoint": "https://tools.example.org/mcp",
+  "module": "office.status",
+  "signer": "office",
+  "public_key": "<base64-ed25519-public-key>",
+  "signature": "<base64-detached-signature>",
+  "max_concurrent": 1,
+  "max_result_bytes": 4096,
+  "sessions": ["<product-session-id>"],
+  "read_tools": ["remote_read"]
+}
+```
+
+- `sessions` 填入 `session.open` 返回的产品会话 ID。使用 `["*"]` 会授权所有有身份的会话，包括以后新建的会话。纯聊天仍然看不到工具。
+- `read_tools` 是允许调用的只读工具名。授权范围包括符合该工具参数规格的全部调用。完整访问的会话也受这份名单限制。需按实参细分授权时使用下方 C++ 接口。
+- 使用模块版本 `1.0.0` 和 `ed25519` 算法，按 [Mira 离线审批说明](../../third_party/mira/docs/api/model-agent-loop.md#固定公钥验证进程外清单) 签署完整清单。并发上限和结果字节预算参与签名。签名不覆盖端点、授权范围和公钥本身。部署文件是信任根，不能交给模型或不受信任的工具改写。
+- 使用 HTTPS 和系统信任库。仅对本机测试开放 `http://127.0.0.1:端口/路径`。此入口不支持凭据、URL 查询参数、重定向或 stdio。`service.json` 和模型设置界面不保存部署信息。
+
+启动时服务使用现有 kairo Executor 建立连接。发现失败、验签失败、工具不存在或不符合只读策略时启动失败。改动配置或重新连接需重启。关停时服务先撤销连接，等对话写入经验后再删除远端会话并关闭传输。取消无法回滚已发出的远端请求。
+
+## 通过 C++ 嵌入服务
 
 在服务启动前通过 `mira::ToolCatalog::create` 准入原生模块或 MCP 会话。MCP 的初始化、分页列举、离线签名和验签见
 [Mira 接入说明](../../third_party/mira/docs/api/model-agent-loop.md#由-mira-建立-mcp-http-会话)。
@@ -37,13 +67,15 @@ config.model.deployment_tools = std::move(binding);
 
 ## 收拢与验证
 
-关闭时先停止新请求、撤销连接，等待服务和当轮调用退出。释放共享目录后显式结束 MCP 会话，再关闭传输及其外部 Executor。撤销不能回滚已发出的请求。重连需要重新列举并验证清单。
+嵌入方关闭时先停止新请求、撤销连接，等待服务和当轮调用退出。释放共享目录后显式结束 MCP 会话，再关闭传输及其外部 Executor。撤销不能回滚已发出的请求。重连需要重新列举并验证清单。
 
-Linux 启用 OpenSSL 验签且可用 Python 3 时可运行以下联验。
+Linux 启用 OpenSSL 验签且可用 Python 3.11 及以上版本时可运行以下联验。
 
 ```bash
-cmake --build build/debug --target deployment_tools_test
-ctest --test-dir build/debug -R '^deployment_tools_test$' --output-on-failure
+cmake --build build/debug --target mirage-service deployment_tools_test
+ctest --test-dir build/debug -R '^(deployment_tools_test|mcp_service_acceptance)$' --output-on-failure
 ```
 
 [集成测试](../../tests/integration/deployment_tools_test.cpp)使用生产 ModelLayer、脚本模型、模拟桌面和独立回环 HTTP 服务。服务端核对初始化、两页列举、一次调用和一次会话删除。测试使用已签名的固定清单，无需配置真实账户。
+
+[服务进程测试](../../tests/manual/mcp_service_acceptance.py)使用私有目录、回环模型和独立 MCP 服务。测试恢复一个真实产品会话，验证指定会话可见性、跨会话隔离、返回值、配置错误及撤销。最后一次调用不返回结果，服务退出时取消请求，重启后通过 `workflow.learning.experience` 查验取消记录。
