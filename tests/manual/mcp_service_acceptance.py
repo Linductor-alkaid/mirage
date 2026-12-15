@@ -1,4 +1,5 @@
 """Exercise signed MCP grants over the real Linux service IPC in a private home."""
+import base64
 import json
 import re
 import subprocess
@@ -25,8 +26,31 @@ class Handler(mcp.Handler):
         super().respond(status, data, media, **headers)
 
 
-def exercise(binary, root, endpoint, marker):
-    key, signature = re.findall(r'"([A-Za-z0-9+/]+=+)"', (fixtures / 'signed_listing.hpp').read_text())
+def sign_reviewed_listing(root, digest_tool, openssl):
+    tools = [dict(name=name, description='Read status', annotations=dict(readOnlyHint=True),
+                  inputSchema=dict(type='object', additionalProperties=False))
+             for name in ('hidden', 'remote_read')]
+    source = root / 'tools.json'
+    source.write_text(json.dumps(tools))
+    digest = root / 'digest.bin'
+    value = subprocess.check_output([digest_tool, 'fixture.mcp', 'fixture', '1', '4096', source],
+                                    timeout=5, text=True)
+    digest.write_bytes(bytes.fromhex(value))
+    assert digest.stat().st_size == 32
+    # The throwaway private key only travels over pipes, never in argv or on disk.
+    key = subprocess.check_output([openssl, 'genpkey', '-algorithm', 'ED25519'], timeout=5)
+    public = subprocess.check_output([openssl, 'pkey', '-pubout', '-outform', 'DER'],
+                                     input=key, timeout=5)
+    signature = subprocess.check_output([openssl, 'pkeyutl', '-sign', '-rawin', '-inkey',
+                                         '/dev/stdin', '-in', digest], input=key, timeout=5)
+    return base64.b64encode(public[-32:]).decode(), base64.b64encode(signature).decode()
+
+
+def exercise(binary, root, endpoint, marker, *signing_tools):
+    if signing_tools:
+        key, signature = sign_reviewed_listing(root, *signing_tools)
+    else:
+        key, signature = re.findall(r'"([A-Za-z0-9+/]+=+)"', (fixtures / 'signed_listing.hpp').read_text())
     path = root / 'mcp.json'
     config = dict(schema=1, module='fixture.mcp', signer='fixture', public_key=key,
                   signature=signature, max_concurrent=1, max_result_bytes=4096,
@@ -50,7 +74,8 @@ def exercise(binary, root, endpoint, marker):
     reject('invalid MCP deployment', endpoint='http://example.invalid/')
     reject('invalid MCP deployment', endpoint=endpoint + '/managed?token=private')
     reject('invalid MCP deployment', endpoint='https://user@example.invalid/')
-    reject('MCP manifest admission failed', signature='A' + signature[1:], endpoint=endpoint + '/tamper')
+    tampered = ('B' if signature[0] == 'A' else 'A') + signature[1:]
+    reject('MCP manifest admission failed', signature=tampered, endpoint=endpoint + '/tamper')
     reject('invalid MCP read grant', read_tools=['missing'], endpoint=endpoint + '/missing')
     with HTTPServer(('127.0.0.1', 0), Model) as model:
         model.timeout = .025
@@ -92,15 +117,18 @@ def exercise(binary, root, endpoint, marker):
 
 
 if __name__ == '__main__':
-    if len(sys.argv) == 4:
+    if sys.argv[1] == '--client':
         with tempfile.TemporaryDirectory() as tmp:
-            exercise(Path(sys.argv[1]).resolve(strict=True), Path(tmp), sys.argv[2], Path(sys.argv[3]))
+            exercise(Path(sys.argv[2]).resolve(strict=True), Path(tmp), sys.argv[3],
+                     Path(sys.argv[4]), *sys.argv[5:])
     else:
         with mcp.Server(('127.0.0.1', 0), Handler) as server, tempfile.TemporaryDirectory() as tmp:
             server.marker = Path(tmp) / 'blocked'
             server.timeout = .05
             endpoint = f'http://127.0.0.1:{server.server_port}'
-            with subprocess.Popen([sys.executable, '-B', __file__, sys.argv[1], endpoint, server.marker]) as child:
+            command = [sys.executable, '-B', __file__, '--client', sys.argv[1], endpoint,
+                       server.marker, *sys.argv[2:]]
+            with subprocess.Popen(command) as child:
                 deadline = time.monotonic() + 45
                 while child.poll() is None and time.monotonic() < deadline:
                     server.handle_request()
