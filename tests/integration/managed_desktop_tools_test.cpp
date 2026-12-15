@@ -27,6 +27,10 @@ struct Trial {
     bool discovery = false;
     std::vector<TaskId> owners;
     JsonValue old_input;
+    ToolId window_tool;
+    Hash window_digest{};
+    bool stable_identity = false;
+    bool read_allowed = true;
     bool refused_stale = false, refreshed = false;
     int input_grants = 0;
 };
@@ -115,6 +119,13 @@ class Reader final : public IModelProvider {
             const auto chosen = tool(call.provider_name);
             if (chosen == request.tools.end())
                 throw std::runtime_error("missing catalog member");
+            if (round == 5) {
+                trial_.window_tool = chosen->tool_id;
+                trial_.window_digest = chosen->spec_digest;
+            } else if (round == 10) {
+                trial_.stable_identity = trial_.window_tool == chosen->tool_id &&
+                                         trial_.window_digest == chosen->spec_digest;
+            }
             call.tool_id = chosen->tool_id;
             call.arguments_digest = digest_string(to_json_string(call.arguments));
             response.value().output.clear();
@@ -185,15 +196,23 @@ void exercise(kairo::Executor &executor, std::size_t slots) {
         profile.capabilities.function_tools = {true, CapabilityEvidence::FixtureVerified, ""};
     profile.capabilities.limits.max_tools_per_request = slots;
     const auto session_id = SessionId::generate();
+    // Only the file session outlives a task. Its handlers have no turn-local decorators.
+    const auto shared = integration::DesktopAtomToolset::harness_catalog(
+        {}, {}, {}, integration::basic_agent_tool_module(desktop, session, {}, {}));
+    MIRAGE_CHECK(shared && shared->contains("read") && !shared->contains("desktop.window.front"));
+    if (!shared)
+        return;
     ManagedToolBinding::Factory catalog =
-        [&](const auto &route, const OperationContext &ctx) -> Result<ManagedToolBinding::Catalog> {
+        [&, shared](const auto &route,
+                    const OperationContext &ctx) -> Result<ManagedToolBinding::Catalog> {
         if (route.principal.user_id != principal.user_id || ctx.session != session_id ||
             ctx.task.is_nil())
             throw std::runtime_error("unexpected desktop owner");
         trial.owners.push_back(ctx.task);
-        auto basic = integration::basic_agent_tool_module(desktop, session, {}, {});
-        return integration::DesktopAtomToolset::harness_catalog(window_context, {}, {},
-                                                                std::move(basic));
+        const auto local = integration::DesktopAtomToolset::harness_catalog(window_context, {}, {});
+        if (!local || local->contains("read") || !local->contains("desktop.window.front"))
+            throw std::runtime_error("unexpected task catalog");
+        return shared->combine(*local);
     };
     ManagedConversationConfig config{
         .executor = executor,
@@ -212,7 +231,8 @@ void exercise(kairo::Executor &executor, std::size_t slots) {
                 if (module == "mirage.desktop")
                     return discovery && (tool.name == "desktop.window.front" ||
                                          tool.name == "desktop.input.type_text");
-                return module == "mirage.basic" && (discovery || tool.name == "read");
+                return module == "mirage.basic" && trial.read_allowed &&
+                       (discovery || tool.name == "read");
             }}};
     ConversationChannel channel{[](const auto &) { return true; },
                                 [&](const auto &, const auto &reply, const auto &) {
@@ -239,8 +259,8 @@ void exercise(kairo::Executor &executor, std::size_t slots) {
     MIRAGE_CHECK(trial.reads == 1 && trial.replies == 1);
     MIRAGE_CHECK(session.observation_of(workspace.root() / "note.txt").has_value());
     MIRAGE_CHECK(trial.owners.size() == 1);
+    message.input_id = "input-2";
     if (discovery) {
-        message.input_id = "input-2";
         message.text = "Check the previous window scope, then observe again";
         const auto second = receive();
         if (!second)
@@ -250,9 +270,16 @@ void exercise(kairo::Executor &executor, std::size_t slots) {
         const auto repeated = receive();
         MIRAGE_CHECK(repeated && repeated.value().duplicate);
         MIRAGE_CHECK(trial.owners.size() == 2 && trial.owners.front() != trial.owners.back());
+        MIRAGE_CHECK(trial.stable_identity);
         MIRAGE_CHECK(trial.refused_stale && trial.refreshed);
         MIRAGE_CHECK(trial.input_grants == 0 && simulated->input_log.empty());
         MIRAGE_CHECK(trial.requests == 11 && trial.reads == 1 && trial.replies == 2);
+    } else {
+        trial.read_allowed = false;
+        message.text = "Check available tools after revocation";
+        const auto second = receive();
+        MIRAGE_CHECK(second && !second.value().duplicate);
+        MIRAGE_CHECK(trial.requests == 3 && trial.reads == 1 && trial.replies == 2);
     }
     MIRAGE_CHECK(opened.value()->close());
 }
