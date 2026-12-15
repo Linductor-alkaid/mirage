@@ -14,6 +14,8 @@ native-release 与 DEB 交付完成；Release 120/120、真实推理与包校验
 
 ## 当前状态
 
+2026-12-15：[M15-29](m15-supervised-rpa-experience.md) 开始迁移宿主工具至 Mira 统一目录。
+
 2026-11-19：Mira 旧分支的容量与恢复增量经
 [Mira #131](https://github.com/Linductor-alkaid/mira/pull/131) 合入上游 master，
 Mirage 切换到 `39db9bc`。[同步工作项](mira-upstream-sync-20261119.md)记录容量与恢复回归，
