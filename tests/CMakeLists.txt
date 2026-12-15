@@ -1153,7 +1153,7 @@ set_tests_properties(visual_session_test PROPERTIES
 
 mirage_add_test(task_perception_test
     SOURCES integration/task_perception_test.cpp
-    LIBS Mirage::integration_mirador mirador::fusion Mirage::kairo_consumer
+    LIBS Mira::core Mirage::integration_mirador mirador::fusion Mirage::kairo_consumer
     LABELS "integration;perception"
     TIMEOUT 60
     )
@@ -1163,14 +1163,14 @@ mirage_add_test(task_perception_test
 # driven directly with synthetic frames and deterministic thresholds.
 mirage_add_test(significance_gating_test
     SOURCES integration/significance_gating_test.cpp
-    LIBS Mirage::integration_mirador mirador::fusion Mirage::kairo_consumer
+    LIBS Mira::core Mirage::integration_mirador mirador::fusion Mirage::kairo_consumer
     LABELS "integration;perception"
     TIMEOUT 60
     )
 
 mirage_add_test(visual_object_tracking_test
     SOURCES integration/visual_object_tracking_test.cpp
-    LIBS Mirage::integration_mirador mirador::fusion Mirage::kairo_consumer
+    LIBS Mira::core Mirage::integration_mirador mirador::fusion Mirage::kairo_consumer
     LABELS "integration;perception"
     TIMEOUT 60
     )
@@ -1537,7 +1537,7 @@ mirage_add_test(visual_glide_tools_test
 if(UNIX)
 mirage_add_test(desktop_image_supply_test
     SOURCES integration/desktop_image_supply_test.cpp
-    LIBS Mirage::integration_mira Mirage::persistence Mirage::kairo_consumer
+    LIBS Mira::core Mirage::integration_mira Mirage::persistence Mirage::kairo_consumer
     LABELS "integration;runtime"
     TIMEOUT 30
     )

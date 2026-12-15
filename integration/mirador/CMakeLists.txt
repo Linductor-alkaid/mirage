@@ -45,6 +45,7 @@ target_link_libraries(mirage_integration_mirador
         Mirage::integration_mira
     PRIVATE
         Mira::perception_mirador
+        Mira::core
         mirador::geometry
         mirador::render
 )

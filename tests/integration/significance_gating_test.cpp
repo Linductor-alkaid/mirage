@@ -482,6 +482,13 @@ void journal_carries_media_projection() {
     sample.media.x = 0.5;
     sample.media.width = 0.5;
     sample.media.height = 1.0;
+    // An unbound sample must not publish even the advisory media projection.
+    journal.append(sample, {}, Clock::now());
+    MIRAGE_CHECK(!journal.view().media.active);
+    sample.source_epoch = 2;
+    journal.append(sample, {}, Clock::now());
+    sample.source_epoch = 1;
+    sample.media.active = false;
     journal.append(std::move(sample), {}, Clock::now());
     const auto view = journal.view();
     MIRAGE_CHECK(view.media.active && near(view.media.x, 0.5) && near(view.media.width, 0.5) &&

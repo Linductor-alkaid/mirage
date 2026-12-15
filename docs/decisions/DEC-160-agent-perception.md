@@ -12,3 +12,5 @@ Mirage 保留授权、桌面采集、坐标与输入、产品界面及生命周�
 ## 验证
 
 2026-12-15，Linux native-release 开发工作树，Mira `e26face`，Mirador `2a9f483`。关闭依赖抓取的配置通过，故意传错嵌套 googletest pin 后配置检查拒绝。`layered_perception_test`、`continuous_recognition_test`、`continuous_capture_test`、`continuous_perception_consumer_test` 4/4 通过。发布前须先发布本地 Mira 提交。
+
+2026-12-15，Mira `afef5eb`，`PerceptionJournal` 将事件、预览、读取确认和断档统计交给 Mira `History`，保留桌面场景、跟踪和媒体投影。本地 8 项感知与图像供给测试及 2 项隔离夹具通过。首次测试暴露媒体夹具未设置有效来源，现已补测代次 0 拒绝和迟到样本隔离。常驻调度和多入口合流仍在后续计划中。
