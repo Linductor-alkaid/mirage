@@ -5,6 +5,7 @@
 #include <filesystem>
 #include <functional>
 #include <memory>
+#include <optional>
 #include <string>
 
 #include <mirage/desktop/frontend_process.hpp>
@@ -201,6 +202,8 @@ struct ServiceConfig {
     std::filesystem::path workflow_learning_directory;
     std::uint64_t workflow_learning_max_bytes = 64ULL * 1024ULL * 1024ULL;
     mirage::integration::ModelLayerConfig model;
+    /// DEC-161 local, signed deployment. Never projected to IPC or model settings.
+    std::optional<std::string> mcp_deployment_json;
     std::string model_catalog_json; ///< DEC-037: bounded settings document with models catalog
     /// Optional scripted-provider seam (DEC-027): when set, the model layer
     /// serves the gateway through this provider instead of the pinned socket

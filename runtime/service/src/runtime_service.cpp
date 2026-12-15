@@ -5,6 +5,7 @@
 
 #include <mirage/desktop/observation_assembler.hpp>
 #include <mirage/integration/continuous_desktop_session.hpp>
+#include <mirage/integration/mcp_deployment.hpp>
 #include <mirage/integration/mira_environment_binding.hpp>
 #include <mirage/integration/model_catalog.hpp>
 #include <mirage/integration/session_journal.hpp>
@@ -563,6 +564,7 @@ struct RuntimeService::Impl {
     /// shared_ptr owns the hub.
     permission::AsyncConfirmationHub *confirmation_hub = nullptr;
     std::shared_ptr<detail::ServiceCore> core = std::make_shared<detail::ServiceCore>();
+    integration::McpDeployment mcp;
     std::unique_ptr<detail::PetProjectionRefresh> pet_refresh;
     /// Non-owning observer of the loop object; the executor's blocking
     /// worker owns the loop itself. Valid from a successful start_worker()
@@ -3969,7 +3971,16 @@ struct RuntimeService::Impl {
         }
     }
 
+    bool shutdown_executor(bool drain) {
+        const bool clean = mcp.close();
+        if (!clean)
+            std::cerr << "mirage-service: MCP close failed\n";
+        core->executor.shutdown(drain);
+        return clean;
+    }
+
     void teardown() {
+        mcp.revoke();
         product_stopping.store(true);
         resident_stop.request_cancel();
         if (resident_perception)
@@ -4022,13 +4033,15 @@ struct RuntimeService::Impl {
         }
         std::vector<kairo::TaskHandle> handles;
         std::vector<std::future<void>> driver_futures;
+        std::vector<std::future<void>> dialog_futures;
         {
             std::lock_guard lock(core->drivers_mutex);
             handles.reserve(core->drivers.size());
             driver_futures.reserve(core->drivers.size());
             for (auto &[id, submission] : core->drivers) {
                 handles.push_back(submission.handle);
-                driver_futures.push_back(std::move(submission.future));
+                auto &futures = id.starts_with("dialog-") ? dialog_futures : driver_futures;
+                futures.push_back(std::move(submission.future));
             }
             core->drivers.clear();
         }
@@ -4101,6 +4114,14 @@ struct RuntimeService::Impl {
                 std::cerr << "mirage-tray: frontend shutdown failed: " << error.what() << '\n';
             }
         }
+        // Dialog drivers settle experience on the serial lane, including
+        // cancelled turns. Keep learning storage and tool connections alive
+        // until every dialog releases its view and finishes that write.
+        for (auto &future : dialog_futures) {
+            if (future.valid())
+                future.wait();
+            driver_futures.push_back(std::move(future));
+        }
         // The workflow surface converges before its Executor (DEC-023 pinned
         // order: WorkflowRuntime shutdown -> MiraRuntime stop -> Executor
         // shutdown): cancel active runs and drain their drives while the
@@ -4123,7 +4144,7 @@ struct RuntimeService::Impl {
         // M5-08: the final session state snapshot lands while the executor
         // can still settle the write (same ordering rationale as recovery).
         persist_session_state(core);
-        core->executor.shutdown(true);
+        const bool mcp_clean = shutdown_executor(true);
         for (auto &future : driver_futures) {
             try {
                 if (future.valid()) {
@@ -4146,13 +4167,15 @@ struct RuntimeService::Impl {
         publish_host_status(host_shutdown.ok && host_shutdown.report.clean ? HostStatus::Stopped
                                                                            : HostStatus::Failed);
         core->serial.shutdown();
-        run_report.clean = learning_clean && host_shutdown.ok && host_shutdown.report.clean &&
-                           frontend_clean && pet_clean && !product_failed.load() &&
-                           core->actions->input_released();
+        run_report.clean = mcp_clean && learning_clean && host_shutdown.ok &&
+                           host_shutdown.report.clean && frontend_clean && pet_clean &&
+                           !product_failed.load() && core->actions->input_released();
         if (!run_report.clean) {
             run_report.diagnostic =
                 host_shutdown.ok ? host_shutdown.report.diagnostic : host_shutdown.error.message;
         }
+        if (!mcp_clean)
+            run_report.diagnostic = "MCP close failed";
         if (!learning_clean)
             run_report.diagnostic = "workflow learning or workflow drain failed";
         if (!frontend_clean || !pet_clean || product_failed.load())
@@ -4310,7 +4333,7 @@ RuntimeService::start(std::shared_ptr<mirage::integration::DesktopEnvironmentBin
     if (!impl_->pet_refresh->start()) {
         outcome.error = {"unavailable", "pet projection timer admission failed"};
         impl_->pet_refresh->stop();
-        impl_->core->executor.shutdown(true);
+        impl_->shutdown_executor(true);
         impl_->lifecycle.store(Impl::Lifecycle::Terminal, std::memory_order_release);
         return outcome;
     }
@@ -4321,7 +4344,7 @@ RuntimeService::start(std::shared_ptr<mirage::integration::DesktopEnvironmentBin
                              "OCR requires Screen Provider and an owned registry"};
             if (impl_->core->ocr_pipeline)
                 impl_->core->ocr_pipeline->stop();
-            impl_->core->executor.shutdown(true);
+            impl_->shutdown_executor(true);
             impl_->lifecycle.store(Impl::Lifecycle::Terminal, std::memory_order_release);
             return outcome;
         }
@@ -4344,7 +4367,7 @@ RuntimeService::start(std::shared_ptr<mirage::integration::DesktopEnvironmentBin
                              impl_->config.managed_vision_resources
                                  ? "Mirage 本地视觉资源不可用，请修复或重新安装 Mirage。" + error
                                  : error};
-            impl_->core->executor.shutdown(true);
+            impl_->shutdown_executor(true);
             impl_->lifecycle.store(Impl::Lifecycle::Terminal, std::memory_order_release);
             return outcome;
         }
@@ -4382,13 +4405,30 @@ RuntimeService::start(std::shared_ptr<mirage::integration::DesktopEnvironmentBin
     // unassemblable one does too (a half-wired dialog face would be worse
     // than a dark one). A disabled config leaves the layer null.
     impl_->core->model = impl_->config.model;
+    if (impl_->config.mcp_deployment_json) {
+        std::string error;
+        auto &tools = impl_->core->model.deployment_tools;
+        if (tools)
+            error = "conflicting deployment tool sources";
+        else
+            tools =
+                impl_->mcp.open(impl_->core->executor, *impl_->config.mcp_deployment_json, error);
+        if (!error.empty()) {
+            outcome.error = {"invalid_argument", error};
+            if (impl_->core->ocr_pipeline)
+                impl_->core->ocr_pipeline->stop();
+            impl_->shutdown_executor(true);
+            impl_->lifecycle.store(Impl::Lifecycle::Terminal, std::memory_order_release);
+            return outcome;
+        }
+    }
     if (impl_->core->model.enabled) {
         std::string model_error;
         if (!impl_->core->model.valid(model_error)) {
             outcome.error = {"invalid_argument", model_error};
             if (impl_->core->ocr_pipeline)
                 impl_->core->ocr_pipeline->stop();
-            impl_->core->executor.shutdown(true);
+            impl_->shutdown_executor(true);
             impl_->lifecycle.store(Impl::Lifecycle::Terminal, std::memory_order_release);
             return outcome;
         }
@@ -4400,7 +4440,7 @@ RuntimeService::start(std::shared_ptr<mirage::integration::DesktopEnvironmentBin
             impl_->core->model_layer->shutdown();
             if (impl_->core->ocr_pipeline)
                 impl_->core->ocr_pipeline->stop();
-            impl_->core->executor.shutdown(true);
+            impl_->shutdown_executor(true);
             impl_->lifecycle.store(Impl::Lifecycle::Terminal, std::memory_order_release);
             return outcome;
         }
@@ -4469,7 +4509,7 @@ RuntimeService::start(std::shared_ptr<mirage::integration::DesktopEnvironmentBin
                     impl_->core->model_layer->shutdown();
                 if (impl_->core->ocr_pipeline)
                     impl_->core->ocr_pipeline->stop();
-                impl_->core->executor.shutdown(true);
+                impl_->shutdown_executor(true);
                 impl_->lifecycle.store(Impl::Lifecycle::Terminal, std::memory_order_release);
                 return outcome; // Never partially restore and overwrite nonempty history.
             }
@@ -4561,7 +4601,7 @@ RuntimeService::start(std::shared_ptr<mirage::integration::DesktopEnvironmentBin
             std::string storage_error;
             (void)impl_->core->workflow_learning->close(storage_error);
         }
-        impl_->core->executor.shutdown(false);
+        impl_->shutdown_executor(false);
         outcome.error = hosted.error;
         impl_->lifecycle.store(Impl::Lifecycle::Terminal, std::memory_order_release);
         return outcome;
@@ -4622,7 +4662,7 @@ RuntimeService::start(std::shared_ptr<mirage::integration::DesktopEnvironmentBin
                 std::string storage_error;
                 (void)impl_->core->workflow_learning->close(storage_error);
             }
-            impl_->core->executor.shutdown(false);
+            impl_->shutdown_executor(false);
             outcome.error = {"internal", error};
             impl_->lifecycle.store(Impl::Lifecycle::Terminal, std::memory_order_release);
             return outcome;
@@ -4642,7 +4682,7 @@ RuntimeService::start(std::shared_ptr<mirage::integration::DesktopEnvironmentBin
             std::string storage_error;
             (void)impl_->core->workflow_learning->close(storage_error);
         }
-        impl_->core->executor.shutdown(false);
+        impl_->shutdown_executor(false);
         outcome.error = workflow_surface.error;
         impl_->lifecycle.store(Impl::Lifecycle::Terminal, std::memory_order_release);
         return outcome;
@@ -4678,7 +4718,7 @@ RuntimeService::start(std::shared_ptr<mirage::integration::DesktopEnvironmentBin
             std::string storage_error;
             (void)impl_->core->workflow_learning->close(storage_error);
         }
-        impl_->core->executor.shutdown(false);
+        impl_->shutdown_executor(false);
         outcome.error = {"internal", std::move(diagnostic)};
         impl_->lifecycle.store(Impl::Lifecycle::Terminal, std::memory_order_release);
         return outcome;
@@ -4715,7 +4755,7 @@ RuntimeService::start(std::shared_ptr<mirage::integration::DesktopEnvironmentBin
             std::string storage_error;
             (void)impl_->core->workflow_learning->close(storage_error);
         }
-        impl_->core->executor.shutdown(false);
+        impl_->shutdown_executor(false);
         outcome.error = {"internal", "blocking worker start failed: " +
                                          impl_->loop_worker.start_result().message};
         impl_->lifecycle.store(Impl::Lifecycle::Terminal, std::memory_order_release);

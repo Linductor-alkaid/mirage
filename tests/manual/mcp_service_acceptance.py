@@ -1,0 +1,114 @@
+"""Exercise signed MCP grants over the real Linux service IPC in a private home."""
+import json
+import re
+import subprocess
+import sys
+import tempfile
+import time
+from http.server import HTTPServer
+from pathlib import Path
+
+from unified_conversation_acceptance import Model, chat, service
+
+fixtures = Path(__file__).resolve().parents[2] / 'third_party/mira/tests/m40'
+sys.path.insert(0, str(fixtures))
+import mcp_http_process_test as mcp
+
+
+class Handler(mcp.Handler):
+    def respond(self, status, data=b'', media='application/json', **headers):
+        if self.path == '/blocked' and mcp.requests[self.path][-1] == 'tools/call':
+            self.server.marker.touch()
+            self.connection.settimeout(4)
+            assert self.connection.recv(1) == b''
+            return
+        super().respond(status, data, media, **headers)
+
+
+def exercise(binary, root, endpoint, marker):
+    key, signature = re.findall(r'"([A-Za-z0-9+/]+=+)"', (fixtures / 'signed_listing.hpp').read_text())
+    path = root / 'mcp.json'
+    config = dict(schema=1, module='fixture.mcp', signer='fixture', public_key=key,
+                  signature=signature, max_concurrent=1, max_result_bytes=4096,
+                  sessions=['*'], read_tools=['remote_read'], endpoint=endpoint + '/managed')
+
+    def write(**changes):
+        path.write_text(json.dumps(dict(config, **changes)))
+        path.chmod(0o600)
+
+    def reject(reason, **changes):
+        write(**changes)
+        result = subprocess.run([binary, '--mcp-config', path, '--socket', root / 'invalid.sock',
+                                 '--no-recovery'], env={'HOME': str(root), 'PATH': '/usr/bin:/bin'},
+                                cwd=root, capture_output=True, timeout=10, text=True)
+        assert result.returncode == 1 and reason in result.stderr, result
+        assert signature not in result.stderr and key not in result.stderr
+
+    reject('invalid MCP deployment', unexpected='forbidden')
+    reject('invalid MCP deployment', sessions=[])
+    reject('invalid MCP deployment', sessions=['*', 'ignored'])
+    reject('invalid MCP deployment', endpoint='http://example.invalid/')
+    reject('invalid MCP deployment', endpoint=endpoint + '/managed?token=private')
+    reject('invalid MCP deployment', endpoint='https://user@example.invalid/')
+    reject('MCP manifest admission failed', signature='A' + signature[1:], endpoint=endpoint + '/tamper')
+    reject('invalid MCP read grant', read_tools=['missing'], endpoint=endpoint + '/missing')
+    with HTTPServer(('127.0.0.1', 0), Model) as model:
+        model.timeout = .025
+        with service(binary, root, model, 128000) as wire:
+            owner = wire.call('session.open')['session_id']
+            chat(model, wire, owner, 'Remember my session')
+        write(sessions=[owner])
+        with service(binary, root, model, 128000, '--mcp-config', path) as wire:
+            other = wire.call('session.open')['session_id']
+            for session, access in [(other, 'default'), (owner, 'chat_only'), (owner, 'default'),
+                                    (owner, 'read_only')]:
+                if access == 'read_only':
+                    model.tool_sequence = [('remote_read', {})]
+                calls = chat(model, wire, session, 'Read status', access=access)
+                for call in calls:
+                    names = {tool['function']['name'] for tool in call.get('tools', [])}
+                    assert ('remote_read' in names) == (session == owner and access != 'chat_only'), names
+                    assert 'hidden' not in names and signature not in json.dumps(call)
+                if access == 'read_only':
+                    results = [m for m in calls[-1]['messages'] if m.get('tool_call_id') == 'call_remote_read']
+                    assert len(calls) == 2 and len(results) == 1, results
+                    assert json.loads(results[0]['content']) == {'status': 'ok', 'result': {'remote': True}}, results
+
+        write(endpoint=endpoint + '/blocked')
+        with service(binary, root, model, 128000, '--mcp-config', path) as wire:
+            model.tool_sequence = [('remote_read', {})]
+            sid = wire.call('session.open')['session_id']
+            turn = wire.call('session.chat', session_id=sid, text='Wait for status',
+                             access='read_only')['turn_id']
+            deadline = time.monotonic() + 5
+            while not marker.exists() and time.monotonic() < deadline:
+                model.handle_request()
+            assert marker.exists(), 'tool not dispatched before shutdown'
+            # Leave the context with a request still in flight. The server
+            # requires socket cancellation before it will process DELETE.
+        with service(binary, root, model, 128000) as wire:
+            record = wire.call('workflow.learning.experience', turn_id=turn)['agent_experience']
+            assert record['outcome'] == 'cancelled', record
+
+
+if __name__ == '__main__':
+    if len(sys.argv) == 4:
+        with tempfile.TemporaryDirectory() as tmp:
+            exercise(Path(sys.argv[1]).resolve(strict=True), Path(tmp), sys.argv[2], Path(sys.argv[3]))
+    else:
+        with mcp.Server(('127.0.0.1', 0), Handler) as server, tempfile.TemporaryDirectory() as tmp:
+            server.marker = Path(tmp) / 'blocked'
+            server.timeout = .05
+            endpoint = f'http://127.0.0.1:{server.server_port}'
+            with subprocess.Popen([sys.executable, '-B', __file__, sys.argv[1], endpoint, server.marker]) as child:
+                deadline = time.monotonic() + 45
+                while child.poll() is None and time.monotonic() < deadline:
+                    server.handle_request()
+                if child.poll() is None:
+                    child.kill()
+                assert child.wait() == 0 and not mcp.failures, mcp.requests
+        discovery = ['initialize', 'notifications/initialized', 'tools/list', 'tools/list']
+        assert mcp.requests == {'/managed': discovery + ['tools/call', 'delete'],
+                                '/blocked': discovery + ['tools/call', 'delete'],
+                                '/tamper': discovery + ['delete'], '/missing': discovery + ['delete']}, mcp.requests
+        print('Signed MCP service acceptance passed')

@@ -2128,5 +2128,10 @@ if(UNIX AND Python3_Interpreter_FOUND AND TARGET mira_openssl_transport)
         add_test(NAME deployment_tools_test COMMAND "${Python3_EXECUTABLE}"
             "${mcp_fixture_dir}/mcp_http_process_test.py" "$<TARGET_FILE:deployment_tools_test>" managed)
         set_tests_properties(deployment_tools_test PROPERTIES LABELS "integration;runtime" TIMEOUT 60)
+        if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND TARGET mirage-service AND Python3_VERSION VERSION_GREATER_EQUAL 3.11)
+            add_test(NAME mcp_service_acceptance COMMAND "${Python3_EXECUTABLE}" -B
+                "${CMAKE_CURRENT_SOURCE_DIR}/manual/mcp_service_acceptance.py" "$<TARGET_FILE:mirage-service>")
+            set_tests_properties(mcp_service_acceptance PROPERTIES LABELS "integration;runtime" TIMEOUT 60)
+        endif()
     endif()
 endif()

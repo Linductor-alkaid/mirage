@@ -29,6 +29,7 @@ add_library(mirage_integration_mira STATIC
     src/visual_memory_write.cpp
     src/mira_environment_binding.cpp
     src/model_layer.cpp
+    src/mcp_deployment.cpp
     src/model_catalog.cpp
     src/tool_alias_provider.cpp
     src/session_journal.cpp
