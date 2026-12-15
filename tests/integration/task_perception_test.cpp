@@ -2,6 +2,10 @@
 #include "../../integration/mirador/src/task_attention.hpp"
 #include "../support/fake_desktop_environment.hpp"
 #include "../support/test.hpp"
+#include "../support/scripted_model_provider.hpp"
+#include <mira/agent_loop.hpp>
+#include <mira/scene_world.hpp>
+#include <mira/workflow_runtime.hpp>
 #include <atomic>
 #include <kairo/executor.hpp>
 #include <limits>
@@ -301,6 +305,102 @@ class Raw final : public d::DesktopCaptureSession {
         return {true, false, {}, true, true};
     }
 };
+// One live feed supplies the chat lease, agent and post-effect verification.
+// The tool only changes a counter. No real desktop input or network is used.
+void verify_resident_paths(kairo::Executor &executor,
+                           const std::shared_ptr<MiraEnvironmentBinding> &binding,
+                           const std::string &source, std::atomic<bool> &authorized) {
+    using namespace mira;
+    MiraRuntime runtime;
+    MIRAGE_CHECK(runtime.initialize());
+    auto session = runtime.open_session(binding);
+    MIRAGE_CHECK(session && session.value().command.outcome(5s));
+    auto profile = std::make_shared<ModelProfile>();
+    profile->id = ModelProfileId::generate();
+    profile->display_name = "resident-test";
+    profile->version = {1, 0, 0};
+    profile->endpoint_origin = "https://resident.invalid";
+    profile->api_prefix = "/v1";
+    profile->model_selector = "scripted";
+    profile->credential = {"fixture-unused"};
+    profile->capabilities.text =
+        profile->capabilities.strict_json_schema = {true, CapabilityEvidence::FixtureVerified, ""};
+    ModelRouter router;
+    router.register_profile(profile);
+    ModelGateway gateway(executor, std::move(router), nullptr, PriceTable{});
+    auto provider = std::make_shared<mirage::testing::ScriptedModelProvider>(
+        R"({"action":"done","reason":"Search is visible"})");
+    provider->bind_profile(*profile);
+    gateway.register_provider(provider);
+    AgentLoopSpec spec;
+    spec.session_id = session.value().id;
+    spec.task_id = TaskId::generate();
+    spec.task_epoch = 1;
+    spec.profile_id = profile->id;
+    spec.goal = "Confirm the search box is visible";
+    auto gate = std::make_shared<SimpleAdmissionGate>();
+    gate->activate(spec.task_id, spec.task_epoch);
+    gateway.set_admission_gate(gate);
+    struct Verify final : ILoopVerifier {
+        std::string source;
+        Verdict verify(const Observation &obs, const DecisionCandidate &) override {
+            auto world = perception::project_scene(obs);
+            return world && world.value().entities.size() == 1 &&
+                           obs.perception.front().provenance.source == source &&
+                           obs.perception.front().value.label == "Search"
+                       ? Verdict::Satisfied
+                       : Verdict::Invalid;
+        }
+    } verifier;
+    verifier.source = source;
+    auto ctx = make_control_context();
+    ctx.session = spec.session_id;
+    ctx.task = spec.task_id;
+    ctx.deadline = Clock::now() + 10s;
+    AgentLoop loop(binding, gateway, AgentLoopConfig{1, 0});
+    auto done = loop.run(spec, ctx, verifier);
+    MIRAGE_CHECK(done && done.value().outcome == LoopOutcome::Completed && provider->calls() == 1);
+
+    int effects = 0;
+    auto tools = std::make_shared<BuiltinToolRegistry>();
+    BuiltinToolRegistration tool;
+    tool.spec.wire_name = "fixture.effect";
+    tool.spec.description = "Record one simulated effect";
+    tool.spec.parameters_schema = JsonSchema{
+        parse_json(R"({"type":"object","properties":{},"additionalProperties":false})").value()};
+    tool.spec.has_side_effects = true;
+    MIRAGE_CHECK(
+        tools->register_tool(std::move(tool.spec),
+                             [&](const JsonValue &, const OperationContext &) -> Result<JsonValue> {
+                                 if (++effects == 2)
+                                     authorized = false;
+                                 return JsonValue{"sent"};
+                             }));
+    WorkflowRuntime workflow(executor, runtime, spec.session_id, binding);
+    workflow.set_tool_registry(tools);
+    WorkflowDefinition definition;
+    definition.workflow_id = WorkflowId::generate();
+    definition.name = "resident verification";
+    definition.allowed_policies = {WorkflowPolicy::Strict};
+    WorkflowStep step;
+    step.id = StepId::generate();
+    step.name = "simulated effect";
+    step.arguments = JsonValue::Object{{"tool", "fixture.effect"}};
+    step.verification = WorkflowPredicate{"step_result:" + step.id.to_string(),
+                                          WorkflowPredicateOp::Eq, JsonValue{"sent"}};
+    definition.steps = {step};
+    for (const auto expected : {WorkflowRunState::Completed, WorkflowRunState::Failed}) {
+        auto run = workflow.create_run(definition, JsonValue{JsonValue::Object{}}, std::nullopt);
+        MIRAGE_CHECK(run);
+        auto result = workflow.execute_run(run.value().run_id, ctx);
+        MIRAGE_CHECK(result && result.value().state == expected);
+    }
+    MIRAGE_CHECK(effects == 2);
+    MIRAGE_CHECK(workflow.shutdown().clean);
+    auto stop = runtime.request_shutdown();
+    MIRAGE_CHECK(stop && stop.value().outcome(5s));
+    MIRAGE_CHECK(runtime.finish_shutdown().clean);
+}
 void resident_environment_query() {
     Owner owner;
     auto state = std::make_shared<SessionState>();
@@ -327,7 +427,9 @@ void resident_environment_query() {
                 return sample;
             });
     });
-    MiraEnvironmentBinding env(std::make_shared<mirage::testing::FakeDesktopEnvironment>());
+    auto binding = std::make_shared<MiraEnvironmentBinding>(
+        std::make_shared<mirage::testing::FakeDesktopEnvironment>());
+    auto &env = *binding;
     env.bind_resident([&] { return resident.attach(false, {}); });
     MIRAGE_CHECK(!env.capabilities().perception_sources);
     PerceptionSessionOptions options;
@@ -371,7 +473,8 @@ void resident_environment_query() {
     }
     MIRAGE_CHECK(!env.observe(request, ctx));
     MIRAGE_CHECK(until([&] { return bool(env.observe(request, ctx)); }));
-    allowed = false;
+    verify_resident_paths(owner.executor, binding, sample.scene->source_session, allowed);
+    MIRAGE_CHECK(!allowed && state->inputs == 0);
     MIRAGE_CHECK(!env.observe(request, ctx));
     MIRAGE_CHECK(!env.capabilities().perception_sources);
     resident.invalidate();
