@@ -1887,6 +1887,12 @@ mirage_add_test(basic_agent_toolset_test
     LABELS "integration;runtime"
     TIMEOUT 120
     )
+mirage_add_test(managed_desktop_tools_test
+    SOURCES integration/managed_desktop_tools_test.cpp
+    LIBS Mirage::integration_mira Mirage::platform Mirage::ipc Mira::memory_host Mirage::kairo_consumer
+    LABELS "integration;runtime"
+    TIMEOUT 120
+    )
 endif()
 
 # M10-06 (DEC-095): the disk-backed retained-command-output store against a

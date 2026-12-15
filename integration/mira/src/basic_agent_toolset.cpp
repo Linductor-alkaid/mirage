@@ -330,12 +330,12 @@ BasicToolSessionState::observation_of(const std::filesystem::path &path) const {
 // Tool registration
 // ---------------------------------------------------------------------------
 
-std::shared_ptr<mira::BuiltinToolRegistry>
-basic_agent_tool_view(const DesktopToolContext &desktop, BasicToolSessionState &session,
-                      const BasicAgentToolsOptions &options, const CancelToken &cancel,
-                      const Decorator &decorate, const bool full_access) {
+std::shared_ptr<const mira::ToolCatalog>
+basic_agent_tool_catalog(const DesktopToolContext &desktop, BasicToolSessionState &session,
+                         const BasicAgentToolsOptions &options, const CancelToken &cancel,
+                         const Decorator &decorate) {
     if (!options.enabled || !desktop.environment) {
-        return std::make_shared<mira::BuiltinToolRegistry>();
+        return {};
     }
     auto *filesystem = desktop.environment->filesystem();
     auto *process = desktop.environment->process();
@@ -738,7 +738,7 @@ basic_agent_tool_view(const DesktopToolContext &desktop, BasicToolSessionState &
         add_tool(std::move(spec), std::move(handler));
     }
     if (manifest.tools.empty())
-        return std::make_shared<mira::BuiltinToolRegistry>();
+        return {};
     mira::ModuleTrustConfig trust;
     trust.host_provided_allowlist = {"mirage.basic"};
     std::vector<mira::HostToolModule> modules;
@@ -746,15 +746,25 @@ basic_agent_tool_view(const DesktopToolContext &desktop, BasicToolSessionState &
     auto catalog = mira::ToolCatalog::create(std::move(trust), std::move(modules));
     if (!catalog)
         throw std::runtime_error("basic tool admission failed: " + catalog.error().safe_message);
+    return std::move(catalog).value();
+}
+
+std::shared_ptr<mira::BuiltinToolRegistry>
+basic_agent_tool_view(const DesktopToolContext &desktop, BasicToolSessionState &session,
+                      const BasicAgentToolsOptions &options, const CancelToken &cancel,
+                      const Decorator &decorate, const bool full_access) {
+    auto catalog = basic_agent_tool_catalog(desktop, session, options, cancel, decorate);
+    if (!catalog)
+        return std::make_shared<mira::BuiltinToolRegistry>();
     // DEC-080: the session grant limits both exposure and invocation. The
     // platform gate still checks each resolved path or command in the handler.
-    auto view = catalog.value()->view({}, [full_access](std::string_view module,
-                                                        const mira::ModuleToolSpec &member,
-                                                        const JsonValue *) {
-        return module == "mirage.basic" &&
-               (full_access ||
-                (member.name == "read" && member.side_effect == mira::ActionRisk::R0ReadOnly));
-    });
+    auto view =
+        catalog->view({}, [full_access](std::string_view module, const mira::ModuleToolSpec &member,
+                                        const JsonValue *) {
+            return module == "mirage.basic" &&
+                   (full_access ||
+                    (member.name == "read" && member.side_effect == mira::ActionRisk::R0ReadOnly));
+        });
     if (!view)
         throw std::runtime_error("basic tool projection failed: " + view.error().safe_message);
     return std::move(view).value();

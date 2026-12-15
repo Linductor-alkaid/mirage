@@ -18,6 +18,9 @@
 `mirage.basic` 的四个成员按平台能力构造，模型只能看到会话获准的成员。相同能力下只读与完整访问的 `read` 身份和摘要相同。
 完整访问的 `write` 提案交给只读视图时，在进入平台授权前被拒，临时目录未产生文件。复测实际读写、编辑、进程、保留输出、取消及桌面验证。
 
+2026-12-15，`managed_desktop_tools_test` 使用相同目录供应函数和 `MiraEnvironmentBinding`，通过受管入口与脚本模型读取临时工作区文件。结果标记回到模型并留下会话观察，重投合计一次平台读取、两次模型请求和一次回复。
+Linux Debug 不含 native frontend。首轮 138/139，私有总线激活了系统 Portal，破坏 `absent` 场景。将 `XDG_DATA_DIRS` 指向仅含测试 Openbox 资源的目录，在私有 HOME、Xvfb、Openbox 和 D-Bus 下重跑 `ctest --test-dir build/debug -j4 --output-on-failure`，含新增联验 140/140 通过。生产 ModelLayer 仍使用逐轮执行视图。Mirage 维护者在后续受管入口迁移时补验生产关闭、跨轮授权和桌面操作，Windows 和 native frontend 留给对应构建环境。
+
 ## M15-28 感知归属迁移
 
 按 [DEC-160](../decisions/DEC-160-agent-perception.md) 分步消费 Mira M39。

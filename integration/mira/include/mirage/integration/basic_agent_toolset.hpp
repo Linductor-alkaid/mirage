@@ -1,6 +1,6 @@
 #pragma once
 
-#include <mira/tool_executor.hpp>
+#include <mira/tool_catalog.hpp>
 
 #include <mirage/desktop/cancellation.hpp>
 #include <mirage/desktop/filesystem_provider.hpp>
@@ -49,8 +49,8 @@ class BasicToolSessionState {
     std::unique_ptr<Impl> impl_;
 };
 
-/// DEC-161: create the turn-scoped view of mirage.basic. The view borrows
-/// the session and desktop providers for this turn only. `read` needs a
+/// DEC-161: the catalog borrows the session, decorated handlers and desktop
+/// providers. Keep them alive until all views close. Returns null for no tools. `read` needs a
 /// windowed-read provider, `write`/`edit` need write/edit capabilities (an
 /// empty write scope reports no capability at all), `exec` needs a process
 /// provider with working-directory support plus an enabled workspace.
@@ -60,6 +60,11 @@ class BasicToolSessionState {
 /// unchanged, so history and replay stay canonical. `cancel` is the
 /// owning turn's cancellation (M10-08): exec tears its process group down
 /// and file commits observe it at their pre-commit points.
+[[nodiscard]] std::shared_ptr<const mira::ToolCatalog>
+basic_agent_tool_catalog(const DesktopToolContext &desktop, BasicToolSessionState &session,
+                         const BasicAgentToolsOptions &options,
+                         const mirage::desktop::CancelToken &cancel, const Decorator &decorate);
+
 /// `full_access` binds the toolset to the session access mode (DEC-080):
 /// `read` is exposed in every agent-capable mode, while the state-changing
 /// `write` / `edit` / `exec` are only exposed when the turn runs with full
