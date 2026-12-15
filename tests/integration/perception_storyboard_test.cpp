@@ -85,7 +85,7 @@ struct ContentWaitFixture {
         e.source_epoch = view.source_epoch;
         e.frame_id = p->id;
         e.observed_at = now;
-        e.kind = "visual_region_changed";
+        e.kind = view.newest % 2 ? "visual_sample" : "visual_region_changed";
         e.temporal_keyframe = true;
         e.width = 4;
         e.height = 2;
@@ -315,6 +315,18 @@ void delivered_evidence_window_and_barriers() {
     interrupted([](auto &v) { ++v.dropped; }, "observation_gap");
     for (const auto *status : {"failed", "stopped", "degraded"})
         interrupted([&](auto &v) { v.state = status; }, "source_unavailable");
+    detail::PerceptionContentEvidence analysis_degraded;
+    analysis_degraded.sync(f.view);
+    const auto previous = analysis_degraded.offer(f.view, two, f.now);
+    check(previous && analysis_degraded.consumed(*previous, f.now));
+    auto degraded = f.view;
+    degraded.state = "degraded";
+    degraded.failure_stage = integration::PerceptionFailureStage::analysis;
+    analysis_degraded.sync(degraded);
+    check(analysis_degraded.current(*previous) && analysis_degraded.size() == 2);
+    degraded.failure_stage = integration::PerceptionFailureStage::capture;
+    analysis_degraded.sync(degraded);
+    check(!analysis_degraded.current(*previous) && analysis_degraded.size() == 0);
     detail::PerceptionContentEvidence revoked;
     revoked.sync(f.view);
     const auto permitted = revoked.offer(f.view, two, f.now);

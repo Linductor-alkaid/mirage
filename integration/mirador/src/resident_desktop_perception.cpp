@@ -165,6 +165,8 @@ class FeedLease final : public DesktopPerceptionFeed {
             result = {};
             result.state = "stopped";
         }
+        result.consumer_start = consumer_.start();
+        result.resync = consumer_.needs_sync(result);
         consumer_.project(result);
         return result;
     }
@@ -176,6 +178,28 @@ class FeedLease final : public DesktopPerceptionFeed {
                consumer_.acknowledge(current, cursor, current.newest, current.source_epoch,
                                      detail::DesktopProjection::gap(current)) ==
                    mira::perception::Receipt::accepted;
+    }
+    PerceptionAcknowledgement acknowledge_delivery(const PerceptionDelivery &delivery) override {
+        using mira::perception::Receipt;
+        if (!access_.valid())
+            return PerceptionAcknowledgement::unavailable;
+        const auto current = access_.resource->feed->view();
+        if (!access_.valid())
+            return PerceptionAcknowledgement::unavailable;
+        switch (consumer_.acknowledge(current, delivery.cursor, delivery.newest,
+                                      delivery.source_epoch, delivery.gap_generation)) {
+        case Receipt::accepted:
+            return PerceptionAcknowledgement::accepted;
+        case Receipt::unavailable:
+            return PerceptionAcknowledgement::unavailable;
+        case Receipt::source_changed:
+            return PerceptionAcknowledgement::source_changed;
+        case Receipt::source_gap:
+            return PerceptionAcknowledgement::source_gap;
+        case Receipt::invalid_cursor:
+            return PerceptionAcknowledgement::invalid_cursor;
+        }
+        return PerceptionAcknowledgement::rejected;
     }
     bool acknowledge_frame(const std::string &id) override {
         return consumer_.acknowledge_frame(view(), id);

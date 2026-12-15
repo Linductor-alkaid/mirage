@@ -2044,17 +2044,47 @@ const auto model = "Mirage";
         MIRAGE_CHECK(element("product.exit.title.icon")->text == "\xee\x93\xa0");
         page.confirm_exit = false;
         frame();
-        // Desktop tools page: every action button keeps its guiding glyph.
+        // Desktop settings contain configurable controls, with no resource dashboard
+        // or manual persistence actions. A rejected auto-save restores confirmed state.
         page.settings = true;
         page.desktop_page = true;
+        page.vision_loaded = true;
+        page.vision_pending = false;
+        page.vision.temporal_motion = false;
+        page.vision.temporal_motion_supported = true;
+        page.vision_temporal_motion = false;
+        page.vision_notice.clear();
+        frame();
+        for (const auto *removed :
+             {"desktop.status", "desktop.resources.help", "desktop.resources.choose",
+              "desktop.preferences.save", "desktop.preferences.refresh",
+              "desktop.permissions.refresh", "desktop.images", "desktop.scope"})
+            MIRAGE_CHECK(!view->find(removed));
+        MIRAGE_CHECK(view->find("desktop.temporal.enabled"));
+        MIRAGE_CHECK(!page.runtime);
+        set_temporal_motion(true);
+        MIRAGE_CHECK(!page.vision_pending && !page.vision_temporal_motion &&
+                     page.vision.temporal_motion == false);
+        MIRAGE_CHECK(page.vision_notice.find("已恢复原设置") != std::string::npos);
+        frame();
+        MIRAGE_CHECK(view->find("desktop.notice"));
+        page.vision_notice.clear();
+        page.vision_pending = true;
+        const auto pending_revision = page.vision_revision;
+        set_temporal_motion(true);
+        refresh_desktop_settings();
+        MIRAGE_CHECK(page.vision_revision == pending_revision && page.vision_pending);
+        page.vision_pending = false;
         frame();
         MIRAGE_CHECK(element("settings.nav.2.icon")->text == "\xee\x8c\xae"); // monitor
-        MIRAGE_CHECK(element("desktop.resources.choose.icon")->text == "\xee\x89\x96");
-        MIRAGE_CHECK(element("desktop.resources.save.icon")->text == "\xee\x89\x88");
-        MIRAGE_CHECK(element("desktop.resources.refresh.icon")->text == "\xee\x82\x94");
         MIRAGE_CHECK(element("desktop.permissions.authorize.icon")->text == "\xee\x90\x8c");
         MIRAGE_CHECK(element("desktop.permissions.forget.icon")->text == "\xee\x90\x90");
-        MIRAGE_CHECK(element("desktop.permissions.refresh.icon")->text == "\xee\x82\x94");
+        page.desktop_authorization_loaded = true;
+        page.desktop_authorization.supported = false;
+        frame();
+        MIRAGE_CHECK(!view->find("desktop.permissions.heading") &&
+                     !view->find("desktop.permissions.authorize"));
+        page.desktop_authorization.supported = true;
         page.desktop_page = false;
         // Model page: fetch/save/discard glyphs and the widened 96 px action row.
         page.model_page = true;

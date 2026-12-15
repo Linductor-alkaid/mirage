@@ -3,6 +3,8 @@
 > 状态：Accepted（Host 接线增量，产品自动触发尚未启用）
 > 日期：2026-11-12；负责人：Mirage 维护者
 > 工作项：M15-15，M15-07 首增量
+> 后续：[DEC-158](DEC-158-mira-host-contract-adoption.md) 已消费 Mira 的多次尝试、
+> 逐次回执和异常结算，取代下述首增量的临时限制与 Adapter。
 
 ## 决策
 

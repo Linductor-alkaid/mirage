@@ -8,10 +8,11 @@
 namespace mirage::integration::detail {
 inline bool content_temporal_event(const PerceptionEvent &event, const PerceptionView &view,
                                    std::chrono::steady_clock::time_point now) {
-    return event.temporal_keyframe && event.kind == "visual_region_changed" && !event.confirmed &&
-           !event.entity && !event.instance_generation && event.source_epoch == view.source_epoch &&
-           event.source_epoch && event.frame_sequence && !event.frame_id.empty() &&
-           event.frame_id.size() <= 64 && event.observed_at <= now &&
+    return event.temporal_keyframe &&
+           (event.kind == "visual_region_changed" || event.kind == "visual_sample") &&
+           !event.confirmed && !event.entity && !event.instance_generation &&
+           event.source_epoch == view.source_epoch && event.source_epoch && event.frame_sequence &&
+           !event.frame_id.empty() && event.frame_id.size() <= 64 && event.observed_at <= now &&
            now - event.observed_at < std::chrono::seconds{120} && std::isfinite(event.x) &&
            std::isfinite(event.y) && std::isfinite(event.width) && std::isfinite(event.height) &&
            event.x >= 0 && event.y >= 0 && event.width > 0 && event.height > 0;
@@ -42,8 +43,7 @@ std::string wait_for_content(Read read, Wait wait, Now clock, const ContentTaskA
         const auto now = clock();
         if (cancel.cancelled())
             return "cancelled";
-        if (!current.source_epoch || current.state == "failed" || current.state == "stopped" ||
-            current.state == "degraded")
+        if (!current.source_epoch || perception_source_unavailable(current))
             return "source_unavailable";
         if (current.source_epoch != initial_epoch || current.dropped != initial_dropped ||
             evidence.generation() != generation ||

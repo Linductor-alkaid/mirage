@@ -2,7 +2,9 @@
 
 #include <filesystem>
 #include <mira/sqlite_memory_store.hpp>
+#include <mirage/integration/agent_task_experience.hpp>
 #include <mirage/integration/workflow_learning_memory.hpp>
+#include <optional>
 
 namespace kairo {
 class Executor;
@@ -20,6 +22,9 @@ class WorkflowLearningStore final {
     ~WorkflowLearningStore();
     std::shared_ptr<WorkflowLearningMemory> binding() const;
     mira::Result<mira::SqliteMemoryCapacitySnapshot> capacity_snapshot() const;
+    bool record_agent_task(const AgentTaskExperience &, std::string &safe_error);
+    std::optional<std::string> find_agent_task(const std::string &turn_id,
+                                               std::string &safe_error) const;
     bool close(std::string &safe_error);
 
   private:

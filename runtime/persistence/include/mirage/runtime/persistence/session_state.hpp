@@ -18,6 +18,7 @@ inline constexpr int kSessionStateSchema = 1;
 /// each session file and its history; legacy aggregate files remain capped.
 inline constexpr std::size_t kMaxSessionStateTurnsPerSession = 256;
 inline constexpr std::size_t kMaxSessionStateEntriesPerSession = 1024;
+/// Metadata and journal fields only. Dialog user/reply bodies share the file budget.
 inline constexpr std::size_t kMaxSessionStateTextBytes = 16 * 1024;
 // DEC-049: includes bounded reasoning/tool histories, not just final reply text.
 inline constexpr std::size_t kMaxSessionStateFileBytes = 8 * 1024 * 1024;
@@ -46,6 +47,7 @@ struct PersistedChatTurn {
     std::vector<conversation::Part> parts = {};
     std::uint64_t process_sequence = 0;
     conversation::Timings timings = {};
+    std::string event_trace; ///< Optional local model/perception metadata envelope.
 };
 
 /// DEC-036: provider-reported input usage of the session's last successful request.

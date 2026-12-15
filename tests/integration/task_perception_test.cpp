@@ -723,6 +723,41 @@ class AttentionFeed final : public DesktopPerceptionFeed {
                 scene.frame_sequence};
     }
 };
+void resident_delivery_survives_journal_eviction() {
+    auto producer = std::make_shared<AttentionFeed>();
+    ResidentDesktopPerception resident(
+        [&](auto raw, auto) { return PerceptionConnection{std::move(raw), producer}; });
+    MIRAGE_CHECK(resident.adopt(std::make_unique<Raw>(std::make_shared<SessionState>()), {}, true));
+    auto first = resident.attach(true, {}), second = resident.attach(true, {});
+    auto &view = producer->state;
+    view.oldest = 1;
+    view.newest = 256;
+    const PerceptionDelivery delivered{16, 256, view.source_epoch, view.gap_generation};
+    view.oldest = 11; // Ten previously offered rows were evicted during inference.
+    view.newest = 266;
+    view.dropped = 10;
+    MIRAGE_CHECK(first.feed->view().resync);
+    MIRAGE_CHECK(first.feed->acknowledge_delivery(delivered) ==
+                 PerceptionAcknowledgement::accepted);
+    MIRAGE_CHECK(!first.feed->view().resync && second.feed->view().resync);
+
+    // When eviction overtakes the delivered prefix, ACK still advances and
+    // the actual missing prefix is visible in the next request.
+    const PerceptionDelivery next{32, 266, view.source_epoch, view.gap_generation};
+    view.oldest = 40;
+    view.newest = 295;
+    view.dropped = 39;
+    MIRAGE_CHECK(first.feed->acknowledge_delivery(next) == PerceptionAcknowledgement::accepted);
+    MIRAGE_CHECK(first.feed->view().resync);
+    const PerceptionDelivery resumed{55, 295, view.source_epoch, view.gap_generation};
+    MIRAGE_CHECK(first.feed->acknowledge_delivery(resumed) == PerceptionAcknowledgement::accepted);
+    MIRAGE_CHECK(!first.feed->view().resync && second.feed->view().resync);
+    MIRAGE_CHECK(first.feed->acknowledge_delivery(next) ==
+                 PerceptionAcknowledgement::invalid_cursor);
+    ++view.source_epoch;
+    MIRAGE_CHECK(first.feed->acknowledge_delivery(resumed) ==
+                 PerceptionAcknowledgement::source_changed);
+}
 void versioned_attention_and_task_isolation() {
     auto producer = std::make_shared<AttentionFeed>();
     ResidentDesktopPerception resident(
@@ -921,6 +956,18 @@ void multi_object_priority_and_wait() {
     MIRAGE_CHECK(first.feed->view().events.size() == 1 && producer->state.events.size() == 1);
     MIRAGE_CHECK(second.feed->wait(0, 1ms, {}) == "event"); // independent global consumer
     MIRAGE_CHECK(first.feed->acknowledge(1)); // cannot remove shared or deferred history
+    MIRAGE_CHECK(first.feed->view().consumer_start == 0);
+    const PerceptionDelivery offer{1, 1, producer->state.source_epoch,
+                                   producer->state.gap_generation};
+    ++producer->state.gap_generation; // Explicit gap with the producer's dropped counter unchanged.
+    MIRAGE_CHECK(first.feed->acknowledge_delivery(offer) == PerceptionAcknowledgement::source_gap);
+    MIRAGE_CHECK(first.feed->view().resync && second.feed->view().resync);
+    MIRAGE_CHECK(first.feed->acknowledge(1));
+    MIRAGE_CHECK(!first.feed->view().resync && second.feed->view().resync);
+    auto later = resident.attach(true, {});
+    MIRAGE_CHECK(later.feed->view().consumer_start == 1 && !later.feed->view().resync &&
+                 later.feed->view().events.empty());
+    MIRAGE_CHECK(first.feed->focus_objects(targets));
     MIRAGE_CHECK(producer->state.events.size() == 1);
     // Event delivery during wait: lower priority wakes the raw subscription,
     // but does not finish the task wait; the next foreground event does.
@@ -988,6 +1035,7 @@ void task_adapter() {
     // carries the real capture error. The pre-DEC-116 session published
     // "failed" and cleared the journal here instead.
     MIRAGE_CHECK(until([&] { return connection.feed->view().state == "degraded"; }));
+    MIRAGE_CHECK(connection.feed->view().failure_stage == PerceptionFailureStage::capture);
     MIRAGE_CHECK(connection.feed->view().error == "source_lost");
     MIRAGE_CHECK(!connection.feed->view().events.empty() &&
                  connection.feed->view().preview_bytes > 0);
@@ -1165,6 +1213,7 @@ int main() {
         resident_lifetime_and_consumers();
         feed_focus_clear_semantics();
         versioned_attention_and_task_isolation();
+        resident_delivery_survives_journal_eviction();
         attention_invalidation_matrix();
         multi_object_priority_and_wait();
         resident_blocking_shutdown_and_failure();

@@ -15,6 +15,7 @@ bool frame_message(const mirage::testing::FrameRead &read) {
 #include <mira/model_budget.hpp>
 #include <mira/model_digest.hpp>
 #include <mira/model_provider.hpp>
+#include <mira/workflow_ir.hpp>
 #include <mirage/integration/desktop_atom_toolset.hpp>
 #include <mirage/integration/mira_environment_binding.hpp>
 #include <mirage/integration/model_layer.hpp>
@@ -529,8 +530,9 @@ void layer_scenario(const std::string &scenario) {
     std::vector<std::string> tool_states;
     auto future = owner.submit_auto([&] {
         context.deadline = std::chrono::steady_clock::now() + (scenario == "expired" ? 1s : 3s);
-        return layer.complete_harness_turn(
-            {}, "use the desktop", context, "", !read_only, {},
+        return layer.complete_turn(
+            read_only ? integration::DesktopAccess::ReadOnly : integration::DesktopAccess::Full,
+            "use the desktop", context, "", {},
             [&](const auto &parts, const auto &) {
                 for (const auto &part : parts)
                     if (part.kind == "tool")
@@ -624,12 +626,13 @@ void layer_scenario(const std::string &scenario) {
                 MIRAGE_CHECK(part.output.find("dispatched") != std::string::npos);
                 MIRAGE_CHECK(part.output.find("condition_matched") != std::string::npos);
             }
-        const auto second = owner
-                                .submit_auto([&] {
-                                    return layer.complete_harness_turn({}, "second turn", context,
-                                                                       "", true, {}, {}, cancel);
-                                })
-                                .get();
+        const auto second =
+            owner
+                .submit_auto([&] {
+                    return layer.complete_turn(mirage::integration::DesktopAccess::Full,
+                                               "second turn", context, "", {}, {}, cancel);
+                })
+                .get();
         MIRAGE_CHECK(second.ok && second.tool_calls == 9 && desktop->input_log.size() == 6);
         MIRAGE_CHECK(pet_acquired == 8 && pet_released == 8 && !pet_hidden);
         MIRAGE_CHECK(script->requests[0].tools.front().tool_id !=
@@ -688,12 +691,13 @@ void resilience_scenario(const std::string &scenario) {
     context.session = mira::SessionId::generate();
     context.deadline = std::chrono::steady_clock::now() + 30s;
     mirage::desktop::CancelToken cancel;
-    const auto result = owner
-                            .submit_auto([&] {
-                                return layer.complete_harness_turn({}, "resilience probe", context,
-                                                                   "", false, {}, {}, cancel);
-                            })
-                            .get();
+    const auto result =
+        owner
+            .submit_auto([&] {
+                return layer.complete_turn(mirage::integration::DesktopAccess::ReadOnly,
+                                           "resilience probe", context, "", {}, {}, cancel);
+            })
+            .get();
     MIRAGE_CHECK(script && !script->requests.empty());
     if (scenario == "block_permanent") {
         // Three deterministic failures block the tool; calls 4 and 5 are
@@ -814,12 +818,13 @@ void epoch_reset_scenario() {
     context.session = mira::SessionId::generate();
     context.deadline = std::chrono::steady_clock::now() + 30s;
     mirage::desktop::CancelToken cancel;
-    const auto result = owner
-                            .submit_auto([&] {
-                                return layer.complete_harness_turn({}, "epoch reset probe", context,
-                                                                   "", false, {}, {}, cancel);
-                            })
-                            .get();
+    const auto result =
+        owner
+            .submit_auto([&] {
+                return layer.complete_turn(mirage::integration::DesktopAccess::ReadOnly,
+                                           "epoch reset probe", context, "", {}, {}, cancel);
+            })
+            .get();
     MIRAGE_CHECK(result.ok);
     MIRAGE_CHECK(script && script->requests.size() == 7);
     // The handler stopped after the block: five dispatches only, and the
@@ -882,8 +887,9 @@ void recoverable_argument_scenario(bool stream_error) {
     const auto result =
         owner
             .submit_auto([&] {
-                return layer.complete_harness_turn({}, "recover from invalid key", ctx, "", true,
-                                                   [](const auto &, const auto &, bool) {}, {}, {});
+                return layer.complete_turn(mirage::integration::DesktopAccess::Full,
+                                           "recover from invalid key", ctx, "",
+                                           [](const auto &, const auto &, bool) {}, {}, {});
             })
             .get();
     MIRAGE_CHECK(script && script->requests.size() == 6);
@@ -931,12 +937,13 @@ void tool_failure_record_scenario() {
     context.session = mira::SessionId::generate();
     context.deadline = std::chrono::steady_clock::now() + 30s;
     mirage::desktop::CancelToken cancel;
-    const auto result = owner
-                            .submit_auto([&] {
-                                return layer.complete_harness_turn(
-                                    {}, "failure record probe", context, "", false, {}, {}, cancel);
-                            })
-                            .get();
+    const auto result =
+        owner
+            .submit_auto([&] {
+                return layer.complete_turn(mirage::integration::DesktopAccess::ReadOnly,
+                                           "failure record probe", context, "", {}, {}, cancel);
+            })
+            .get();
     MIRAGE_CHECK(result.ok);
     MIRAGE_CHECK(script && script->requests.size() == 4);
     MIRAGE_CHECK(desktop->accessibility_.calls == 3);
@@ -994,20 +1001,22 @@ void tool_failure_stale_count_probe() {
     context.session = mira::SessionId::generate();
     context.deadline = std::chrono::steady_clock::now() + 30s;
     mirage::desktop::CancelToken cancel;
-    const auto first = owner
-                           .submit_auto([&] {
-                               return layer.complete_harness_turn(
-                                   {}, "stale probe turn one", context, "", false, {}, {}, cancel);
-                           })
-                           .get();
+    const auto first =
+        owner
+            .submit_auto([&] {
+                return layer.complete_turn(mirage::integration::DesktopAccess::ReadOnly,
+                                           "stale probe turn one", context, "", {}, {}, cancel);
+            })
+            .get();
     MIRAGE_CHECK(first.ok && script && script->requests.size() == 4);
     MIRAGE_CHECK(first.tool_failures.size() == 2);
-    const auto second = owner
-                            .submit_auto([&] {
-                                return layer.complete_harness_turn(
-                                    {}, "stale probe turn two", context, "", false, {}, {}, cancel);
-                            })
-                            .get();
+    const auto second =
+        owner
+            .submit_auto([&] {
+                return layer.complete_turn(mirage::integration::DesktopAccess::ReadOnly,
+                                           "stale probe turn two", context, "", {}, {}, cancel);
+            })
+            .get();
     MIRAGE_CHECK(second.ok);
     for (const auto &failure : second.tool_failures) {
         std::fprintf(stderr, "stale probe: tool=%s code=%s count=%u\n", failure.tool.c_str(),
@@ -1063,8 +1072,8 @@ void portal_timeout_scenario() {
         for (int turn = 1; turn <= 3; ++turn) {
             third = owner
                         .submit_auto([&] {
-                            return layer.complete_harness_turn({}, "portal probe", context, "",
-                                                               false, {}, {}, cancel);
+                            return layer.complete_turn(mirage::integration::DesktopAccess::ReadOnly,
+                                                       "portal probe", context, "", {}, {}, cancel);
                         })
                         .get();
             MIRAGE_CHECK(third.ok);
@@ -1094,8 +1103,8 @@ void portal_timeout_scenario() {
         const auto blocked =
             owner
                 .submit_auto([&] {
-                    return layer.complete_harness_turn({}, "portal probe blocked", context, "",
-                                                       false, {}, {}, cancel);
+                    return layer.complete_turn(mirage::integration::DesktopAccess::ReadOnly,
+                                               "portal probe blocked", context, "", {}, {}, cancel);
                 })
                 .get();
         MIRAGE_CHECK(blocked.ok);
@@ -1154,13 +1163,13 @@ void capability_registration_scenario() {
         context.session = mira::SessionId::generate();
         context.deadline = std::chrono::steady_clock::now() + 30s;
         mirage::desktop::CancelToken cancel;
-        const auto result =
-            owner
-                .submit_auto([&] {
-                    return layer.complete_harness_turn({}, "capability facts probe", context, "",
-                                                       false, {}, {}, cancel);
-                })
-                .get();
+        const auto result = owner
+                                .submit_auto([&] {
+                                    return layer.complete_turn(
+                                        mirage::integration::DesktopAccess::ReadOnly,
+                                        "capability facts probe", context, "", {}, {}, cancel);
+                                })
+                                .get();
         MIRAGE_CHECK(result.ok);
         MIRAGE_CHECK(script && !script->requests.empty());
         if (!script || script->requests.empty()) {
@@ -1211,8 +1220,8 @@ void dialog_sse_scenario(bool preview) {
     const auto result =
         owner
             .submit_auto([&] {
-                return layer.complete_dialog_turn(
-                    {}, "stream probe", context, "", true,
+                return layer.complete_turn(
+                    mirage::integration::DesktopAccess::Denied, "stream probe", context, "",
                     preview ? integration::DialogPreviewSink(
                                   [&preview_text](const std::string &, const std::string &text,
                                                   bool) { preview_text += text; })
@@ -1253,15 +1262,16 @@ void harness_sse_scenario() {
     context.session = mira::SessionId::generate();
     context.deadline = std::chrono::steady_clock::now() + 10s;
     mirage::desktop::CancelToken cancel;
-    const auto result = owner
-                            .submit_auto([&] {
-                                return layer.complete_harness_turn(
-                                    {}, "stream probe", context, "", true,
-                                    integration::DialogPreviewSink(
-                                        [](const std::string &, const std::string &, bool) {}),
-                                    {}, cancel);
-                            })
-                            .get();
+    const auto result =
+        owner
+            .submit_auto([&] {
+                return layer.complete_turn(
+                    mirage::integration::DesktopAccess::Full, "stream probe", context, "",
+                    integration::DialogPreviewSink(
+                        [](const std::string &, const std::string &, bool) {}),
+                    {}, cancel);
+            })
+            .get();
     MIRAGE_CHECK(script != nullptr);
     // Exactly one streaming attempt, then one non-streaming retry that
     // settles the turn.
@@ -1305,12 +1315,13 @@ void reasoning_scenario() {
         context.task = mira::TaskId::generate();
         context.session = mira::SessionId::generate();
         context.deadline = std::chrono::steady_clock::now() + 3s;
-        const auto result = owner
-                                .submit_auto([&] {
-                                    return layer.complete_harness_turn({}, "observe only", context,
-                                                                       reasoning, false);
-                                })
-                                .get();
+        const auto result =
+            owner
+                .submit_auto([&] {
+                    return layer.complete_turn(mirage::integration::DesktopAccess::ReadOnly,
+                                               "observe only", context, reasoning);
+                })
+                .get();
         const bool valid = std::string{reasoning} != "low";
         MIRAGE_CHECK(result.ok == valid && result.failed == !valid);
         MIRAGE_CHECK(script && script->requests.size() == (valid ? 2u : 0u));
@@ -1368,7 +1379,8 @@ void thinking_budget_scenario() {
         const auto result =
             owner
                 .submit_auto([&] {
-                    return layer.complete_harness_turn({}, "floor probe", context, "adaptive");
+                    return layer.complete_turn(mirage::integration::DesktopAccess::Full,
+                                               "floor probe", context, "adaptive");
                 })
                 .get();
         MIRAGE_CHECK(result.ok);
@@ -1406,12 +1418,13 @@ void thinking_budget_scenario() {
         context.task = mira::TaskId::generate();
         context.session = mira::SessionId::generate();
         context.deadline = std::chrono::steady_clock::now() + 30s;
-        const auto result = owner
-                                .submit_auto([&] {
-                                    return layer.complete_harness_turn({}, "turn budget probe",
-                                                                       context, "adaptive", false);
-                                })
-                                .get();
+        const auto result =
+            owner
+                .submit_auto([&] {
+                    return layer.complete_turn(mirage::integration::DesktopAccess::ReadOnly,
+                                               "turn budget probe", context, "adaptive");
+                })
+                .get();
         MIRAGE_CHECK(result.ok);
         MIRAGE_CHECK(script && script->requests.size() == 16u);
         MIRAGE_CHECK(result.tool_calls == 15u);
@@ -1543,8 +1556,8 @@ void output_continuation_scenario() {
         const auto result =
             owner
                 .submit_auto([&] {
-                    return layer.complete_harness_turn({}, "continuation probe", context, "", false,
-                                                       {}, {}, cancel);
+                    return layer.complete_turn(mirage::integration::DesktopAccess::ReadOnly,
+                                               "continuation probe", context, "", {}, {}, cancel);
                 })
                 .get();
         MIRAGE_CHECK(result.ok && !result.failed && !result.cancelled);
@@ -1596,12 +1609,13 @@ void output_continuation_scenario() {
         context.session = mira::SessionId::generate();
         context.deadline = std::chrono::steady_clock::now() + 30s;
         mirage::desktop::CancelToken cancel;
-        const auto result = owner
-                                .submit_auto([&] {
-                                    return layer.complete_harness_turn(
-                                        {}, "cut call probe", context, "", false, {}, {}, cancel);
-                                })
-                                .get();
+        const auto result =
+            owner
+                .submit_auto([&] {
+                    return layer.complete_turn(mirage::integration::DesktopAccess::ReadOnly,
+                                               "cut call probe", context, "", {}, {}, cancel);
+                })
+                .get();
         MIRAGE_CHECK(result.ok);
         MIRAGE_CHECK(result.tool_calls == 0);
         MIRAGE_CHECK(!result.output_limit_truncated); // cut call continued, not settled
@@ -1635,13 +1649,13 @@ void output_continuation_scenario() {
         context.session = mira::SessionId::generate();
         context.deadline = std::chrono::steady_clock::now() + 30s;
         mirage::desktop::CancelToken cancel;
-        const auto result =
-            owner
-                .submit_auto([&] {
-                    return layer.complete_harness_turn({}, "continuation budget probe", context, "",
-                                                       false, {}, {}, cancel);
-                })
-                .get();
+        const auto result = owner
+                                .submit_auto([&] {
+                                    return layer.complete_turn(
+                                        mirage::integration::DesktopAccess::ReadOnly,
+                                        "continuation budget probe", context, "", {}, {}, cancel);
+                                })
+                                .get();
         MIRAGE_CHECK(result.ok && !result.failed && !result.cancelled);
         MIRAGE_CHECK(result.reply_text == "Continued after three cutoffs.");
         MIRAGE_CHECK(!result.output_limit_truncated); // budget survived, run answered
@@ -1679,8 +1693,9 @@ void output_continuation_scenario() {
         const auto result =
             owner
                 .submit_auto([&] {
-                    return layer.complete_harness_turn({}, "continuation exhaustion probe", context,
-                                                       "", false, {}, {}, cancel);
+                    return layer.complete_turn(mirage::integration::DesktopAccess::ReadOnly,
+                                               "continuation exhaustion probe", context, "", {}, {},
+                                               cancel);
                 })
                 .get();
         MIRAGE_CHECK(!result.ok && result.failed && !result.cancelled);
@@ -1714,12 +1729,13 @@ void output_continuation_scenario() {
         integration::ModelLayer layer(owner, model_config(), &provider, tools);
         auto context = mira::make_control_context();
         context.deadline = std::chrono::steady_clock::now() + 10s;
-        const auto result = owner
-                                .submit_auto([&] {
-                                    return layer.complete_harness_turn(
-                                        {}, "unrelated failure probe", context, "", false);
-                                })
-                                .get();
+        const auto result =
+            owner
+                .submit_auto([&] {
+                    return layer.complete_turn(mirage::integration::DesktopAccess::ReadOnly,
+                                               "unrelated failure probe", context, "");
+                })
+                .get();
         MIRAGE_CHECK(result.failed && !result.ok && !result.cancelled);
         MIRAGE_CHECK(result.error.find("output-limit continuation budget exhausted") !=
                      std::string::npos);
@@ -1809,12 +1825,13 @@ void harness_terminal_reason_scenario() {
         integration::ModelLayer layer(owner, model_config(), &provider, tools);
         auto context = mira::make_control_context();
         context.deadline = std::chrono::steady_clock::now() + 10s;
-        const auto result = owner
-                                .submit_auto([&] {
-                                    return layer.complete_harness_turn({}, "terminal reason probe",
-                                                                       context, "", false);
-                                })
-                                .get();
+        const auto result =
+            owner
+                .submit_auto([&] {
+                    return layer.complete_turn(mirage::integration::DesktopAccess::ReadOnly,
+                                               "terminal reason probe", context, "");
+                })
+                .get();
         MIRAGE_CHECK(result.failed && !result.ok && !result.cancelled);
         MIRAGE_CHECK(result.output_limit_truncated == expect_limit);
         MIRAGE_CHECK(result.reply_text.empty());
@@ -1855,7 +1872,8 @@ void dialog_output_limit_scenario() {
         const auto result =
             owner
                 .submit_auto([&] {
-                    return layer.complete_dialog_turn({}, "output limit probe", context, "", false);
+                    return layer.complete_turn(mirage::integration::DesktopAccess::Denied,
+                                               "output limit probe", context, "");
                 })
                 .get();
         std::fprintf(stderr, "dialog output-limit [%s]: ok=%d failed=%d truncated=%d error=%s\n",
@@ -1866,7 +1884,7 @@ void dialog_output_limit_scenario() {
         return result;
     };
     // (a) MaxOutputTokens with partial body: failed + category, the partial
-    // text stays the user-visible reply, and the error is truncation-specific.
+    // text stays visible only in the failed turn parts, and the error is truncation-specific.
     {
         const auto result = drive("partial body", [](DialogOutcomeScript &script) {
             script.status = mira::ModelCompletionStatus::Incomplete;
@@ -1875,8 +1893,11 @@ void dialog_output_limit_scenario() {
         });
         MIRAGE_CHECK(!result.ok && result.failed && !result.cancelled);
         MIRAGE_CHECK(result.output_limit_truncated);
-        MIRAGE_CHECK(result.reply_text == "回答的前半部分已被输出上限截断");
-        MIRAGE_CHECK(result.error.find("cut off by the model output token limit") !=
+        MIRAGE_CHECK(result.reply_text.empty());
+        MIRAGE_CHECK(std::any_of(result.parts.begin(), result.parts.end(), [](const auto &part) {
+            return part.kind == "text" && part.text == "回答的前半部分已被输出上限截断";
+        }));
+        MIRAGE_CHECK(result.error.find("output-limit continuation budget exhausted") !=
                      std::string::npos);
     }
     // (b) MaxOutputTokens with no output: still failed with the category, the
@@ -1889,7 +1910,7 @@ void dialog_output_limit_scenario() {
         MIRAGE_CHECK(!result.ok && result.failed && !result.cancelled);
         MIRAGE_CHECK(result.output_limit_truncated);
         MIRAGE_CHECK(result.reply_text.empty());
-        MIRAGE_CHECK(result.error.find("cut off by the model output token limit") !=
+        MIRAGE_CHECK(result.error.find("output-limit continuation budget exhausted") !=
                      std::string::npos);
         MIRAGE_CHECK(result.error.find("model returned no reply text") == std::string::npos);
     }
@@ -1904,7 +1925,7 @@ void dialog_output_limit_scenario() {
         MIRAGE_CHECK(!result.ok && result.failed && !result.cancelled);
         MIRAGE_CHECK(!result.output_limit_truncated);
         MIRAGE_CHECK(result.reply_text.empty());
-        MIRAGE_CHECK(result.error.find("model layer did not complete the turn") !=
+        MIRAGE_CHECK(result.error.find("model output remained incomplete after recovery budget") !=
                      std::string::npos);
     }
     // (d) Incomplete with the reason unset: same generic classification.
@@ -1914,7 +1935,7 @@ void dialog_output_limit_scenario() {
         });
         MIRAGE_CHECK(!result.ok && result.failed && !result.cancelled);
         MIRAGE_CHECK(!result.output_limit_truncated);
-        MIRAGE_CHECK(result.error.find("model layer did not complete the turn") !=
+        MIRAGE_CHECK(result.error.find("model output remained incomplete after recovery budget") !=
                      std::string::npos);
     }
     // (e) a cut-off response that also refuses (OutputRefusalPart after the
@@ -1930,7 +1951,7 @@ void dialog_output_limit_scenario() {
         MIRAGE_CHECK(!result.ok && result.failed && !result.cancelled);
         MIRAGE_CHECK(!result.output_limit_truncated);
         MIRAGE_CHECK(result.reply_text.empty());
-        MIRAGE_CHECK(result.error == "model refused the request: cannot help with that");
+        MIRAGE_CHECK(result.error.starts_with("model refused or was filtered; no policy bypass"));
     }
     // (f) the same edge through the top-level RefusalOutput item.
     {
@@ -1942,7 +1963,7 @@ void dialog_output_limit_scenario() {
         MIRAGE_CHECK(!result.ok && result.failed && !result.cancelled);
         MIRAGE_CHECK(!result.output_limit_truncated);
         MIRAGE_CHECK(result.reply_text.empty());
-        MIRAGE_CHECK(result.error == "model refused the request: refused at the item level");
+        MIRAGE_CHECK(result.error.starts_with("model refused or was filtered; no policy bypass"));
     }
 }
 
@@ -2012,7 +2033,11 @@ void preflight_budget_scenario() {
         auto context = mira::make_control_context();
         context.deadline = std::chrono::steady_clock::now() + 10s;
         const auto result =
-            owner.submit_auto([&] { return layer.complete_dialog_turn({}, probe_text, context); })
+            owner
+                .submit_auto([&] {
+                    return layer.complete_turn(mirage::integration::DesktopAccess::Denied,
+                                               probe_text, context);
+                })
                 .get();
         MIRAGE_CHECK(result.ok && result.reply_text == "preflight probe answer");
         MIRAGE_CHECK(script && script->requests.size() == 1);
@@ -2036,8 +2061,10 @@ void preflight_budget_scenario() {
         integration::ModelLayer plain_layer(owner, plain_config, &control_provider, {});
         const auto plain_result =
             owner
-                .submit_auto(
-                    [&] { return plain_layer.complete_dialog_turn({}, probe_text, context); })
+                .submit_auto([&] {
+                    return plain_layer.complete_turn(mirage::integration::DesktopAccess::Denied,
+                                                     probe_text, context);
+                })
                 .get();
         MIRAGE_CHECK(plain_result.ok);
         MIRAGE_CHECK(control_script && control_script->requests.size() == 1 &&
@@ -2066,18 +2093,22 @@ void preflight_budget_scenario() {
         context.session = mira::SessionId::generate();
         context.deadline = std::chrono::steady_clock::now() + 10s;
         script->reported_input = 9500;
-        const auto first = owner
-                               .submit_auto([&] {
-                                   return layer.complete_dialog_turn({}, "anchor probe", context);
-                               })
-                               .get();
+        const auto first =
+            owner
+                .submit_auto([&] {
+                    return layer.complete_turn(mirage::integration::DesktopAccess::Denied,
+                                               "anchor probe", context);
+                })
+                .get();
         MIRAGE_CHECK(first.ok);
         script->reported_input.reset(); // the second response reports no usage
-        const auto second = owner
-                                .submit_auto([&] {
-                                    return layer.complete_dialog_turn({}, "anchor probe", context);
-                                })
-                                .get();
+        const auto second =
+            owner
+                .submit_auto([&] {
+                    return layer.complete_turn(mirage::integration::DesktopAccess::Denied,
+                                               "anchor probe", context);
+                })
+                .get();
         MIRAGE_CHECK(second.ok);
         MIRAGE_CHECK(script && script->requests.size() == 2);
         if (script && script->requests.size() == 2) {
@@ -2113,8 +2144,10 @@ void preflight_budget_scenario() {
         integration::ModelLayer measure_layer(owner, model_config(), &provider, {});
         const auto probe =
             owner
-                .submit_auto(
-                    [&] { return measure_layer.complete_dialog_turn({}, "margin probe", context); })
+                .submit_auto([&] {
+                    return measure_layer.complete_turn(mirage::integration::DesktopAccess::Denied,
+                                                       "margin probe", context);
+                })
                 .get();
         MIRAGE_CHECK(probe.ok && script && script->requests.size() == 1);
         MIRAGE_CHECK(script->requests.front().generation.max_output_tokens == 512u);
@@ -2134,8 +2167,10 @@ void preflight_budget_scenario() {
         integration::ModelLayer zero_layer(owner, zero_config, &zero_provider, {});
         const auto zero =
             owner
-                .submit_auto(
-                    [&] { return zero_layer.complete_dialog_turn({}, "margin probe", context); })
+                .submit_auto([&] {
+                    return zero_layer.complete_turn(mirage::integration::DesktopAccess::Denied,
+                                                    "margin probe", context);
+                })
                 .get();
         MIRAGE_CHECK(zero.ok);
         MIRAGE_CHECK(zero_script && zero_script->requests.size() == 1 &&
@@ -2151,11 +2186,13 @@ void preflight_budget_scenario() {
             return one_script = std::make_shared<PreflightScript>(profile);
         });
         integration::ModelLayer one_layer(owner, one_config, &one_provider, {});
-        const auto one = owner
-                             .submit_auto([&] {
-                                 return one_layer.complete_dialog_turn({}, "margin probe", context);
-                             })
-                             .get();
+        const auto one =
+            owner
+                .submit_auto([&] {
+                    return one_layer.complete_turn(mirage::integration::DesktopAccess::Denied,
+                                                   "margin probe", context);
+                })
+                .get();
         MIRAGE_CHECK(one.ok);
         MIRAGE_CHECK(one_script && one_script->requests.size() == 1 &&
                      one_script->requests.front().generation.max_output_tokens == estimate + 1025u);
@@ -2253,8 +2290,10 @@ void x11_scenario() {
         context.deadline = std::chrono::steady_clock::now() + 3s;
         const auto result =
             owner
-                .submit_auto(
-                    [&] { return layer.complete_harness_turn({}, "private X11 fixture", context); })
+                .submit_auto([&] {
+                    return layer.complete_turn(mirage::integration::DesktopAccess::Full,
+                                               "private X11 fixture", context);
+                })
                 .get();
         if (!result.ok)
             std::fprintf(stderr, "X11 harness: %s\n", result.error.c_str());
@@ -2412,7 +2451,9 @@ void service_scenario(bool replacement, bool deny_input, bool uri_handoff = fals
     mirage::runtime::ServiceConfig config;
     config.socket_path = temp.root() / "service.sock";
     config.persist_recovery_state = false;
-    config.persist_session_state = false;
+    config.persist_session_state = true;
+    config.session_state_directory = temp.root() / "sessions";
+    config.workflow_learning_directory = temp.root() / "workflow-learning";
     config.persist_settings = false;
     config.model = model_config();
     if (!replacement && !deny_input && !uri_handoff) {
@@ -2467,14 +2508,17 @@ void service_scenario(bool replacement, bool deny_input, bool uri_handoff = fals
     const auto sessions = client.call(ipc::ListSessionsRequest{}, 2s);
     MIRAGE_CHECK(sessions.ok);
     const auto session = std::get<ipc::SessionList>(sessions.payload).sessions.front().id;
-    MIRAGE_CHECK(client.call(ipc::SessionChatRequest{session, "desktop fixture", true}, 2s).ok);
+    MIRAGE_CHECK(
+        client.call(ipc::SessionChatRequest{session, "desktop fixture", "default"}, 2s).ok);
     bool settled = false;
+    std::string turn_id;
     const auto deadline = std::chrono::steady_clock::now() + 5s;
     while (!settled && std::chrono::steady_clock::now() < deadline) {
         const auto history = client.call(ipc::ChatHistoryRequest{session, 10}, 1s);
         if (const auto *view = std::get_if<ipc::DialogHistory>(&history.payload);
             history.ok && view && !view->turns.empty() && view->turns.back().status != "pending") {
             const auto &turn = view->turns.back();
+            turn_id = turn.turn_id;
             if (turn.status != "ok")
                 std::fprintf(stderr, "service turn: %s\n", turn.error.c_str());
             // DEC-056 revision: a denied input is a clean no-effect rejection;
@@ -2500,12 +2544,134 @@ void service_scenario(bool replacement, bool deny_input, bool uri_handoff = fals
             (void)::poll(nullptr, 0, 1);
     }
     MIRAGE_CHECK(settled);
+    const bool expect_draft = uri_handoff && !deny_input;
+    std::string draft_id, agent_metadata;
+    const auto check_experience = [&](ipc::IpcClient &connection) {
+        const auto result = connection.call(ipc::WorkflowLearningStatusRequest{turn_id}, 2s);
+        const auto *learning = std::get_if<ipc::WorkflowLearningStatus>(&result.payload);
+        MIRAGE_CHECK(result.ok && learning && learning->enabled);
+        if (!learning)
+            return;
+        const auto metadata = mira::parse_json(learning->agent_experience_json);
+        MIRAGE_CHECK(metadata);
+        if (!metadata)
+            return;
+        MIRAGE_CHECK(learning->agent_experience_json.find("private-query") == std::string::npos);
+        MIRAGE_CHECK(learning->agent_experience_json.find("desktop fixture") == std::string::npos);
+        MIRAGE_CHECK(*metadata.value().find("outcome")->as_string() == "completed");
+        MIRAGE_CHECK(*metadata.value().find("turn_id")->as_string() == turn_id);
+        const auto *candidate = metadata.value().find("candidate_id");
+        if (expect_draft) {
+            MIRAGE_CHECK(candidate && candidate->as_string());
+            if (candidate && candidate->as_string())
+                draft_id = *candidate->as_string();
+            const auto *present = metadata.value().find("catalog_entry_present");
+            MIRAGE_CHECK(present && present->as_boolean() == true);
+        } else {
+            MIRAGE_CHECK(!candidate);
+        }
+        if (agent_metadata.empty())
+            agent_metadata = learning->agent_experience_json;
+        else
+            MIRAGE_CHECK(agent_metadata == learning->agent_experience_json);
+    };
+    const auto check_catalog = [&](ipc::IpcClient &connection) {
+        const auto listed = connection.call(ipc::WorkflowListRequest{}, 2s);
+        const auto *list = std::get_if<ipc::WorkflowList>(&listed.payload);
+        MIRAGE_CHECK(listed.ok && list && list->workflows.size() == (expect_draft ? 1 : 0));
+        const auto runs = connection.call(ipc::WorkflowRunsRequest{}, 2s);
+        const auto *run_list = std::get_if<ipc::WorkflowRunList>(&runs.payload);
+        MIRAGE_CHECK(runs.ok && run_list && run_list->runs.empty());
+        if (!list || list->workflows.empty())
+            return;
+        const auto &entry = list->workflows.front();
+        MIRAGE_CHECK(entry.workflow_id == draft_id && !entry.runnable &&
+                     entry.validation == "not_validated");
+        const auto details = connection.call(ipc::WorkflowGetRequest{draft_id}, 2s);
+        const auto *definition = std::get_if<ipc::WorkflowDefinitionView>(&details.payload);
+        MIRAGE_CHECK(details.ok && definition);
+        if (definition) {
+            MIRAGE_CHECK(definition->definition_json.find("verified_handoff") != std::string::npos);
+            MIRAGE_CHECK(definition->definition_json.find("private-query") == std::string::npos);
+            MIRAGE_CHECK(definition->definition_json.find("review-required") == std::string::npos);
+            MIRAGE_CHECK(definition->definition_json.find("observation_scope") ==
+                         std::string::npos);
+            MIRAGE_CHECK(definition->definition_json.find("\"$param\":\"uri\"") !=
+                         std::string::npos);
+        }
+        ipc::WorkflowRunRequest blocked;
+        blocked.workflow_id = draft_id;
+        const auto attempt = connection.call(blocked, 2s);
+        MIRAGE_CHECK(!attempt.ok && attempt.error.code == "invalid_state");
+    };
+    constexpr std::string_view reviewed_uri = "https://example.invalid/reviewed";
+    const auto publish_and_run = [&](ipc::IpcClient &connection) {
+        const auto details = connection.call(ipc::WorkflowGetRequest{draft_id}, 2s);
+        const auto *draft = std::get_if<ipc::WorkflowDefinitionView>(&details.payload);
+        if (!draft)
+            return false;
+        const auto parsed = mira::parse_json(draft->definition_json);
+        if (!parsed)
+            return false;
+        auto definition = mira::workflow_definition_from_json(parsed.value());
+        if (!definition || definition.value().parameters.size() != 1)
+            return false;
+        if (connection.call(ipc::WorkflowPublishRequest{draft->definition_json}, 2s).ok)
+            return false;
+        auto &uri = definition.value().parameters.front();
+        uri.default_value = std::string(reviewed_uri);
+        uri.required = false;
+        const auto revised =
+            mira::canonical_json_string(mira::workflow_definition_to_json(definition.value()));
+        const auto published = connection.call(ipc::WorkflowPublishRequest{revised}, 2s);
+        if (!published.ok) {
+            std::fprintf(stderr, "fixture publish: %s\n", published.error.message.c_str());
+            return false;
+        }
+        const auto run_started =
+            connection.call(ipc::WorkflowRunRequest{draft_id, {}, "{}", "strict"}, 2s);
+        if (!run_started.ok) {
+            std::fprintf(stderr, "fixture launch: %s\n", run_started.error.message.c_str());
+            return false;
+        }
+        const auto expires = std::chrono::steady_clock::now() + 3s;
+        while (std::chrono::steady_clock::now() < expires) {
+            const auto runs = connection.call(ipc::WorkflowRunsRequest{}, 1s);
+            if (const auto *list = std::get_if<ipc::WorkflowRunList>(&runs.payload);
+                runs.ok && list && list->runs.size() == 1) {
+                if (list->runs.front().state == "completed")
+                    return true;
+                if (list->runs.front().state == "failed" ||
+                    list->runs.front().state == "waiting_user")
+                    return false;
+            }
+            (void)::poll(nullptr, 0, 2);
+        }
+        return false;
+    };
+    check_experience(client);
+    check_catalog(client);
     service.request_shutdown();
     MIRAGE_CHECK(service.run().clean);
     MIRAGE_CHECK(desktop->input_log.size() == (deny_input || uri_handoff ? 0u : 3u));
     if (uri_handoff) {
         MIRAGE_CHECK(desktop->application_uri_log.size() == (deny_input ? 0u : 1u));
         desktop->on_application_uri = {}; // Release fixture callback's shared owner.
+        mirage::runtime::RuntimeService reopened(config);
+        const auto restarted = reopened.start(binding);
+        MIRAGE_CHECK(restarted.ok);
+        if (restarted.ok) {
+            ipc::IpcClient reopened_client(config.socket_path);
+            check_experience(reopened_client);
+            check_catalog(reopened_client);
+            if (!deny_input)
+                MIRAGE_CHECK(publish_and_run(reopened_client));
+            reopened.request_shutdown();
+            MIRAGE_CHECK(reopened.run().clean);
+            MIRAGE_CHECK(desktop->application_uri_log.size() == (deny_input ? 0u : 2u));
+            if (desktop->application_uri_log.size() == 2)
+                MIRAGE_CHECK(desktop->application_uri_log.back().second == reviewed_uri);
+        }
     }
 }
 
@@ -2595,7 +2761,8 @@ void service_cancel_scenario(bool shutdown, bool takeover = false) {
     const auto sessions = client.call(ipc::ListSessionsRequest{}, 2s);
     MIRAGE_CHECK(sessions.ok);
     const auto session = std::get<ipc::SessionList>(sessions.payload).sessions.front().id;
-    MIRAGE_CHECK(client.call(ipc::SessionChatRequest{session, "cancel provider", true}, 2s).ok);
+    MIRAGE_CHECK(
+        client.call(ipc::SessionChatRequest{session, "cancel provider", "default"}, 2s).ok);
     const auto deadline = std::chrono::steady_clock::now() + 2s;
     while (!desktop->started.load() && std::chrono::steady_clock::now() < deadline)
         (void)::poll(nullptr, 0, 1);
@@ -2643,7 +2810,8 @@ void service_release_failure(const std::string &fault) {
     const auto sessions = client.call(ipc::ListSessionsRequest{}, 2s);
     MIRAGE_CHECK(sessions.ok);
     const auto session = std::get<ipc::SessionList>(sessions.payload).sessions.front().id;
-    MIRAGE_CHECK(client.call(ipc::SessionChatRequest{session, "cleanup fixture", true}, 2s).ok);
+    MIRAGE_CHECK(
+        client.call(ipc::SessionChatRequest{session, "cleanup fixture", "default"}, 2s).ok);
     bool settled = false, uncertain = false, fenced = false;
     const auto deadline = std::chrono::steady_clock::now() + 5s;
     while (!settled && std::chrono::steady_clock::now() < deadline) {
@@ -2734,7 +2902,8 @@ void service_tool_error_scenario() {
     const auto sessions = client.call(ipc::ListSessionsRequest{}, 5s);
     MIRAGE_CHECK(sessions.ok);
     const auto session = std::get<ipc::SessionList>(sessions.payload).sessions.front().id;
-    MIRAGE_CHECK(client.call(ipc::SessionChatRequest{session, "tool error probe", true}, 5s).ok);
+    MIRAGE_CHECK(
+        client.call(ipc::SessionChatRequest{session, "tool error probe", "default"}, 5s).ok);
     std::optional<ipc::Event> settlement;
     std::vector<ipc::Event> tool_error_events;
     const auto deadline = std::chrono::steady_clock::now() + 15s;
@@ -2871,12 +3040,13 @@ void continuous_long_run_scenario() {
     // long-run scenarios use the DEC-082 maximum harness deadline instead.
     context.deadline = std::chrono::steady_clock::now() + 600s;
     mirage::desktop::CancelToken cancel;
-    const auto result = owner
-                            .submit_auto([&] {
-                                return layer.complete_harness_turn(
-                                    {}, "long read-only probe", context, "", false, {}, {}, cancel);
-                            })
-                            .get();
+    const auto result =
+        owner
+            .submit_auto([&] {
+                return layer.complete_turn(mirage::integration::DesktopAccess::ReadOnly,
+                                           "long read-only probe", context, "", {}, {}, cancel);
+            })
+            .get();
     if (!result.ok)
         std::fprintf(stderr, "continuous long run: %s\n", result.error.c_str());
     MIRAGE_CHECK(result.ok && !result.failed && !result.cancelled);
@@ -2922,12 +3092,13 @@ void continuous_large_window_scenario() {
     // Same sanitizer-load ceiling as the long-run probe above.
     context.deadline = std::chrono::steady_clock::now() + 600s;
     mirage::desktop::CancelToken cancel;
-    const auto result = owner
-                            .submit_auto([&] {
-                                return layer.complete_harness_turn(
-                                    {}, "large window probe", context, "", false, {}, {}, cancel);
-                            })
-                            .get();
+    const auto result =
+        owner
+            .submit_auto([&] {
+                return layer.complete_turn(mirage::integration::DesktopAccess::ReadOnly,
+                                           "large window probe", context, "", {}, {}, cancel);
+            })
+            .get();
     if (!result.ok)
         std::fprintf(stderr, "continuous large window: %s\n", result.error.c_str());
     MIRAGE_CHECK(result.ok && !result.failed && !result.cancelled);
@@ -2996,12 +3167,13 @@ void continuous_large_receipt_scenario() {
     context.session = mira::SessionId::generate();
     context.deadline = std::chrono::steady_clock::now() + 600s;
     mirage::desktop::CancelToken cancel;
-    const auto result = owner
-                            .submit_auto([&] {
-                                return layer.complete_harness_turn(
-                                    {}, "large receipt probe", context, "", false, {}, {}, cancel);
-                            })
-                            .get();
+    const auto result =
+        owner
+            .submit_auto([&] {
+                return layer.complete_turn(mirage::integration::DesktopAccess::ReadOnly,
+                                           "large receipt probe", context, "", {}, {}, cancel);
+            })
+            .get();
     if (!result.ok)
         std::fprintf(stderr, "continuous large receipt: %s\n", result.error.c_str());
     MIRAGE_CHECK(result.ok && !result.failed && !result.cancelled);
@@ -3064,12 +3236,13 @@ void episode_reset_scenario() {
     context.session = mira::SessionId::generate();
     context.deadline = std::chrono::steady_clock::now() + 30s;
     mirage::desktop::CancelToken cancel;
-    const auto result = owner
-                            .submit_auto([&] {
-                                return layer.complete_harness_turn(
-                                    {}, "episode reset probe", context, "", false, {}, {}, cancel);
-                            })
-                            .get();
+    const auto result =
+        owner
+            .submit_auto([&] {
+                return layer.complete_turn(mirage::integration::DesktopAccess::ReadOnly,
+                                           "episode reset probe", context, "", {}, {}, cancel);
+            })
+            .get();
     MIRAGE_CHECK(result.ok && !result.failed && !result.cancelled);
     MIRAGE_CHECK(script && script->requests.size() == 6);
     MIRAGE_CHECK(result.model_steps == 6);

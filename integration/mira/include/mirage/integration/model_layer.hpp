@@ -1,5 +1,6 @@
 #pragma once
 #include <mirage/conversation.hpp>
+#include <mirage/integration/agent_task_experience.hpp>
 #include <mirage/integration/desktop_tool_context.hpp>
 
 #include <mira/model_contracts.hpp>
@@ -9,6 +10,7 @@
 #include <functional>
 #include <memory>
 #include <optional>
+#include <span>
 #include <string>
 #include <vector>
 
@@ -24,6 +26,15 @@ struct OperationContext;
 
 namespace mirage::integration {
 struct WorkflowRecoveryModel;
+
+inline constexpr std::size_t dialog_memory_turns = 40;
+struct DialogHistoryTurn {
+    std::uint64_t sequence = 0;
+    std::string user_text;
+    std::optional<std::string> reply_text;
+};
+
+enum class DesktopAccess { Denied, ReadOnly, Full };
 
 /// Configuration of the service-side model layer (DEC-027, M5-06; DEC-025
 /// backlog item 3). Mirrored onto `ServiceConfig::model` (a plain struct, no
@@ -65,9 +76,6 @@ struct ModelLayerConfig {
     /// whole-loop token budget.
     std::uint64_t max_output_tokens = 0;
     std::uint64_t context_window_tokens = 0; ///< DEC-036: explicit window budget; 0 unknown
-    /// Per-turn input text budget (user text plus rendered transcript).
-    std::size_t max_input_bytes = 64ULL * 1024ULL;
-
     /// Explicit host declaration; default denies desktop images. Requires screen.capture
     /// permission.
     bool supports_images = false;
@@ -126,13 +134,8 @@ struct DialogCompletion {
     bool failed = false;
     bool cancelled = false;
     std::string error;
-    /// MIRA-20261022-001 (interim): the turn failed because the model hit its
-    /// output token limit — the pinned loop spent its bounded continuation
-    /// budget (harness) or the single dialog request settled
-    /// Incomplete(MaxOutputTokens). The runtime service projects this onto the
-    /// structured `error_kind` of the chat turn face; drop the interim
-    /// safe-summary text anchor once upstream exposes the terminal reason
-    /// structurally.
+    /// Mira exhausted its output-limit continuations. Only this terminal
+    /// reason maps to error_kind=output_limit. Partial text stays in parts.
     bool output_limit_truncated = false;
     std::string reply_text;
     std::uint64_t model_steps = 0;
@@ -158,6 +161,10 @@ struct DialogCompletion {
     /// tracker's per-session tool budget); the runtime service projects them
     /// onto `session.tool_error` events.
     std::vector<ToolFailure> tool_failures = {};
+    /// Bounded local diagnostics. No prompt, OCR text, or image bytes.
+    std::string event_trace;
+    std::string settlement_event_id;
+    std::optional<AgentApplicationExperience> application_experience;
 };
 
 /// Opaque carrier for a caller-supplied pinned model provider (DEC-027 test
@@ -207,14 +214,13 @@ using DialogModelActivitySink = std::function<void(bool active)>;
 /// ModelProfile + ModelRouter + OpenAiCompatibleProvider over the pinned
 /// SocketHttpTransport (+ the OpenSSL TLS channel when the pinned adapter was
 /// built; https endpoints fail closed without it, never downgrade) + the
-/// ModelGateway. Pure dialog serves a bounded Text-mode request; the harness
-/// uses the pinned ConversationLoop with injected desktop tools. Declared
+/// ModelGateway. All turns use ConversationLoop with authorized desktop tools. Declared
 /// image support enables authorized PNG captures and per-request ImagePart
 /// supply (DEC-055), without a second agent loop.
 ///
 /// Threading: constructed and shut down by the service owner (the same
 /// Executor that backs the transport's blocking I/O workers, EXEC-01);
-/// complete_dialog_turn runs on the caller's bounded task. Secrets resolve
+/// complete_turn runs on the caller's bounded task. Secrets resolve
 /// only inside the transport. The layer keeps no dialog state — the
 /// session-facing turn log lives in the service.
 class ModelLayer {
@@ -240,32 +246,22 @@ class ModelLayer {
     bool reserve_workflow_recovery();
     void release_workflow_recovery();
 
-    /// One bounded dialog completion. `transcript` is the caller-rendered
-    /// earlier-conversation block (may be empty); `user_text` is the new
-    /// user message. Bounded by the context deadline / cancellation probe
-    /// and the profile transport deadlines.
-    DialogCompletion
-    complete_dialog_turn(const std::string &transcript, const std::string &user_text,
-                         const mira::OperationContext &context, const std::string &reasoning = "",
-                         bool tools_allowed = true, DialogPreviewSink preview = {},
-                         DialogProcessSink process = {}, DialogModelActivitySink activity = {},
-                         DialogThinkingPreviewSink thinking_preview = {});
-
-    /// Bounded ConversationLoop; M7-02 installs the available desktop atoms
-    /// from the injected context. tools_allowed=false retains observation
-    /// atoms but omits mutations and wait. Pure dialog remains tool-free.
+    /// All messages use Mira ConversationLoop. Access limits desktop tools only.
     /// supports_images enables display discovery and authorized capture;
     /// completion reports supply drops/degradations as failures.
     /// M7-08 fixes mutation postconditions before dispatch and observes after
     /// lease settlement. Unverified/uncertain effects prevent success; passing
     /// evidence establishes declared local conditions, not arbitrary intent.
     /// The caller bridges task cancellation into cancel for provider calls.
-    DialogCompletion complete_harness_turn(
-        const std::string &transcript, const std::string &user_text,
-        const mira::OperationContext &context, const std::string &reasoning = "",
-        bool tools_allowed = true, DialogPreviewSink preview = {}, DialogProcessSink process = {},
-        const mirage::desktop::CancelToken &cancel = {}, DialogModelActivitySink activity = {},
-        DialogThinkingPreviewSink thinking_preview = {});
+    DialogCompletion complete_turn(DesktopAccess access, const std::string &user_text,
+                                   const mira::OperationContext &context,
+                                   const std::string &reasoning = "",
+                                   DialogPreviewSink preview = {}, DialogProcessSink process = {},
+                                   const mirage::desktop::CancelToken &cancel = {},
+                                   DialogModelActivitySink activity = {},
+                                   DialogThinkingPreviewSink thinking_preview = {},
+                                   const std::string &product_session_id = {},
+                                   std::span<const DialogHistoryTurn> history = {});
 
     /// Ordered teardown: waits out any in-flight dialog completion (bounded
     /// by the profile transport deadlines), then settles the transport's

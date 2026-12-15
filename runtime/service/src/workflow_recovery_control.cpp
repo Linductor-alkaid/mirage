@@ -30,11 +30,9 @@ HostOutcome refresh_workflow_recovery(ServiceCore &core) {
     if (core.recovering_workflow_run.empty())
         return {true, {}};
     const auto result = core.host.poll_workflow_recovery(core.recovering_workflow_run);
-    if (!result.ok)
-        return {false, result.error};
-    if (result.settled)
+    if (!result.ok || result.settled)
         release(core);
-    return {true, {}};
+    return {result.ok, result.error};
 }
 
 ipc::Response control_workflow_recovery(ServiceCore &core,
@@ -83,7 +81,7 @@ ipc::Response control_workflow_recovery(ServiceCore &core,
                 return failure(attached.error);
             core.workflow_recovery_bound = true;
         }
-        const auto started = core.host.start_workflow_recovery(request.run_id);
+        const auto started = core.host.start_workflow_recovery(request.run_id, &status.attempt_id);
         if (!started.ok)
             return failure(started.error);
         reservation.admitted();
@@ -103,6 +101,7 @@ ipc::Response control_workflow_recovery(ServiceCore &core,
             status.decision_digest = attempt.decision_digest;
             status.patch_id = attempt.patch_id;
             status.model_request_id = attempt.model_request_id;
+            status.attempt_id = attempt.attempt_id;
         }
     } else if (request.action == "cancel") {
         const auto cancelled = core.host.cancel_workflow_recovery(request.run_id);

@@ -144,6 +144,7 @@ LayeredVisualSampler::sample(const mirador::Frame &frame, std::chrono::milliseco
     if (!signature)
         return signature.status();
     Probe out;
+    out.source_epoch = epoch_;
     out.cv_width = cv.image.width;
     out.cv_height = cv.image.height;
     out.cv_bytes = compact.value().byte_size();

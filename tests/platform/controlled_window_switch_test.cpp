@@ -484,7 +484,8 @@ void model_loop(kairo::Executor &executor) {
     ctx.session = mira::SessionId::generate();
     ctx.task_epoch = 1;
     ctx.deadline = std::chrono::steady_clock::now() + std::chrono::seconds{30};
-    const auto result = model.complete_harness_turn("", "choose and verify window", ctx, "", true);
+    const auto result = model.complete_turn(mirage::integration::DesktopAccess::Full,
+                                            "choose and verify window", ctx, "");
     if (!result.ok)
         std::fprintf(stderr, "model switcher: %s\n", result.error.c_str());
     MIRAGE_CHECK(result.ok && f.clean() && desktop.actions->input_released());

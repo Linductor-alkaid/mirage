@@ -27,7 +27,8 @@ if (!attached.ok) {
     return attached;
 }
 // run_id 必须是当前 surface 中已经进入 WaitingAgent 的 Run。
-auto admitted = host.start_workflow_recovery(run_id);
+std::string attempt_id;
+auto admitted = host.start_workflow_recovery(run_id, &attempt_id);
 if (!admitted.ok) {
     return admitted;
 }
@@ -35,12 +36,12 @@ if (!admitted.ok) {
 
 以上为装配片段；完整可运行的受控例子见
 [Host 测试](../../tests/runtime/workflow_recovery_host_test.cpp)。每个 Host 只绑定一次，
-每个 Run 只启动一次显式恢复，同时最多一个尝试；请求期限限 1ms～30s，尝试内决策
-修复限 0～1 次，跟踪条数限 1～32。关闭/重绑或新建 Run 不能用来重置恢复预算。
+每个 Run 最多进行 8 次模型恢复，同时最多一个尝试。请求期限限 1ms～30s，尝试内
+决策修复限 0～1 次，跟踪条数限 1～32。超过次数的显式启动返回独立的预算耗尽结算。
 
-由现有宿主驱动调用 poll_workflow_recovery(run_id, after_ordinal)，每次至多等待 1ms。
-先检查 ok，再检查 settled；收到回执后把 ordinal 保存为游标。未返回新回执只表示
-目前没有新的已结算结果。patched-and-resumed / resumed-without-patch 也不证明任务
+由现有宿主驱动调用 `poll_workflow_recovery(run_id)`，每次至多等待 1ms。先检查
+ok，再检查 settled 和返回的 attempt_id，它应与启动时取得的 ID 相同。序号是
+Mira 计数，预算拒绝也有独立 ID。patched-and-resumed / resumed-without-patch 仍需确认任务
 完成，仍须查询 workflow_run_view，或消费实际终态事件。模型决策、补丁校验、权限与
 副作用检查、epoch 和审计均沿 Mira；不要根据文字理由自行执行桌面动作。
 
@@ -52,11 +53,9 @@ host.shutdown 的结果及 clean 报告，再关闭外部 Gateway/Store，最后
 关闭 Executor。关闭 surface 后查询 Run 会拒绝；可用已记录的终态事件核验关闭结果。
 不要从 Executor worker 自等待或销毁仍被恢复引用的环境/工具。
 
-故障注入复现了 [MIRA-20261112-002](../dependency_feedback/mira.md#mira-20261112-002)
-的 provider/future 异常问题。单一 integration Adapter 捕获 provider 异常、固定错误
-正文，保留返回错误的身份和重试属性；它不是任意框架内部异常的通用保护。上游修复并
-授权升级后移除此边界。[MIRA-20261112-003](../dependency_feedback/mira.md#mira-20261112-003)
-的旧回执问题使多轮恢复保持关闭；游标不能修复上游尝试身份语义。
+Mira 负责结算 provider/future 异常、记录安全诊断，以及将不同尝试关联到独立 EventId。
+Host 按 [DEC-158](../decisions/DEC-158-mira-host-contract-adoption.md) 消费这些契约，
+服务只负责 Run 门禁与模型独占预留的生命周期。
 
 ## 会话内 Episode 与恢复 Lesson（M15-16）
 
@@ -80,7 +79,7 @@ Host 将 scope 固定为 primary Session ID，不接受外部 scope，不为宿�
 start_workflow_recovery 无论是否启用学习，均至多等 1ms 确认当前 Workflow 驱动已结算
 （包括 carrier epoch 与可选 Lesson 检索）；尚未就绪返回明确错误且不消耗模型尝试。
 WaitingAgent 快照可能先于检索完成；此时返回 invalid_state 且没有启动模型，交现有
-宿主下一步再次检查，不循环盲重试、不新建后台轮询任务。已结算的恢复仍受单次限制。
+宿主下一步再次检查，不循环盲重试、不新建后台轮询任务。多次恢复沿用 Mira 的次数预算。
 
 修复后的 Run 真正进入 Completed 后，宿主可显式调用：
 

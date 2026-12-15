@@ -86,7 +86,7 @@
 | `session.list` | 无（M5-04 落地） | `{"sessions":[SessionSummary...]}`（§6.4，含主会话，可为空数组） | — |
 | `session.open` | 无（M5-04 落地） | `{"session_id"}`（§6.4） | `unavailable`（会话容量饱和，§6.4）、`pinned_runtime`（透传） |
 | `session.close` | `session_id`（string，非空，M5-06 落地，DEC-026 挂账②） | `{"session_id","state"}`（§6.4，state 为关闭后会话状态名） | `invalid_state`（主会话不可关闭）、`not_found`（未知会话）、`pinned_runtime`（透传） |
-| `session.chat` | `session_id`（string，非空）、`text`（string，非空；M5-06 落地，DEC-027） | `{"turn_id"}`（§6.7） | `unavailable`（模型层未配置）、`not_found`（未知会话）、`invalid_state`（该会话已有在途对话轮）、`invalid_argument`（文本超预算） |
+| `session.chat` | `session_id`（string，非空）、`text`（string，非空）、`access`（可选，缺省 `chat_only`）、`reasoning`（可选） | `{"turn_id"}`（§6.7） | `unavailable`（模型层未配置）、`not_found`（未知会话）、`invalid_state`（该会话已有在途对话轮）、`invalid_argument`（参数无效） |
 | `session.chat.history` | `session_id`（string，非空）、`limit`（可选正整数；M5-06 落地，DEC-027） | `{"session_id","turns":[...],"truncated"}`（§6.7） | `not_found`（未知会话） |
 | `policy.get` | 无（M5-07 落地，DEC-028） | `{"rules":{...},"read_roots":[...]}`（§6.8） | — |
 | `policy.set` | `rules`（object：全 DEC-010 能力 → allow/confirm/deny）、`read_roots`（可选 string 数组 ≤64 项；M5-07 落地，DEC-028） | `{"rules":{...},"read_roots":[...]}`（§6.8） | `invalid_argument`（能力缺失 / 能力或规则越词表 / 越界） |
@@ -464,9 +464,8 @@ owner 的嵌入仍兼容注册表投影。五秒预算覆盖权限、采集与�
 | `recorded_at_ms` | integer | 非负整数；规范记录写入时刻，受理初始化、终态结算更新（DEC-079） |
 
 `session.chat` 语义：对话轮由模型层异步执行（有界长任务，Executor 可取消任
-务承载），受理即回执；每会话同时至多一个在途轮（`invalid_state`），文本预
-算 16 KiB（`invalid_argument`）。turn 日志是服务内存易失状态（DEC-011 持
-久化挂账），会话关闭时随之移除。`session.chat.history` 是快照事实源，
+务承载），受理即回执；每会话同时至多一个在途轮（`invalid_state`）。正文由 Mira 按模型窗口准入，超窗纯文本可分段阅读。
+传输仍受 1 MiB 帧和持久化单会话 8 MiB 文件约束，原文与失败状态随会话持久化。`session.chat.history` 是快照事实源，
 `session.chat_updated` 是通知（DEC-012 一致性模型沿用）。语义（模型层装
 配、凭据边界、测试承载）见 [DEC-027](../decisions/DEC-027-dialog-mode-model-layer.md)。
 
@@ -667,8 +666,8 @@ TypeScript 消费者 `ui/contracts/test/golden-vectors.test.ts` 读取**同一�
 
 ## DEC-034 原生模型与通用 harness 附加面
 
-v1加法扩展，旧session.chat缺省仍是单次纯文字推理，旧编码不增加agent:false。
-新客户端发送`agent:true`启用通用harness；此值必须是bool。接纳仍返回turn_id，
+[DEC-159](../decisions/DEC-159-unified-conversation.md) 将 `session.chat` 统一接入 Mira 对话循环。
+移除 `agent` 字段，携带该字段的请求在解码时拒绝。接纳返回 turn_id，
 终态通过session.chat_updated及session.chat.history呈现，接纳不代表执行成功。
 
 | 请求op | 参数 | 成功payload与约束 |
@@ -679,11 +678,11 @@ v1加法扩展，旧session.chat缺省仍是单次纯文字推理，旧编码不
 
 服务校验origin、prefix、model ID、dialect、凭据引用/旧环境变量名及字段预算；
 DEC-038 直接密钥只通过本地 model.set 的 write-only api_key 参数进入，不进入响应或普通设置。
-保存保留既有配置其他块，写入失败不替换当前模型。agent轮次以MiraRuntime任务身份执行，
-全服务同时最多一个agent轮次；有活动agent时旧dialog也忙拒绝。当前wait工具的受限
+保存保留既有配置其他块，写入失败不替换当前模型。访问桌面的轮次以 MiraRuntime 任务身份执行，
+全服务同时最多一个桌面轮次。当前wait工具的受限
 文本反馈契约及依赖缺口见DEC-034 / MIRA-20261004-001。M7 追加按需结构化桌面工具，
 DEC-055 另接授权截图与规范图片输入；不能据此
-宣称 task.submit 设备闭环或业务验证已迁入原生 UI。旧golden仍兼容，新面由native_agent_integration_test覆盖。
+宣称 task.submit 设备闭环或业务验证已迁入原生 UI。模型接线由 native_agent_integration_test 覆盖。
 
 
 ### DEC-036：可选上下文用量投影（M6-06）
@@ -738,7 +737,7 @@ Golden meta.version=23 增加估算快照与非法标记类型，旧向量保持
 目录保存和活动配置同一model.set完成，保留其他配置块。DEC-042更新：省略models保留已有目录，显式空数组清空目录，
 支持旧客户端；每次切换拒绝活动模型任务。重启从service.json恢复目录。
 
-`session.chat`新增可选`access`（default/read_only/chat_only，缺省default）、`reasoning`
+`session.chat`新增可选`access`（default/read_only/chat_only，缺省chat_only）、`reasoning`
 （空字符串/minimal/low/medium/high，缺省空）。未知值/错误类型decode拒绝；
 未声明supports_reasoning时带reasoning的请求在admission前回unavailable。
 M7-01/02/03 / [DEC-054](../decisions/DEC-054-scoped-complete-desktop-actions.md) 更新：
@@ -752,8 +751,8 @@ dispatched 或 uncertain，verified=false、side_effect_may_have_occurred、inpu
 错误还含稳定 error_code 和安全 message，经失败工具结果/既有 Part 输出投影。
 completed 工具过程状态表示 handler 结束，不能代替业务完成证据。原有 workflow schema
 保持兼容；四个修改工具 required 字段由 action_contract_test 的 golden 文件锁定。
-选择和文本随请求冻结，对已有运行轮次不生效。文本附件使用现有text载荷，受同一16KiB
-限制，明确来源为用户主动选择的文本，并非文件上传协议或自动文件访问。
+选择和文本随请求冻结，对已有运行轮次不生效。文本附件使用现有text载荷，受同一帧预算约束，
+明确来源为用户主动选择的文本，并非文件上传协议或自动文件访问。
 
 
 ### DEC-038 增量：直接凭据与持久化删除
@@ -960,15 +959,18 @@ scroll/drag 1.0.0 请求/回执和错误契约见
 
 ## M7-12 桌面视觉设置（DEC-066）
 
-`vision.get` 无参数；`vision.set` 必须携带 `ocr_manifest` 字符串，最多 4096 字节，
-不得含控制字符，服务要求绝对路径或空字符串。空字符串在下次启动关闭 OCR。
-两者响应相同：`vision_manifest`（保存值，未保存时取启动值）、`active_manifest`
+`vision.get` 无参数；按 [DEC-153](../decisions/DEC-153-managed-product-vision-resources.md)，
+`vision.set` 至少携带 `temporal_motion` 或 `ocr_manifest` 之一。原生产品只保存功能偏好，
+不传路径。路径字段仅供开发服务：字符串最多 4096 字节，不得含控制字符，要求绝对路径
+或空字符串；缺省保留原值，显式空字符串在开发模式下次启动关闭 OCR。托管产品拒绝任何
+IPC 路径修改（`invalid_argument`），忽略历史路径并自动使用随包资源。
+两者响应相同：`vision_manifest`（托管产品为随包路径，开发服务为保存值，未保存取启动值）、`active_manifest`
 （本次启动值）、`vision_supported`（编译能力）、`vision_running`（实际管线）、
-`restart_required`（保存路径与本次启动值不同）；这些字段始终写入，布尔不能用
+`restart_required`（有效配置与本次启动值不同）；这些字段始终写入，布尔不能用
 缺失代替 false。IPC v1 追加操作，既有操作和帧格式不变；golden v15 锁定顺序。
 
 ```json
-{"v":1,"id":113,"op":"vision.set","ocr_manifest":"/home/user/vision/manifest.json"}
+{"v":1,"id":117,"op":"vision.set","temporal_motion":true}
 ```
 
 设置经现有服务 IPC owner 合并写回，保留模型、目录、权限及 Runtime 字段，不切换
@@ -1033,9 +1035,8 @@ DialogTurnEntry.recorded_at_ms 表示该轮规范记录写入时间：接纳时�
 ### DEC-080 / DEC-081：模式与原生源帧（2026-10-12）
 
 `session.chat.access` 闭集为 default（完全访问）、read_only（视觉模式）、chat_only
-（对话模式）。chat_only 在服务端强制走纯对话路径，即使 agent=true 也不创建桌面
-harness 任务、工具或图片供给；read_only 只注册已可用观察，不允许修改。旧值兼容，
-不认识新值的旧服务显式拒绝；golden v17 增加 chat_only，既有字段顺序不变。
+（禁止桌面访问，缺省）。权限只控制宿主资源。chat_only 不创建桌面任务、不提供桌面工具或图片。
+read_only 只注册可用的观察工具。default 显式请求可写权限，仍需通过宿主授权与验证。
 
 原生 capture / OCR 模型工具回执在可交互时返回本次独立 image_scope 与
 input_actionable。OCR 的 region actionable=false 仍只表示观察框不自带可执行引用。
@@ -1172,6 +1173,16 @@ reserve_bytes、peak_admitted_file_bytes。启用时限额为 1 MiB～1 TiB，�
 主体和记忆正文，不改变库或配置；沿既有本地 IPC 认证和串行上下文。CLI：
 `mirage workflow learning [--socket PATH]`，输出完整 JSON。旧服务明确报告不支持。
 
+DEC-156 增加按轮次读取的请求
+`{"v":1,"id":1,"op":"workflow.learning.experience","turn_id":"11111111111111111111111111111111"}`。
+turn_id 为 32 位非 nil 小写十六进制值。成功响应保留 learning 容量对象，并增加
+agent_experience 对象。其 type 固定为 mirage.agent.task.v1，包含 turn_id、
+session_id、task_id、settlement_event_id、outcome（completed / failed / cancelled）、
+goal_digest、model_steps、tool_calls。可选 candidate_id 存在时附带布尔
+catalog_entry_present，表示该候选 ID 当前存在于目录，包括已发布条目。
+经验缺失或过期返回 not_found，学习关闭或存储不可用返回 unavailable。CLI 为
+`mirage workflow learning TURN_ID [--socket PATH]`。无参数容量查询保持原有线格式。
+
 ## Workflow 显式恢复（DEC-148 / M15-19）
 
 四个加法请求为 `workflow.recovery.start`、`workflow.recovery.status`、
@@ -1183,14 +1194,14 @@ start 只允许 WaitingAgent，未结算的聊天/其他恢复明确拒绝。旧
 {"v":1,"id":1,"op":"workflow.recovery.start","run_id":"11111111111111111111111111111111"}
 ```
 
-成功响应包含 `recovery` 对象，成员按下表顺序编码，全部必需：
+成功响应包含 `recovery` 对象，成员按下表顺序编码：
 
 | 成员 | 类型与语义 |
 | --- | --- |
 | run_id | 当前 Run ID |
 | action | start / status / cancel / lesson，与请求相同 |
 | settled | boolean；仅 status 可为 true，表示恢复模型尝试已结算 |
-| ordinal | 0（无结算）或 1（本预览仅单次尝试） |
+| ordinal | 待结算时为 0；结算时为 Mira 的尝试序号。预算耗尽的回执可与上次同序号 |
 | workflow_id | 结算时为非 nil Workflow ID，否则空字符串 |
 | outcome | 结算时为 patched-and-resumed / resumed-without-patch / cancel-requested / deferred-to-host / aborted，否则空 |
 | reason_code | 有界稳定诊断，最多 128 字节；未结算时为空 |
@@ -1199,18 +1210,36 @@ start 只允许 WaitingAgent，未结算的聊天/其他恢复明确拒绝。旧
 | model_request_id | 可空的 32 位非 nil hex |
 | lesson_id | 仅 lesson 返回非空 ID，最多 256 字节 |
 | lesson_digest | 仅 lesson 返回 64 位 hex |
+| attempt_id | 可选，非 nil 的 32 位 hex；start 与已结算 status 使用同一 Mira EventId。旧格式省略 |
 
-start/cancel 返回确认，settled=false、ordinal=0、所有尝试/学习字段为空；它们不保证
-Run 已完成或模型已停止。status 的未结算响应字段同样为空；未启动过的 Run 明确报错，
-不伪装为进行中。Mira 结算成功后可重复查询同一结果，Run 最终状态读 workflow.runs。
+start/cancel 返回确认，settled=false、ordinal=0；新 start 返回 attempt_id。它们
+表示接纳。status 查询最新接纳尝试，尚未结算时不返回旧结果。调用方用 attempt_id
+关联启动与结果，未启动的 Run 明确报错。Run 最终状态读 workflow.runs。
 lesson 是独立写请求，只能在成功恢复并实际 Completed 后记录，经 Mira 幂等与审计门禁；
 写失败或驱动仍结算时明确报错，不自动循环重试，不通过查询状态写记忆。
 
 恢复固定 Text + 严格本地 schema 校验，thinking=none，30 秒、2048 输出 tokens、
-0 决策修复、并发 1、跟踪 32、每 Run 一次。与聊天复用当前模型栈并独占预留；尝试
+0 决策修复、并发 1、跟踪 32、每 Run 最多 8 次模型恢复。与聊天复用当前模型栈并独占预留；尝试
 future 未结算前不释放模型，取消不立即解除预留。start/status/cancel 或后续聊天可消费
 已结算结果并释放预留；不新增轮询 worker。首次绑定后 model.set 返回 invalid_state，
 必须重启服务再切换模型；拒绝先于配置/凭据变更。详见
 [DEC-148](../decisions/DEC-148-service-workflow-recovery.md)。没有 native 或自动触发入口。
 
 共享 golden v27 增加四请求、等待/修复/学习响应和负向语料；既有 canonical 不变。
+golden v29 按 [DEC-158](../decisions/DEC-158-mira-host-contract-adoption.md) 增加逐次
+身份，包括接纳、预算耗尽结算和非法 ID。
+
+
+## 累计运动选帧设置（DEC-152/153，golden v28）
+
+vision.set 可独立携带 boolean temporal_motion，无需 ocr_manifest；缺省偏好保留已保存值，
+不能把旧客户端的缺省当作 false。vision.get/set 新响应在原字段后按顺序追加
+temporal_motion（保存偏好）、active_temporal_motion（本次启动值）、
+temporal_motion_supported（当前构建/模式允许开启）。三字段要么全部缺省以兼容
+旧服务，要么全为 boolean；不接受部分或错误类型。缺省响应在 UI 中作为旧版本
+只读处理，不宣称功能已关闭或已开启。
+
+设置页偏好合并原子写回，保留历史资源路径和其他设置；保存不修改当前管线/源。
+restart_required 同时考虑可用模式下偏好与启动值不同。模式不可用时开启请求
+返回 unavailable，关闭可保存；启动不会因拷贝来的 true 偏好而自动启用不支持的
+模式。显式 CLI 优先。接口仍是 v1，无额外事件/线程/模型调用。

@@ -58,7 +58,7 @@ int main(int argc, char **argv) {
     std::printf("session: %s\n", session.c_str());
 
     const auto accepted =
-        client.call(mirage::runtime::ipc::SessionChatRequest{session, task, true}, 30s);
+        client.call(mirage::runtime::ipc::SessionChatRequest{session, task, "default"}, 30s);
     if (!accepted.ok) {
         std::fprintf(stderr, "session.chat failed: %s\n", accepted.error.message.c_str());
         return 1;

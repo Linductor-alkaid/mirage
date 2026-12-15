@@ -19,7 +19,7 @@ struct ContentEvidenceOffer {
 class PerceptionContentEvidence {
     using Clock = std::chrono::steady_clock;
     std::vector<ContentEvidenceSample> samples_; // At most 32; latest observation-time window.
-    std::uint64_t generation_ = 1, epoch_ = 0, dropped_ = 0, revision_ = 0;
+    std::uint64_t generation_ = 1, epoch_ = 0, dropped_ = 0, gap_ = 0, revision_ = 0;
     bool initialized_ = false, unavailable_ = false, resync_ = false, truncated_ = false;
     std::string interruption_, rejection_;
     void barrier(const char *reason) {
@@ -36,22 +36,22 @@ class PerceptionContentEvidence {
         initialized_ = false;
     }
     void sync(const PerceptionView &view, bool authorized = true) {
-        const bool unavailable = !authorized || view.state == "failed" || view.state == "stopped" ||
-                                 view.state == "degraded";
+        const bool unavailable = !authorized || perception_source_unavailable(view);
         if (initialized_) {
-            if (epoch_ != view.source_epoch)
+            if (!unavailable_ && unavailable)
+                barrier(authorized ? "source_unavailable" : "authority_changed");
+            else if (epoch_ != view.source_epoch)
                 barrier("source_changed");
             else if (dropped_ != view.dropped)
                 barrier("observation_gap");
-            else if (!resync_ && view.resync)
+            else if (gap_ != view.gap_generation || (!resync_ && view.resync))
                 barrier("source_resync");
-            else if (!unavailable_ && unavailable)
-                barrier(authorized ? "source_unavailable" : "authority_changed");
         } else if (unavailable)
             barrier(authorized ? "source_unavailable" : "authority_changed");
         initialized_ = true;
         epoch_ = view.source_epoch;
         dropped_ = view.dropped;
+        gap_ = view.gap_generation;
         resync_ = view.resync;
         unavailable_ = unavailable;
     }

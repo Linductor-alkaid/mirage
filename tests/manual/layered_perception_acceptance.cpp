@@ -51,7 +51,7 @@ d::ImageFrame load(const std::filesystem::path &path) {
         }
     return image;
 }
-int run(kairo::Executor &executor, char **argv) {
+int run(kairo::Executor &executor, char **argv, std::chrono::seconds recognition_budget) {
     mirage::testing::FakeDesktopEnvironment environment;
     std::string error;
     auto pipeline = executor
@@ -81,7 +81,8 @@ int run(kairo::Executor &executor, char **argv) {
         image.source_sequence = ++sequence;
         const auto at = Clock::now();
         const auto ocr = pipeline->backend_calls(), detector = pipeline->detector_calls();
-        auto sample = pipeline->observe_image(image, key, {}, {}, at + 3s, at, 1, work);
+        auto sample =
+            pipeline->observe_image(image, key, {}, {}, at + recognition_budget, at, 1, work);
         const auto end = Clock::now();
         Json::Array objects, events;
         for (const auto &entry : sample.objects) {
@@ -254,7 +255,9 @@ int run(kairo::Executor &executor, char **argv) {
 }
 } // namespace
 int main(int argc, char **argv) {
-    if (argc != 6)
+    const bool production_deadline =
+        argc == 7 && std::string_view(argv[6]) == "--production-deadline";
+    if (argc != 6 && !production_deadline)
         return 2;
     kairo::Executor executor;
     kairo::ExecutorConfig config;
@@ -264,7 +267,7 @@ int main(int argc, char **argv) {
         return 2;
     int result = 1;
     try {
-        result = run(executor, argv);
+        result = run(executor, argv, production_deadline ? 5s : 3s);
     } catch (const std::exception &e) {
         std::cerr << e.what() << '\n';
     }

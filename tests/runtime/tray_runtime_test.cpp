@@ -235,7 +235,7 @@ void pet_controls() {
         ipc::SessionChatRequest chat;
         chat.session_id = session->session_id;
         chat.text = "held during independent pet stop";
-        chat.agent = true;
+        chat.access = "default";
         MIRAGE_CHECK(client.call(chat, 2s).ok);
     }
     MIRAGE_CHECK(state(client).active_work >= 1);
@@ -363,7 +363,7 @@ void active_exit() {
         ipc::SessionChatRequest chat;
         chat.session_id = session->session_id;
         chat.text = "held request";
-        chat.agent = true;
+        chat.access = "default";
         MIRAGE_CHECK(client.call(chat, 2s).ok);
         MIRAGE_CHECK(state(client).active_work >= 1);
         MIRAGE_CHECK(carrier->commands.try_send(desktop::TrayAction::Quit));

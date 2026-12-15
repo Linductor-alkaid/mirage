@@ -10,6 +10,7 @@ namespace mirage::conversation {
 // DEC-049: display projection only; never replayed as instructions/tool authority.
 // DEC-093: categorized budget allocation for tool/text/thinking.
 inline constexpr std::size_t max_parts = 96;
+inline constexpr std::size_t max_event_trace_bytes = 24 * 1024;
 inline constexpr std::size_t max_part_text = 16 * 1024;
 inline constexpr std::size_t max_content_bytes = 64 * 1024;
 // DEC-093: per-category budgets (sum = 64 KiB).

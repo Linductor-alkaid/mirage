@@ -1429,10 +1429,12 @@ Platform Backend 可选链接系统 XRes，按下前保存有界可见根窗口�
 能力缺失。原先 Runtime 工具已装配而产品根未启用 Provider 的差异在此处闭合；不把平台
 类型暴露到 DesktopEnvironment 或 Agent 行为层，headless 默认不随产品改变。
 
-`native-vision-debug/release` 显式包含 PP-OCR backend，普通 native 构建仍默认关闭。
-原生「桌面工具」页通过现有 Runtime IPC owner 读写本地资源清单，保存合并既有设置，
-与当前管线状态分开投影，重启托盘 owner 后生效。CLI 启动覆盖只传递给新进程；已有
-托盘明确拒绝该覆盖。坏资源可用空覆盖启动并修正设置，不绕过权重校验，不热切换管线。
+Linux `native-debug/release` 包含 PP-OCR backend 与固定资源包（DEC-068/139）。产品自动
+定位、校验和加载内置模型，历史保存路径（包括空值）不覆盖；设置页只保留功能偏好和
+授权操作。开关更改通过现有 Runtime IPC owner 自动合并保存，失败回滚并提示重试，
+进入页面自动读取；重启托盘 owner 后生效，不再提供保存/重新读取按钮。
+显式开发 CLI 资源覆盖只传递给新进程并退出托管模式；已有托盘明确拒绝该覆盖。
+坏包拒绝启动并提示修复或重新安装，不绕过权重校验，不热切换管线。
 模型「识图」仍按模型声明启用；会话权限和工具执行契约沿用 M7-01～09。协议与操作步骤
 分别见 [IPC 契约](mirage-ipc-protocol-v1.md)和[原生指南](../../apps/native/README.md)。
 本项提供 Linux Xorg 产品预览入口，任意应用、其他平台及本地知识/workflow 组合另验。

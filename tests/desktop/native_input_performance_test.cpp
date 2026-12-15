@@ -199,7 +199,7 @@ int main(int argc, char **argv) {
             for (int i = 0; i < 65; ++i) {
                 const auto start = Clock::now();
                 const auto preview = paragraph + std::to_string(i);
-                MIRAGE_CHECK(preview.size() <= ChatModel::max_text_bytes);
+                MIRAGE_CHECK(preview.size() <= ChatModel::max_preview_bytes);
                 page.chat.apply_preview(id, "visible-stream", "visible-request", i + 1, preview,
                                         false);
                 MIRAGE_CHECK(page.chat.current().messages.back().text == preview);

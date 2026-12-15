@@ -63,10 +63,16 @@ ctest --preset debug
 ```
 
 可用预设：`debug`、`release`、`asan`、`ubsan`、`tsan`（sanitizer 覆盖源码树内构建的
-依赖目标）。注意：内核 ASLR 熵较高时 TSan 可能报 `unexpected memory mapping`，用
+依赖目标）。快速开发使用 `native-release` 产品增量构建及相关非 sanitizer 测试，
+不配置、构建或运行 san 系列；ASAN/UBSAN/TSAN 只在发版前执行。
+普通 push/PR CI 运行 debug/release，发版前手动运行 CI 并开启 `release_validation`
+恢复完整五预设矩阵。注意：内核 ASLR 熵较高时 TSan 可能报 `unexpected memory mapping`，用
 `cd build/tsan && setarch $(uname -m) -R ctest` 运行即可（见
 [M1 验证记录](docs/plans/m1-mira-host.md)）。离线/CI 只校验模式：
 `cmake --preset debug -DMIRAGE_FETCH_DEPENDENCIES=OFF`。
+
+Linux 默认复用 Mira 的 PNG 适配器。构建需要系统 libpng ≥ 1.6（Ubuntu 的
+`libpng-dev`）。没有 libpng 的构建可设 `-DMIRAGE_WITH_MIRA_PNG=OFF`。
 
 X11 Backend 测试（M2-02 起）需要本机有 Xvfb：`sudo apt install xvfb`，或无 root
 时将发行包提取到用户前缀并导出 `MIRAGE_XVFB=<路径>`（定位顺序
@@ -264,6 +270,14 @@ M15-17 默认开启 Workflow 元数据学习，长期保存于 state 目录的
 通过 `mirage workflow learning` 查询默认学习开关及文件长度/限额/维护预留/进程峰值，
 输出 JSON；查询不打开已关闭的存储，不返回路径或记忆正文（DEC-147/M15-18）。
 
+M15-23 在普通 Agent 的新结算中写入私有 Episode，已验证的独立应用启动或链接交接
+可生成待审工作流。用 `mirage workflow learning TURN_ID` 查阅结算与候选状态，
+TURN_ID 来自 `session.chat.history`。草稿可在「工作流」目录查看，或用
+`mirage workflow get ID` 导出。审阅链接草稿时，在定义中填写 `uri` 的
+`default` 并设 `required: false`，再用 `mirage workflow publish --file PATH`
+提交 DryRun。原生编辑器本轮只提供草稿查看和现有节点操作，链接参数默认值通过文件
+修改。完整步骤与证据范围见 [DEC-156](docs/decisions/DEC-156-agent-task-experience.md)。
+
 M15-19 提供 `mirage workflow recovery start|status|cancel|lesson RUN_ID`，在当前服务中
 显式恢复 waiting_agent Run，并单独保存已成功恢复的 Lesson。与聊天复用同一配置模型；
 恢复尝试结算前拒绝聊天，首次绑定后切换模型需重启服务。start 是接纳，status 是模型
@@ -391,7 +405,7 @@ GNOME 锁屏禁止创建会话，需要用户解锁；不改变锁屏/系统安�
 ### 会话访问模式（DEC-080）
 
 输入框菜单仅包含三个模式选项，选择后收起；桌面授权管理位于设置页。
-对话模式只讨论；视觉模式可观察屏幕/OCR，不能修改；完全
+禁止桌面访问时不提供桌面工具；视觉模式可观察屏幕/OCR，不能修改；完全
 访问可使用已授权的桌面操作。完全访问选择与键鼠授权联动，视觉首次实际读屏时
 由系统请求共享；授权与任务运行时先完成或停止，再切换模式。已记住的系统授权
 不覆盖模式限制，已有偏好继续保留。模型每轮获得实际工具集合，OCR 刷新后的

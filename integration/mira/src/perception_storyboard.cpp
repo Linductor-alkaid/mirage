@@ -29,6 +29,7 @@ make_perception_storyboard(const PerceptionView &view, const std::vector<std::st
     struct Tile {
         std::shared_ptr<const PerceptionPreview> preview;
         std::uint64_t sequence;
+        std::string selection_reason;
     };
     std::vector<Tile> tiles;
     std::set<std::string> unique;
@@ -58,7 +59,13 @@ make_perception_storyboard(const PerceptionView &view, const std::vector<std::st
         if (!tiles.empty() && (image.width != tiles.front().preview->image.width ||
                                image.height != tiles.front().preview->image.height))
             return unavailable("source_geometry_changed");
-        tiles.push_back({preview, event->frame_sequence});
+        const auto temporal =
+            std::find_if(view.events.begin(), view.events.end(), [&](const auto &e) {
+                return e.frame_id == id && e.source_epoch == view.source_epoch &&
+                       e.observed_at == preview->observed_at && e.temporal_keyframe;
+            });
+        tiles.push_back({preview, event->frame_sequence,
+                         temporal == view.events.end() ? "event" : temporal->text.substr(0, 64)});
     }
     std::sort(tiles.begin(), tiles.end(), [](const auto &a, const auto &b) {
         return a.preview->observed_at < b.preview->observed_at;
@@ -110,6 +117,7 @@ make_perception_storyboard(const PerceptionView &view, const std::vector<std::st
             {"frame_id", tile.preview->id},
             {"frame_sequence", static_cast<std::int64_t>(tile.sequence)},
             {"source_epoch", static_cast<std::int64_t>(view.source_epoch)},
+            {"selection_reason", tile.selection_reason},
             {"offset_ms", ms(tile.preview->observed_at - tiles.front().preview->observed_at)},
             {"age_ms", ms(now - tile.preview->observed_at)},
             {"since_previous_ms",

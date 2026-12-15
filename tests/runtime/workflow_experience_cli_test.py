@@ -99,6 +99,10 @@ def run(args):
                 assert learning["reserve_bytes"] == 4 * 1024 * 1024
                 assert set(learning) == {"enabled", "file_bytes", "limit_bytes", "reserve_bytes", "peak_admitted_file_bytes"}
                 assert cli("workflow", "learning", "unexpected").returncode != 0
+                unknown_turn = "1" * 32
+                missing = cli("workflow", "learning", unknown_turn, stdout=subprocess.PIPE)
+                assert missing.returncode != 0 and not missing.stdout
+                assert "not_found" in missing.stderr
                 assert call("workflow.learning.status")["learning"] == before
 
                 def start(parameters, workflow_id=None, policy="strict"):
@@ -291,6 +295,9 @@ def run(args):
                 assert f"draft {review['digest']}\n" in imported.stdout
                 assert str(evidence) not in imported.stderr
                 assert call("workflow.get", workflow_id=induced_id)["definition"] == parameterized
+                retrieved = cli("workflow", "get", induced_id, stdout=subprocess.PIPE)
+                assert retrieved.returncode == 0 and json.loads(retrieved.stdout) == parameterized
+                assert cli("workflow", "get", stdout=subprocess.PIPE).returncode == 2
                 catalog = call("workflow.list")["workflows"]
                 assert len(catalog) == 1 and catalog[0]["validation"] == "not_validated"
                 assert catalog[0]["runnable"] is False

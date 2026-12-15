@@ -1,4 +1,5 @@
 #include "../../integration/mira/src/conversation_capture.hpp"
+#include "../../integration/mira/src/ime_pinyin_planner.hpp"
 #include "../../integration/mira/src/desktop_action_verification.hpp"
 #include "../../integration/mira/src/desktop_image_supply.hpp"
 #include "../../integration/mira/src/perception_event_batch.hpp"
@@ -12,6 +13,7 @@
 #include <iostream>
 #include <kairo/executor.hpp>
 #include <limits>
+#include <map>
 #include <mira/model_digest.hpp>
 #include <mira/model_provider.hpp>
 #include <mirage/integration/model_layer.hpp>
@@ -1159,7 +1161,7 @@ void native_observation_efficiency() {
 // M7-17: the compression content matrix. Each case is encoded here — with the
 // expected RGB bytes rebuilt from the same construction loop — and exported
 // for the independent Python decoder; size expectations separate compressible
-// UI content from the incompressible stored fallback.
+// UI content from incompressible noise.
 void png_content_matrix() {
     constexpr int width = 300, height = 100;
     const std::size_t stride = std::size_t(width) * 4 + 7; // padded rows everywhere
@@ -1178,7 +1180,7 @@ void png_content_matrix() {
                 const auto offset = std::size_t(y) * stride + std::size_t(x) * 4;
                 for (std::size_t channel = 0; channel < 4; ++channel)
                     frame.pixels[offset + channel] = bgra[channel];
-                // PNG stores RGB; the frame is BGRA.
+                // Compare opaque RGB pixels with the source BGRA capture.
                 expected_rgb.push_back(bgra[2]);
                 expected_rgb.push_back(bgra[1]);
                 expected_rgb.push_back(bgra[0]);
@@ -1186,9 +1188,8 @@ void png_content_matrix() {
         const auto png = detail::encode_desktop_png(frame, {});
         check(static_cast<bool>(png));
         const auto raw_bytes = std::uint64_t(expected_rgb.size());
-        if (std::string_view{expectation} == "stored_bound") {
-            const auto scan_bytes = (std::uint64_t{width} * 3 + 1) * height;
-            check(png.value().size() == 57 + 6 + scan_bytes + 5 * ((scan_bytes + 65534) / 65535));
+        if (std::string_view{expectation} == "bounded_noise") {
+            check(png.value().size() <= (std::size_t{width} * 4 + 1) * height + 1024);
         } else {
             check(std::uint64_t(png.value().size()) <= raw_bytes);
             if (std::string_view{expectation} == "ui_tiny")
@@ -1217,7 +1218,7 @@ void png_content_matrix() {
                                            static_cast<std::uint8_t>(ink ? 32 : 242), 255};
     });
     unsigned state = 0x9E3779B9u;
-    encode_case("desktop-png-noise-fixture", "stored_bound", [&state](int, int) {
+    encode_case("desktop-png-noise-fixture", "bounded_noise", [&state](int, int) {
         state ^= state << 13;
         state ^= state >> 17;
         state ^= state << 5;
@@ -3660,13 +3661,13 @@ void content_task_model_layer(kairo::Executor &executor, const std::string &mode
     config.model_selector = "content-fixture";
     tools.require_task_purpose = product;
     integration::ModelLayer model(executor, config, &provider, tools);
-    const auto result =
-        executor
-            .submit_auto([&] {
-                return model.complete_harness_turn("", "根据用户所需范围观察内容", context(), "",
-                                                   true, {}, {}, cancel);
-            })
-            .get();
+    const auto result = executor
+                            .submit_auto([&] {
+                                return model.complete_turn(mirage::integration::DesktopAccess::Full,
+                                                           "根据用户所需范围观察内容", context(),
+                                                           "", {}, {}, cancel);
+                            })
+                            .get();
     if (mode == "sample" || mode == "auto") {
         if (!result.ok)
             std::cerr << "content fixture: " << result.error << '\n';
@@ -3760,12 +3761,12 @@ void purpose_model_layer(kairo::Executor &executor, bool navigation) {
     config.enabled = config.supports_images = true;
     config.model_selector = "purpose-fixture";
     integration::ModelLayer model(executor, config, &provider, tools);
-    const auto result =
-        executor
-            .submit_auto([&] {
-                return model.complete_harness_turn("", "打开页面", context(), "", true, {}, {}, {});
-            })
-            .get();
+    const auto result = executor
+                            .submit_auto([&] {
+                                return model.complete_turn(mirage::integration::DesktopAccess::Full,
+                                                           "打开页面", context(), "", {}, {}, {});
+                            })
+                            .get();
     check(result.ok == navigation && result.failed != navigation);
     check(script->refused != navigation);
     check(env->captures == (navigation ? 1 : 0));
@@ -3874,17 +3875,50 @@ void task_feed_model_layer(kairo::Executor &executor, bool missing_frame = false
     config.enabled = config.supports_images = true;
     config.model_selector = "feed-fixture";
     integration::ModelLayer model(executor, config, &provider, tools);
-    const auto result =
-        executor
-            .submit_auto([&] {
-                return model.complete_harness_turn("", "observe fixture transient", context());
-            })
-            .get();
+    const auto result = executor
+                            .submit_auto([&] {
+                                return model.complete_turn(mirage::integration::DesktopAccess::Full,
+                                                           "observe fixture transient", context());
+                            })
+                            .get();
     if (!result.ok)
         std::cerr << "feed fixture: " << result.error << "\n";
     check(result.ok && script->calls == 4 && script->images == (missing_frame ? 1u : 2u));
     check(connections == 1 && env->captures == 1 && env->created == env->closed);
     check(feed->acknowledged == 2 && feed->frame_reads == (missing_frame ? 0 : 1));
+    check(result.event_trace.find("temporary fixture notice") == std::string::npos);
+    check(result.event_trace.find("observe fixture transient") == std::string::npos);
+    check(result.event_trace.find("fixture observed") == std::string::npos);
+    const auto trace = mira::parse_json(result.event_trace);
+    check(trace && trace.value().find("rejected")->as_integer() == 0);
+    if (trace) {
+        const auto &rows = *trace.value().find("events")->as_array();
+        std::vector<std::int64_t> offered, confirmed;
+        std::vector<std::string> acknowledgements;
+        std::map<std::int64_t, std::string> requests;
+        for (const auto &row : rows) {
+            const auto &kind = *row.find("type")->as_string();
+            const auto &data = *row.find("detail");
+            if (kind == "MiragePerceptionOffered") {
+                const auto &cursors = *data.find("cursors")->as_array();
+                offered.push_back(cursors.empty() ? 0 : cursors.back().as_integer().value());
+            } else if (kind == "MiragePerceptionRequest") {
+                check(data.find("included")->as_boolean() == true &&
+                      data.find("guard_accepted")->as_boolean() == true);
+                requests.emplace(*data.find("offer")->as_integer(),
+                                 *data.find("request_id")->as_string());
+            } else if (kind == "MiragePerceptionConsumed") {
+                check(requests[*data.find("offer")->as_integer()] ==
+                      *data.find("request_id")->as_string());
+                confirmed.push_back(*data.find("acknowledged_cursor")->as_integer());
+                acknowledgements.push_back(*data.find("acknowledgement")->as_string());
+            }
+        }
+        check(offered == std::vector<std::int64_t>({1, 2, 0}));
+        check(confirmed == std::vector<std::int64_t>({1, 2, 2}));
+        check(acknowledgements == std::vector<std::string>({"accepted", "accepted", "no_events"}));
+        check(!rows.empty() && *rows.back().find("type")->as_string() == "ConversationSettled");
+    }
     model.shutdown();
 }
 
@@ -4023,12 +4057,12 @@ void semantic_feed_model_layer(kairo::Executor &executor) {
     config.enabled = config.supports_images = true;
     config.model_selector = "semantic-fixture";
     integration::ModelLayer model(executor, config, &provider, tools);
-    const auto result =
-        executor
-            .submit_auto([&] {
-                return model.complete_harness_turn("", "label changing objects", context());
-            })
-            .get();
+    const auto result = executor
+                            .submit_auto([&] {
+                                return model.complete_turn(mirage::integration::DesktopAccess::Full,
+                                                           "label changing objects", context());
+                            })
+                            .get();
     if (!result.ok)
         std::cerr << "semantic fixture: " << result.error << "\n";
     check(result.ok && script->calls == 6);
@@ -4524,7 +4558,8 @@ void shared_loop(kairo::Executor &executor) {
     integration::ModelLayer model(executor, config, &provider, tools);
     auto result = executor
                       .submit_auto([&] {
-                          return model.complete_harness_turn("", "test shared input", context());
+                          return model.complete_turn(mirage::integration::DesktopAccess::Full,
+                                                     "test shared input", context());
                       })
                       .get();
     if (!result.ok)
@@ -4681,11 +4716,12 @@ void visual_ime_loop(kairo::Executor &executor, bool backward) {
     config.enabled = config.supports_images = true;
     config.model_selector = "visual-ime-fixture";
     integration::ModelLayer model(executor, config, &provider, tools);
-    const auto result =
-        executor
-            .submit_auto(
-                [&] { return model.complete_harness_turn("", "通过视觉输入" + target, context()); })
-            .get();
+    const auto result = executor
+                            .submit_auto([&] {
+                                return model.complete_turn(mirage::integration::DesktopAccess::Full,
+                                                           "通过视觉输入" + target, context());
+                            })
+                            .get();
     if (!result.ok)
         std::cerr << "visual IME: " << result.error << "\n";
     check(result.ok && script->finished && phase == 3);
@@ -4865,8 +4901,10 @@ void ime_fill_tool(const std::string &fault = {}, kairo::Executor *executor = nu
         integration::ModelLayer model(*executor, config, &provider, desktop);
         const auto result =
             executor
-                ->submit_auto(
-                    [&] { return model.complete_harness_turn("", "在输入框中输入你", context()); })
+                ->submit_auto([&] {
+                    return model.complete_turn(mirage::integration::DesktopAccess::Full,
+                                               "在输入框中输入你", context());
+                })
                 .get();
         if (!result.ok)
             std::cerr << "IME fill model: " << result.error << "\n";
@@ -5046,12 +5084,13 @@ void native_ocr_loop(kairo::Executor &executor, const std::string &mode) {
     config.supports_images = images;
     config.model_selector = "native-ocr-fixture";
     integration::ModelLayer model(executor, config, &provider, tools);
-    auto result = executor
-                      .submit_auto([&] {
-                          return model.complete_harness_turn("", "读取当前浏览器文字", context(),
-                                                             "", false, {}, {}, stop);
-                      })
-                      .get();
+    auto result =
+        executor
+            .submit_auto([&] {
+                return model.complete_turn(mirage::integration::DesktopAccess::ReadOnly,
+                                           "读取当前浏览器文字", context(), "", {}, {}, stop);
+            })
+            .get();
     const bool success = mode == "normal" || mode == "text_only" || mode == "text_first" ||
                          mode == "recovery" || mode == "output_budget" ||
                          mode == "escaped_budget" || mode == "candidate_prefix";
@@ -5233,12 +5272,13 @@ void cross_tool_fence(kairo::Executor &executor, bool lag, bool observe_only = f
     config.enabled = config.supports_images = true;
     config.model_selector = "fence-fixture";
     integration::ModelLayer model(executor, config, &provider, tools);
-    auto result = executor
-                      .submit_auto([&] {
-                          return model.complete_harness_turn(
-                              "", "Open video, preserving uncertainty guards", context());
-                      })
-                      .get();
+    auto result =
+        executor
+            .submit_auto([&] {
+                return model.complete_turn(mirage::integration::DesktopAccess::Full,
+                                           "Open video, preserving uncertainty guards", context());
+            })
+            .get();
     if (!result.ok) {
         std::cerr << "cross_tool_fence lag=" << lag << " error=" << result.error
                   << " process_calls=" << env->process_calls
@@ -5304,13 +5344,13 @@ void native_loop(kairo::Executor &executor, const std::string &mode) {
     config.enabled = config.supports_images = true;
     config.model_selector = "native-vision-fixture";
     integration::ModelLayer model(executor, config, &provider, tools);
-    auto result =
-        executor
-            .submit_auto([&] {
-                return model.complete_harness_turn("", "inspect, then obtain a fresh frame",
-                                                   context(), "", false, {}, {}, stop);
-            })
-            .get();
+    auto result = executor
+                      .submit_auto([&] {
+                          return model.complete_turn(mirage::integration::DesktopAccess::ReadOnly,
+                                                     "inspect, then obtain a fresh frame",
+                                                     context(), "", {}, {}, stop);
+                      })
+                      .get();
     const bool success = mode == "normal" || mode == "mutation";
     check(result.ok == success);
     check(env->created == 1 && env->closed == 1);
@@ -5354,8 +5394,9 @@ void layer(kairo::Executor &executor, const std::string &dialect, bool enabled, 
     const auto ctx = context();
     auto result = executor
                       .submit_auto([&] {
-                          return model.complete_harness_turn("", "Inspect the authorized display",
-                                                             ctx, "", false, {}, {}, token);
+                          return model.complete_turn(mirage::integration::DesktopAccess::ReadOnly,
+                                                     "Inspect the authorized display", ctx, "", {},
+                                                     {}, token);
                       })
                       .get();
     check(result.ok == (!cancelled && !provider_failure));
@@ -5722,7 +5763,8 @@ int live() {
     const auto result =
         executor
             .submit_auto([&] {
-                return model.complete_harness_turn("", get("MIRAGE_IMAGE_PROMPT"), ctx, "adaptive");
+                return model.complete_turn(mirage::integration::DesktopAccess::Full,
+                                           get("MIRAGE_IMAGE_PROMPT"), ctx, "adaptive");
             })
             .get();
     model.shutdown();
@@ -6071,12 +6113,12 @@ void reuse_annotation_end_to_end(kairo::Executor &executor) {
     config.model_selector = "reuse-fixture";
     integration::ModelLayer model(executor, config, &provider, tools);
     const auto ctx = context();
-    auto result =
-        executor
-            .submit_auto([&] {
-                return model.complete_harness_turn("", "capture, then verify the screen", ctx);
-            })
-            .get();
+    auto result = executor
+                      .submit_auto([&] {
+                          return model.complete_turn(mirage::integration::DesktopAccess::Full,
+                                                     "capture, then verify the screen", ctx);
+                      })
+                      .get();
     check(result.ok);
     check(script && script->requests.size() == 4);
     check(result.supplied_input_reuse_annotations == 1);
@@ -6370,8 +6412,10 @@ int main(int argc, char **argv) {
         executor.shutdown(true);
         bool rejected = false;
         try {
-            auto future = executor.submit_auto(
-                [&] { return rejected_layer.complete_harness_turn("", "capture", context()); });
+            auto future = executor.submit_auto([&] {
+                return rejected_layer.complete_turn(mirage::integration::DesktopAccess::Full,
+                                                    "capture", context());
+            });
             (void)future.get();
         } catch (const std::exception &) {
             rejected = true;

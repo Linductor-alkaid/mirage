@@ -531,8 +531,11 @@ git diff --cached
 - 测试打标签（`unit`、`integration`、`protocol`、`network`、`security`、`fuzz`、
   `performance`、`platform`），CI 不以"无测试可运行"冒充成功（`ctest` 预设
   `noTestsAction=error`）；依赖外部环境的用例在缺失时显式 skip 并记录补跑条件。
-- ASAN/UBSAN 常规运行；涉及跨上下文状态、关闭或多进程存储时增加 TSAN/故障注入；新
-  parser 或状态机加入 fuzz corpus。
+- 快速开发不配置、构建或运行 ASAN/UBSAN/TSAN，使用 `native-release` 产品增量构建、
+  相关非 sanitizer 测试及格式/边界检查。san 系列只在发版前执行，保留其预设；发版前
+  ASAN/UBSAN 必须验证，涉及跨上下文状态、关闭或多进程存储时纳入 TSAN/故障注入。
+  普通 push/PR CI 使用 debug/release，发版前手动开启 `release_validation` 执行完整
+  五预设矩阵（DEC-002 2026-11-17 修订）。新 parser 或状态机加入 fuzz corpus。
 - CI 覆盖目标平台矩阵（至少 Linux GCC/Clang，按里程碑加 Windows MSVC），执行
   configure、build、test 和安装后最小 consumer 编译。
 - 供应链：所有直接依赖可离线校验（`MIRAGE_FETCH_DEPENDENCIES=OFF`），许可证清单与

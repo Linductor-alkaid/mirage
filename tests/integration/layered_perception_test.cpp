@@ -586,12 +586,74 @@ void timeout_and_executor_shutdown_close_the_source() {
     }));
     const auto timed = source.feed->view();
     MIRAGE_CHECK(timed.events.empty() && !timed.scene && timed.error == "deadline_exceeded");
+    MIRAGE_CHECK(timed.failure_stage == PerceptionFailureStage::analysis &&
+                 !perception_source_unavailable(timed));
+    MIRAGE_CHECK(timed.dispatch && timed.dispatch->execution_timeouts > 0);
     MIRAGE_CHECK(state->calls > 5 && timed.dispatch->sampled > 5);
     owner.executor.shutdown(true);
     MIRAGE_CHECK(source.feed->view().state == "stopped");
     MIRAGE_CHECK(!source.session->reusable());
     source.session.reset();
     MIRAGE_CHECK(state->closed == 1);
+}
+
+void repeated_execution_timeout_reduces_recognition_resolution() {
+    Owner owner;
+    auto state = std::make_shared<SourceState>();
+    state->width = 1600;
+    state->height = 320;
+    PerceptionSessionOptions options;
+    options.source_id = "compact-after-timeouts";
+    options.sample_period = 100ms;
+    std::atomic<unsigned> full_calls{0}, compact_calls{0};
+    auto source = connect_layered_desktop(
+        owner.executor, std::make_unique<Raw>(state), options,
+        [&](const auto &image, const auto &, const auto &, const auto &, auto, auto,
+            std::uint64_t generation, const auto &) {
+            if (image.width > 960) {
+                ++full_calls;
+                PerceptionSample failure;
+                failure.error = {"deadline_exceeded", "simulated backend execution timeout"};
+                return failure;
+            }
+            ++compact_calls;
+            auto result = recognized();
+            result.source_epoch = generation;
+            result.frame_sequence = image.source_sequence;
+            PerceptionEvent observed;
+            observed.kind = "appeared";
+            observed.source_epoch = generation;
+            observed.frame_sequence = image.source_sequence;
+            observed.x = 48;
+            observed.y = 24;
+            observed.width = 24;
+            observed.height = 12;
+            result.events.push_back(observed);
+            return result;
+        },
+        5s);
+    MIRAGE_CHECK(until([&] { return !source.feed->view().events.empty(); }));
+    const auto reduced = source.feed->view();
+    MIRAGE_CHECK(reduced.dispatch && reduced.dispatch->compact_recognition &&
+                 reduced.dispatch->recognition_fallbacks == 1 &&
+                 reduced.dispatch->recognition_width == 960 &&
+                 reduced.dispatch->recognition_height == 192);
+    MIRAGE_CHECK(reduced.dispatch && reduced.dispatch->execution_timeouts == 2 &&
+                 reduced.dispatch->queue_timeouts == 0);
+    MIRAGE_CHECK(full_calls == 2 && compact_calls >= 1 && reduced.analyzed >= 1);
+    if (!reduced.events.empty()) {
+        const auto &observed = reduced.events.front();
+        MIRAGE_CHECK(observed.x == 80 && observed.y == 40 && observed.width == 40);
+    }
+    const auto next_frame = reduced.frames + 1;
+    state->width = 1601;
+    MIRAGE_CHECK(until([&] {
+        const auto view = source.feed->view();
+        return view.frames >= next_frame && view.dispatch && !view.dispatch->compact_recognition &&
+               view.dispatch->recognition_width == 1600;
+    }));
+    source.session.reset();
+    MIRAGE_CHECK(source.feed->view().state == "stopped");
 }
 
 void paint(d::ImageFrame &image, int x, int y, int width, int height, int value) {
@@ -1054,5 +1116,6 @@ int main() {
     original_dimensions_late_result_and_generation_barrier();
     rejection_failure_timeout_and_authority();
     timeout_and_executor_shutdown_close_the_source();
+    repeated_execution_timeout_reduces_recognition_resolution();
     return mirage::testing::finish("layered_perception_test");
 }

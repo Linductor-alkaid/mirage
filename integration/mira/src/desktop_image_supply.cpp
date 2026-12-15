@@ -1290,6 +1290,8 @@ DesktopImageTurn::publish_image(const desktop::ImageFrame &frame, const Geometry
 
 mira::Result<std::vector<mira::ModelInputItem>>
 DesktopImageTurn::supply(const mira::AgentLoopSpec &spec) {
+    perception_offer_metadata_.reset();
+    perception_text_.clear();
     supply_error_.reset();
     content_request_.reset();
     expect_image_ = false;

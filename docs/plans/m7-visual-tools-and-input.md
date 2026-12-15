@@ -8,7 +8,7 @@
 > 所属计划：[Mirage 实施总计划](mirage-implementation-plan.md)
 > 前置：M2/M3 桌面与视觉适配；M6 当前原生会话/托盘 Runtime owner
 > 建议发布点：桌面工具预览版（名称与 tag 由维护者另定）
-> 更新日期：2026-10-21
+> 更新日期：2026-11-17（产品资源封装增量）
 
 ## 目标
 
@@ -1225,6 +1225,18 @@ DEC-095/110 当日修订及 DEC-056/081/091。验证见
 [恢复记录](../compatibility/native-action-recovery-20261022.md)：Debug 全量
 110/110，三 sanitizer 各 10/10，native-release 16/16；同名守卫后五配置
 各 4/4。真实模型/M9 文本与 compositor 验收保持开放，不从旧会话推断通过。
+
+## 2026-11-17：M7-12/13 产品资源封装修正
+
+维护者要求由 Mirage 自行封装视觉资源，按
+[DEC-153](../decisions/DEC-153-managed-product-vision-resources.md) 移除设置页清单路径，
+随包模型自动定位、校验和加载；历史空/自定义路径不覆盖内置资源，功能偏好独立保存。
+本机资源与设置增量 Completed：Debug/native 各6/6、ASAN/UBSAN 5/5、实际产品19/19，
+坏包仅在私有副本验证并提示修复/重装。见[验收](../compatibility/managed-vision-20261117.md)。
+Windows资源打包与M9真实内容/平台门禁仍保留，未以本项替代。
+同日设置进一步精简，仅保留可调整项；移除状态/管理说明和保存/重新读取，自动保存
+失败回滚，进入页面自动读取，不支持的授权分组隐藏。本机 UI 增量 Completed，
+原生 view/夹具3/3、实际产品21/21，见[验收](../compatibility/settings-autosave-20261117.md)。
 
 ## 2026-10-22：M7-25/26 自主恢复更正
 

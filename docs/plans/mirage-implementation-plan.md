@@ -10,9 +10,49 @@ native-release 与 DEB 交付完成；Release 120/120、真实推理与包校验
 > 版本：0.1
 > 负责人：Mirage 维护者
 > 依据：[《Mirage：Linux - Windows 桌面端设计方案》](../design/Mirage：Linux%20-%20Windows%20桌面端设计方案.md)（下称"设计文档"）
-> 更新日期：2026-11-17（M15-20/21 已提交；推进默认工作流目录恢复）
+> 更新日期：2026-11-19（同步 Mira master 与记忆接线评估）
 
 ## 当前状态
+
+2026-11-19：Mira 旧分支的容量与恢复增量经
+[Mira #131](https://github.com/Linductor-alkaid/mira/pull/131) 合入上游 master，
+Mirage 切换到 `39db9bc`。[同步工作项](mira-upstream-sync-20261119.md)记录容量与恢复回归，
+以及新版记忆接线和职责重叠评估。M15-24 /
+[DEC-157](../decisions/DEC-157-mira-dialog-memory-reuse.md) 随后复用 Mira 会话分段、
+词法召回、请求准入和普通 Agent Episode 裁决。长期 MemoryAgentService 接线仍沿
+[MIRA-20261119-001](../dependency_feedback/mira.md#mira-20261119-001) 跟踪。
+
+M15-25 把近期与较早会话历史纳入同一索引，按当前输入动态重选请求上下文。产品
+行为和中文检索边界见 [DEC-157](../decisions/DEC-157-mira-dialog-memory-reuse.md)。
+M15-27 同步 Mira M37-12，统一对话循环和权限传递。验收与剩余边界见
+[M15 记录](m15-supervised-rpa-experience.md) 与 [DEC-159](../decisions/DEC-159-unified-conversation.md)。
+
+M15-26 更新至 Mira master `a70f10a`，消费原生历史、逐次恢复回执和 Linux PNG
+编码。范围和验证见 [DEC-158](../decisions/DEC-158-mira-host-contract-adoption.md)
+与 [M15](m15-supervised-rpa-experience.md)。
+
+2026-11-18（当前工作分支同步，Completed）：工作分支快进到远端 f83a647（14个新增提交），
+恢复本地未提交改动，验证 M15 原生会话/工作流切换及 M9 选帧与设置。本地重复编号调整为
+DEC-152/153，协议向量合并为 v28。native-release 构建通过，CTest 15/15、原生设置验收
+21/21，见[同步记录](../compatibility/master-sync-20261117.md)。
+
+2026-11-17（M1-01 构建基线维护，Completed）：native-release 产品增量构建通过，清理
+ASAN/UBSAN/TSAN 构建约28.0 GiB。按维护者要求，san 系列仅发版前配置/构建/运行，
+普通 CI 仅 debug/release，手动开启 `release_validation` 执行完整矩阵；预设保留。
+见[执行记录](../compatibility/native-release-refresh-20261117.md)与 DEC-002 同日修订。
+
+2026-11-17：[DEC-152](../decisions/DEC-152-motion-integral-temporal-selection.md)在既有分层
+采样 owner 中接入默认关闭的累计运动时间选帧，补充识别期间的过程预览；复用原
+时间拼图、自动供图和 Completed 消费账，OCR 年龄与覆盖保持独立。选帧对照、
+相关回归与未执行项见[验证记录](../compatibility/temporal-motion-selection-20261117.md)。
+M9-30/32/33 仍 In Progress；真实内容质量、在线成本及目标平台验收前不切默认。
+同日补充原生桌面工具开关、持久化和重启生效，见[设置验收](../compatibility/temporal-settings-20261117.md)。
+随后按维护者要求改由 Mirage 管理随包视觉资源，移除用户清单配置，历史空/自定义路径
+不覆盖内置模型。契约见 [DEC-153](../decisions/DEC-153-managed-product-vision-resources.md)，
+验收见[资源封装记录](../compatibility/managed-vision-20261117.md)。
+随后移除资源状态、保存/重新读取等非设置项，开关自动保存且失败回滚，进入页面自动
+读取；不支持的授权分组隐藏。本机 UI 增量 Completed，view/夹具3/3、实际产品21/21，
+见[交互验收](../compatibility/settings-autosave-20261117.md)。M9完整门禁保持开放。
 
 2026-11-17：延续11月16日统一后的总计划与专项计划 In Progress 状态。M1～M4（含 M1.5）保持
 原限定范围 Completed；M5～M10、M15 保持 In Progress。M10 的 DEC-095 已冻结，
@@ -76,6 +116,10 @@ IR 图和节点编辑、任务段提取及独立工作流调用；目标按 ID �
 目标，草稿不撤销旧发布；恢复不自动运行任务或桌面动作，不恢复 Run/模型尝试。目录
 持久化与长期学习元数据分离；完整候选审阅、视觉长期配额和 Windows 仍后续。
 Linux 限定增量 Completed，完整 M15 仍 In Progress；限定证据见[目录恢复验收](../compatibility/workflow-catalog-persistence-20261117.md)。
+
+2026-11-18：M15-23 / [DEC-156](../decisions/DEC-156-agent-task-experience.md) 将普通 Agent
+结算经验写入私有学习库，根据运行状态证据自动保存独立应用步骤的待审草稿。
+Linux 隔离服务限定增量 Completed，M15-03 通用轨迹仍开放；见[验收](../compatibility/agent-task-experience-20261118.md)。
 
 2026-10-30：[DEC-137](../decisions/DEC-137-session-evidence-and-task-purpose.md)修复最新
 会话暴露的投影分类预算、同代子树展开与产品用途声明；复用完整产品构建目标。
@@ -821,6 +865,8 @@ DEC-148 已冻结本轮 M15-19 的显式恢复预览；模型重绑、native 与
 | --- | --- | --- | --- | --- |
 | DEC-129 | 对象版本任务注意 | [DEC-129](../decisions/DEC-129-versioned-task-attention.md)：focus按已完成请求的对象版本跟随；失效恢复全局并返回原因；显式多目标由DEC-131承接，自动语义层仍开放 | Mirage维护者 | M9-29首增量；完整退出按专项计划 |
 | DEC-137 | 会话证据与用途声明 | [DEC-137](../decisions/DEC-137-session-evidence-and-task-purpose.md)：分类预算持续收敛、同代多子树、生产用途声明与内容默认自动供图 | Mirage维护者 | 本轮修复；真实意图/内容收益待验 |
+| DEC-153 | 产品视觉资源封装 | [DEC-153](../decisions/DEC-153-managed-product-vision-resources.md)：自动定位/校验随包模型，历史路径不覆盖，设置仅保存功能偏好 | Mirage维护者 | M7-12/13、M9-30产品设置增量 |
+| DEC-152 | 累计运动时间选帧 | [DEC-152](../decisions/DEC-152-motion-integral-temporal-selection.md)：默认关闭，复用现有变化比例和预览预算，设置可选并重启生效 | Mirage维护者 | M9-30/32/33增量，真实收益待验 |
 | DEC-136 | 内容可供图等待 | [DEC-136](../decisions/DEC-136-content-ready-wait.md)：同次有限工具调用合并明确媒体帧唤醒，冷却/2帧就绪、非媒体/失效优先；原ACK/event兼容 | Mirage维护者 | M9-30/29增量；真实内容/收益待验 |
 | DEC-135 | 内容任务自动供图 | [DEC-135](../decisions/DEC-135-content-automatic-visual-supply.md)：显式开启，既有请求自动附缓存稀疏图，5秒门禁与评估停止；不增加采样/后台推理，真实收益待验 | Mirage维护者 | M9-30/29增量；播放器/真实内容门禁保留 |
 | DEC-134 | 观察时间窗拼图选帧 | [DEC-134](../decisions/DEC-134-observer-window-storyboard-selection.md)：现有缓存选2–4未消费帧，最早/最新加最远时刻；时间分散非语义覆盖，原ID模式兼容 | Mirage维护者 | M9-30第三增量；真实内容/播放器门禁保留 |

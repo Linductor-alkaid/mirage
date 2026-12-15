@@ -286,9 +286,9 @@ int main() {
     MIRAGE_CHECK(model.submit());
     const auto message = model.current().messages.front().id;
     MIRAGE_CHECK(model.current().draft.empty());
-    MIRAGE_CHECK(!model.set_draft(std::string(ChatModel::max_text_bytes + 1, 'x')));
-    MIRAGE_CHECK(model.current().draft.empty());
-    MIRAGE_CHECK(model.set_draft(std::string(ChatModel::max_text_bytes, 'x')));
+    constexpr std::size_t long_draft = 70'000;
+    MIRAGE_CHECK(model.set_draft(std::string(long_draft, 'x')));
+    MIRAGE_CHECK(model.submission_text() == std::string(long_draft, 'x'));
     MIRAGE_CHECK(model.submit());
     for (std::size_t i = 2; i < ChatModel::max_messages; ++i) {
         model.set_draft("消息");
@@ -375,9 +375,9 @@ int main() {
     references.apply_turn(reference_session, "large", "ok", "大问题", std::string(8193, 'x'), {});
     MIRAGE_CHECK(!references.reference_message(references.current().messages.back().id));
     MIRAGE_CHECK(references.reference_message(answer_id));
-    references.set_draft(std::string(ChatModel::max_text_bytes, 'x'));
-    MIRAGE_CHECK(references.submission_text().empty());
-    MIRAGE_CHECK(references.current().draft.size() == ChatModel::max_text_bytes &&
+    references.set_draft(std::string(long_draft, 'x'));
+    MIRAGE_CHECK(references.submission_text().size() > long_draft);
+    MIRAGE_CHECK(references.current().draft.size() == long_draft &&
                  references.current().references.size() == 1);
     references.clear_current();
     MIRAGE_CHECK(references.current().references.empty());
@@ -486,8 +486,8 @@ int main() {
     for (int i = 0; i < 4; ++i)
         MIRAGE_CHECK(attachments.attach(attachment_session, {0, "a.txt", "a"}));
     MIRAGE_CHECK(!attachments.attach(attachment_session, {0, "fifth.txt", "a"}));
-    attachments.set_draft(std::string(ChatModel::max_text_bytes, 'x'));
-    MIRAGE_CHECK(attachments.submission_text().empty());
+    attachments.set_draft(std::string(long_draft, 'x'));
+    MIRAGE_CHECK(attachments.submission_text().size() > long_draft);
     const auto directory =
         std::filesystem::temp_directory_path() /
         ("mirage-attachment-" +

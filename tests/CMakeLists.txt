@@ -1196,6 +1196,13 @@ mirage_add_test(layered_perception_test
     TIMEOUT 60
     )
 
+mirage_add_test(temporal_frame_selection_test
+    SOURCES integration/temporal_frame_selection_test.cpp
+    LIBS Mira::core Mirage::integration_mirador mirador::fusion Mirage::kairo_consumer
+    LABELS "integration;perception"
+    TIMEOUT 30
+    )
+
 mirage_add_test(continuous_recognition_test
     SOURCES integration/continuous_recognition_test.cpp
     LIBS Mirage::integration_mirador Mirage::kairo_consumer

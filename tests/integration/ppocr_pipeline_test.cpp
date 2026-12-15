@@ -452,28 +452,32 @@ class OcrScript final : public mira::IModelProvider {
         response.profile_id = profile_.id;
         response.requested_model = profile_.model_selector;
         response.status = mira::ModelCompletionStatus::Completed;
-        if (step_++ == 0) {
+        const bool declare_purpose = step_ == 0;
+        if (step_++ < 2) {
+            const auto *name = declare_purpose ? "desktop_vision_content" : "desktop_vision_ocr";
             for (const auto &tool : request.tools) {
-                if (tool.wire_name != "desktop_vision_ocr")
+                if (tool.wire_name != name)
                     continue;
-                exposed = true;
+                exposed = !declare_purpose;
                 mira::ToolCallOutput call;
                 call.tool_id = tool.tool_id;
                 call.provider_name = tool.wire_name;
-                call.provider_call_id.value = "ocr-test";
-                call.arguments = Json{Json::Object{}};
+                call.provider_call_id.value = declare_purpose ? "ocr-purpose" : "ocr-test";
+                call.arguments = declare_purpose ? Json{Json::Object{{"action", "navigation"}}}
+                                                 : Json{Json::Object{}};
                 call.arguments_digest = mira::canonical_json_digest(call.arguments);
                 response.output.emplace_back(std::move(call));
                 return response;
             }
             mira::Error error;
             error.code = mira::ErrorCode::UnsupportedCapability;
-            error.safe_message = "OCR tool missing";
+            error.safe_message = declare_purpose ? "purpose tool missing" : "OCR tool missing";
             return error;
         }
         for (const auto &item : request.input)
             for (const auto &part : item.content)
-                if (const auto *result = std::get_if<mira::ToolResultPart>(&part)) {
+                if (const auto *result = std::get_if<mira::ToolResultPart>(&part);
+                    result && result->provider_call_id.value == "ocr-test") {
                     saw_result = true;
                     result_failed = result->failed;
                     saw_text =
@@ -560,7 +564,7 @@ void service_contract(const std::filesystem::path &dir, const std::filesystem::p
         MIRAGE_CHECK(sessions.ok);
         const auto id = std::get<runtime::ipc::SessionList>(sessions.payload).sessions.front().id;
         MIRAGE_CHECK(client
-                         .call(runtime::ipc::SessionChatRequest{id, "OCR fixture", true},
+                         .call(runtime::ipc::SessionChatRequest{id, "OCR fixture", "default"},
                                std::chrono::seconds{2})
                          .ok);
         bool settled = false;

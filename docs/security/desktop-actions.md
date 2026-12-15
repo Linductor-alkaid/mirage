@@ -325,7 +325,7 @@ M7-11 / DEC-067 的 workflow 本地原子遵循同一输入门禁。IR 中的知
 ## 产品启用（M7-12 / DEC-066）
 
 产品托盘在 Linux 显式探测 X11、AT-SPI2、应用和通知 Provider；连接失败保持能力缺失，
-不以 UI 开关代替平台能力。vision.set 只保存本地资源路径，不授予 screen.capture /
+不以 UI 开关代替平台能力。vision.set 保存视觉偏好（开发服务另可配置资源路径），不授予 screen.capture /
 input.inject，也不改变运行中的输入 owner。启动仍校验清单和权重；无匹配 OCR 构建
 或坏资源拒绝启动。`mirage start --ocr-manifest ""` 可暂时关闭 OCR 后修正持久化路径；
 指定覆盖时拒绝复用旧托盘，不默默忽略参数。默认与只读会话的工具装配和共享权限沿用
@@ -346,6 +346,12 @@ application_running 只证明新 Provider 查询的进程状态，不证明窗�
 导航或业务目标；后续需要新 window.list 与页面观察，不能激活无关应用替代浏览器。
 产品工具卡片仅记录 uri_digest/uri_bytes，不复制 URL/query 正文；模型的 canonical
 输入仍包含为执行而提供的 URL。依旧不能保证模型自由回复不会复述用户输入。
+
+DEC-156 的 Workflow `desktop.application.verified_handoff` 只接受稳定已安装
+应用 ID 和可选的新 HTTP(S) 链接。Strict 运行重新枚举并唯一匹配应用，生成当前
+任务 scope，再复用上述授权、epoch 和进程状态验证。草稿不保留来源链接、scope
+或桌面区域。草稿生成、目录恢复和发布 DryRun 均不派发，显式运行仍受当前权限
+与接管取消约束。
 
 Secret Service 删除缺失条目是幂等成功；锁定、重复及服务异常保持失败。Linux 已知
 GNOME session 临时集合不能承载新持久密钥，默认指向它时选择已枚举 login 集合，

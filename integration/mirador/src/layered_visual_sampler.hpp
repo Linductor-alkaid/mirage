@@ -30,6 +30,7 @@ class LayeredVisualSampler {
 
   public:
     struct Probe {
+        std::uint64_t source_epoch = 0;
         mirador::ChangeReport adjacent, cumulative;
         std::optional<PerceptionTracking> tracking;
         bool recognize = true;

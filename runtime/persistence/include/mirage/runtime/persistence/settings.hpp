@@ -51,7 +51,8 @@ struct RuntimeSettings {
 };
 
 struct VisionSettings {
-    std::string ocr_manifest; ///< DEC-066: absolute local path; empty disables OCR on restart.
+    std::string ocr_manifest;     ///< DEC-066: absolute local path; empty disables OCR on restart.
+    bool temporal_motion = false; ///< DEC-152: opt-in temporal previews, applied on restart.
 };
 
 /// M10-08 (DEC-095): basic agent tools group (exec/read/write/edit).

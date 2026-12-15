@@ -69,7 +69,7 @@ void latest_does_not_starve_active_and_completion_applies_backpressure() {
     std::atomic<bool> release{false}, cancelled{false};
     std::atomic<Clock::duration::rep> seen_time{0};
     Host host(owner.executor, "latest",
-              [&](const auto &in, const auto &source, const auto &cancel) {
+              [&](const auto &in, const auto &source, const auto &cancel, auto) {
                   ++calls;
                   if (in.image.source_sequence == 1)
                       seen_time = in.captured_at.time_since_epoch().count();
@@ -150,7 +150,7 @@ void generation_barrier_rejects_late_success_and_releases_callback() {
     auto payload = std::make_shared<int>(7);
     std::weak_ptr<int> weak = payload;
     Host host(owner.executor, "generation",
-              [&, held = payload](const auto &in, const auto &, const auto &) {
+              [&, held = payload](const auto &in, const auto &, const auto &, auto) {
                   ++calls;
                   // Models a non-interruptible backend returning success after revocation.
                   while (!release)
@@ -192,20 +192,21 @@ void failures_deadlines_and_cancel_clear_semantic_outputs() {
     Owner owner;
     std::atomic<int> mode{0};
     std::atomic<bool> entered{false};
-    Host host(owner.executor, "failures", [&](const auto &in, const auto &, const auto &cancel) {
-        entered = true;
-        if (mode == 0)
-            throw std::runtime_error("backend");
-        if (mode == 1) {
-            Sample failed;
-            failed.error = {"backend_failure", "bad"};
-            return failed;
-        }
-        while (!cancel.cancelled())
-            std::this_thread::sleep_for(1ms);
-        // A backend might return success on cancellation; discard all its data.
-        return success(in.image.source_sequence);
-    });
+    Host host(owner.executor, "failures",
+              [&](const auto &in, const auto &, const auto &cancel, auto) {
+                  entered = true;
+                  if (mode == 0)
+                      throw std::runtime_error("backend");
+                  if (mode == 1) {
+                      Sample failed;
+                      failed.error = {"backend_failure", "bad"};
+                      return failed;
+                  }
+                  while (!cancel.cancelled())
+                      std::this_thread::sleep_for(1ms);
+                  // A backend might return success on cancellation; discard all its data.
+                  return success(in.image.source_sequence);
+              });
     std::string error;
     MIRAGE_CHECK(host.start(error));
     MIRAGE_CHECK(host.submit(input(1)).accepted);
@@ -247,7 +248,7 @@ void failures_deadlines_and_cancel_clear_semantic_outputs() {
 }
 void duplicate_registration_and_cancel_after_completion() {
     Owner owner;
-    const auto observer = [](const auto &in, const auto &, const auto &) {
+    const auto observer = [](const auto &in, const auto &, const auto &, auto) {
         return success(in.image.source_sequence);
     };
     Host host(owner.executor, "unique", observer);
@@ -275,29 +276,35 @@ void queued_deadline_and_result_budget_are_explicit() {
     Owner owner;
     std::atomic<unsigned> calls{0};
     std::atomic<bool> release{false};
-    Host host(owner.executor, "deadline", [&](const auto &in, const auto &, const auto &cancel) {
-        ++calls;
-        if (in.image.source_sequence == 1)
-            while (!release && !cancel.cancelled())
-                std::this_thread::sleep_for(1ms);
-        auto out = success(in.image.source_sequence);
-        if (in.image.source_sequence == 3)
-            out.events.reserve(10000); // Capacity, even with size==1, is charged.
-        if (in.image.source_sequence == 4)
-            out.events.front().text.assign(1024, 'x');
-        if (in.image.source_sequence == 5) {
-            while (!cancel.cancelled())
-                std::this_thread::sleep_for(1ms);
-            out.cancelled = true; // Deadline cancellation must remain timed_out.
-        }
-        return out;
-    });
+    Host host(owner.executor, "deadline",
+              [&](const auto &in, const auto &, const auto &cancel, auto execution_deadline) {
+                  ++calls;
+                  if (in.image.source_sequence == 1)
+                      while (!release && !cancel.cancelled())
+                          std::this_thread::sleep_for(1ms);
+                  auto out = success(in.image.source_sequence);
+                  if (in.image.source_sequence == 3)
+                      out.events.reserve(10000); // Capacity, even with size==1, is charged.
+                  if (in.image.source_sequence == 4)
+                      out.events.front().text.assign(1024, 'x');
+                  if (in.image.source_sequence == 6) {
+                      if (execution_deadline <= in.deadline)
+                          return Sample{};
+                  }
+                  if (in.image.source_sequence == 5) {
+                      while (!cancel.cancelled())
+                          std::this_thread::sleep_for(1ms);
+                      out.cancelled = true; // Deadline cancellation must remain timed_out.
+                  }
+                  return out;
+              });
     std::string error;
     MIRAGE_CHECK(host.start(error));
     MIRAGE_CHECK(host.submit(input(1)).accepted);
     MIRAGE_CHECK(wait_until([&] { return calls == 1; }));
     auto queued = input(2);
     queued.deadline = Clock::now() + 20ms;
+    queued.execution_budget = 200ms;
     const auto expiry = queued.deadline;
     MIRAGE_CHECK(host.submit(std::move(queued)).accepted);
     MIRAGE_CHECK(wait_until([&] { return Clock::now() >= expiry; }));
@@ -317,23 +324,34 @@ void queued_deadline_and_result_budget_are_explicit() {
         result.reset();
     }
     auto end = input(5);
-    end.deadline = Clock::now() + 20ms;
+    end.execution_budget = 20ms;
     MIRAGE_CHECK(host.submit(std::move(end)).accepted);
     result = take(host);
     MIRAGE_CHECK(result && result->kind == Host::Result::Kind::timed_out);
     result.reset();
+    auto separate = input(6);
+    separate.deadline = Clock::now() + 250ms;
+    separate.execution_budget = 500ms;
+    MIRAGE_CHECK(host.submit(std::move(separate)).accepted);
+    result = take(host);
+    MIRAGE_CHECK(result && result->kind == Host::Result::Kind::completed);
+    result.reset();
     host.stop();
-    MIRAGE_CHECK(host.stats().timed_out == 2 && host.stats().failed == 2);
+    const auto stats = host.stats();
+    MIRAGE_CHECK(stats.timed_out == 2 && stats.failed == 2);
+    MIRAGE_CHECK(stats.queue_timeouts == 1 && stats.execution_timeouts == 1);
+    MIRAGE_CHECK(stats.started == 5 && stats.max_queue_ms >= 10 && stats.max_execution_ms >= 20);
 }
 void executor_shutdown_interrupts_active_and_queued_work() {
     Owner owner;
     std::atomic<bool> entered{false};
-    Host host(owner.executor, "shutdown", [&](const auto &in, const auto &, const auto &cancel) {
-        entered = true;
-        while (!cancel.cancelled())
-            std::this_thread::sleep_for(1ms);
-        return success(in.image.source_sequence);
-    });
+    Host host(owner.executor, "shutdown",
+              [&](const auto &in, const auto &, const auto &cancel, auto) {
+                  entered = true;
+                  while (!cancel.cancelled())
+                      std::this_thread::sleep_for(1ms);
+                  return success(in.image.source_sequence);
+              });
     std::string error;
     MIRAGE_CHECK(host.start(error));
     MIRAGE_CHECK(host.submit(input(1)).accepted);
@@ -350,7 +368,7 @@ void producers_consumer_and_generation_changes_are_race_safe() {
     Owner owner;
     std::atomic<unsigned> called{0}, submitted{0};
     std::atomic<bool> valid{true};
-    Host host(owner.executor, "race", [&](const auto &in, const auto &, const auto &cancel) {
+    Host host(owner.executor, "race", [&](const auto &in, const auto &, const auto &cancel, auto) {
         ++called;
         if (!cancel.cancelled())
             std::this_thread::sleep_for(200us);
@@ -400,7 +418,7 @@ void producers_consumer_and_generation_changes_are_race_safe() {
 
 void validation_and_executor_rejection() {
     Owner owner;
-    Host host(owner.executor, "validate", [](const auto &in, const auto &, const auto &) {
+    Host host(owner.executor, "validate", [](const auto &in, const auto &, const auto &, auto) {
         return success(in.image.source_sequence);
     });
     std::string error;
@@ -442,7 +460,7 @@ void validation_and_executor_rejection() {
     MIRAGE_CHECK(!host.submit(input(8)).accepted);
     host.stop();
     Host rejected(owner.executor, "rejected",
-                  [](const auto &, const auto &, const auto &) { return Sample{}; });
+                  [](const auto &, const auto &, const auto &, auto) { return Sample{}; });
     MIRAGE_CHECK(!rejected.start(error));
     MIRAGE_CHECK(error == "recognition_worker_admission_rejected");
 }
@@ -450,7 +468,7 @@ void retained_cancellation_tokens_do_not_pin_source_pixels() {
     Owner owner;
     std::vector<desktop::CancelToken> retained;
     Host host(owner.executor, "retained-tokens",
-              [&](const auto &in, const auto &, const auto &cancel) {
+              [&](const auto &in, const auto &, const auto &cancel, auto) {
                   retained.push_back(cancel); // Like VisualSessionHost's settled request slots.
                   return success(in.image.source_sequence);
               });
@@ -477,7 +495,7 @@ void actual_capture_proceeds_while_recognition_is_blocked() {
     std::atomic<unsigned> observed{0}, captured{0}, submitted{0};
     std::atomic<bool> release{false};
     Host recognition(owner.executor, "capture",
-                     [&](const auto &in, const auto &, const auto &cancel) {
+                     [&](const auto &in, const auto &, const auto &cancel, auto) {
                          ++observed;
                          while (!release && !cancel.cancelled())
                              std::this_thread::sleep_for(1ms);

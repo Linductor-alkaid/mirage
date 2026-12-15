@@ -1233,6 +1233,26 @@ bool DesktopActionVerification::settle() {
                return settled(r) || (r.uncertain && r.input_released && r.recovery_observed);
            });
 }
+std::optional<AgentApplicationExperience>
+DesktopActionVerification::verified_application_step() const {
+    const auto latest = [](const auto &records) -> std::optional<AgentApplicationExperience> {
+        for (auto it = records.rbegin(); it != records.rend(); ++it) {
+            const auto &record = *it;
+            const bool uri = record.action == "desktop.application.open_uri";
+            if ((uri || record.action == "desktop.application.launch") &&
+                record.kind == "application_running" && record.status == "verified" &&
+                record.dispatched && record.input_released && !record.uncertain &&
+                record.dependencies.empty() && !record.application_id.empty() &&
+                !record.evidence.empty())
+                return AgentApplicationExperience{record.application_id, uri};
+        }
+        return std::nullopt;
+    };
+    if (const auto recent = latest(records_))
+        return recent;
+    return latest(archived_);
+}
+
 void DesktopActionVerification::project(std::vector<conversation::Part> &parts) const {
     for (auto &part : parts) {
         if (!mutation(part.name) || part.output.empty())

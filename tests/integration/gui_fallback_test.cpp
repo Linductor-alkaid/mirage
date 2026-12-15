@@ -656,8 +656,10 @@ void real_navigation(kairo::Executor &executor) {
     config.max_output_tokens = 256;
     i::ModelLayer layer(executor, config, &provider, tools);
     const auto ctx = owner();
-    auto work = executor.submit_auto(
-        [&] { return layer.complete_harness_turn("", "Open via GUI and enter URL", ctx); });
+    auto work = executor.submit_auto([&] {
+        return layer.complete_turn(mirage::integration::DesktopAccess::Full,
+                                   "Open via GUI and enter URL", ctx);
+    });
     std::string url;
     bool address_focus = false;
     int clicks = 0;

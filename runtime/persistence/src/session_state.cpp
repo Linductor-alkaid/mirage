@@ -15,8 +15,6 @@ using json_doc::member;
 using json_doc::put;
 using mira::JsonValue;
 
-constexpr std::size_t kMaxTextBytes = 16 * 1024;
-
 std::optional<std::string> bounded_string(const JsonValue &value, std::string &error) {
     const auto *text = value.as_string();
     if (text == nullptr) {
@@ -32,7 +30,8 @@ std::optional<std::string> bounded_string(const JsonValue &value, std::string &e
 
 } // namespace
 
-std::string encode_session_state(const SessionState &state) {
+static std::string encode_session_state_with_trace_budget(const SessionState &state,
+                                                          std::size_t trace_budget) {
     JsonValue object = make_object();
     put(object, "schema", JsonValue{static_cast<std::int64_t>(state.schema)});
     JsonValue::Array sessions;
@@ -73,7 +72,18 @@ std::string encode_session_state(const SessionState &state) {
         put(session_object, "journal", JsonValue{std::move(journal)});
         JsonValue::Array turns;
         turns.reserve(session.chat_turns.size());
-        for (const PersistedChatTurn &turn : session.chat_turns) {
+        auto first_trace = session.chat_turns.size();
+        auto trace_remaining = trace_budget;
+        while (first_trace > 0) {
+            const auto &trace = session.chat_turns[first_trace - 1].event_trace;
+            const auto bytes = trace.empty() ? 0 : trace.size() + 16;
+            if (bytes > trace_remaining)
+                break;
+            trace_remaining -= bytes;
+            --first_trace;
+        }
+        for (std::size_t index = 0; index < session.chat_turns.size(); ++index) {
+            const auto &turn = session.chat_turns[index];
             JsonValue turn_object = make_object();
             put(turn_object, "turn_id", JsonValue{turn.turn_id});
             put(turn_object, "status", JsonValue{turn.status});
@@ -95,6 +105,12 @@ std::string encode_session_state(const SessionState &state) {
             if (turn.process_sequence)
                 put(turn_object, "process_sequence",
                     JsonValue{static_cast<std::int64_t>(turn.process_sequence)});
+            if (index >= first_trace && !turn.event_trace.empty() &&
+                turn.event_trace.size() <= conversation::max_event_trace_bytes) {
+                if (auto trace = mira::parse_json(turn.event_trace);
+                    trace && trace.value().is_object())
+                    put(turn_object, "event_trace", std::move(trace).value());
+            }
             turns.emplace_back(std::move(turn_object));
         }
         put(session_object, "chat_turns", JsonValue{std::move(turns)});
@@ -102,6 +118,14 @@ std::string encode_session_state(const SessionState &state) {
     }
     put(object, "sessions", JsonValue{std::move(sessions)});
     return mira::to_json_string(object);
+}
+
+std::string encode_session_state(const SessionState &state) {
+    constexpr std::size_t trace_budget = 256 * 1024;
+    auto body = encode_session_state_with_trace_budget(state, trace_budget);
+    if (body.size() > kMaxSessionStateFileBytes)
+        body = encode_session_state_with_trace_budget(state, 0);
+    return body;
 }
 
 SessionStateDecode decode_session_state(std::string_view body) {
@@ -295,13 +319,26 @@ SessionStateDecode decode_session_state(std::string_view body) {
                 if (!entry.is_object() ||
                     has_unknown_member(entry, {"turn_id", "status", "user_text", "reply_text",
                                                "error", "sequence", "recorded_at_ms", "parts",
-                                               "process_sequence", "timings"})) {
+                                               "process_sequence", "timings", "event_trace"})) {
                     result.error = "chat turns must carry only 'turn_id', 'status', 'user_text', "
                                    "'reply_text', 'error', 'sequence', 'recorded_at_ms', 'parts' "
-                                   "and 'process_sequence'";
+                                   "'process_sequence', 'timings' and 'event_trace'";
                     return result;
                 }
                 PersistedChatTurn turn;
+                if (const auto *field = member(entry, "event_trace")) {
+                    const auto *trace_version = member(*field, "version");
+                    const auto *events = member(*field, "events");
+                    const auto *trace_session = member(*field, "session_id");
+                    turn.event_trace = mira::to_json_string(*field);
+                    if (!field->is_object() || !trace_version || trace_version->as_integer() != 1 ||
+                        !events || !events->as_array() || !trace_session ||
+                        !trace_session->as_string() || *trace_session->as_string() != session.id ||
+                        turn.event_trace.size() > conversation::max_event_trace_bytes) {
+                        result.error = "invalid chat turn event_trace";
+                        return result;
+                    }
+                }
                 if (const auto *field = member(entry, "timings"))
                     if (!conversation::decode_timings(mira::to_json_string(*field), turn.timings,
                                                       result.error))
@@ -340,10 +377,10 @@ SessionStateDecode decode_session_state(std::string_view body) {
                     return result;
                 }
                 if (const auto *field = member(entry, "user_text"); field != nullptr) {
-                    if (const auto text = bounded_string(*field, result.error)) {
+                    if (const auto text = field->as_string()) {
                         turn.user_text = *text;
                     } else {
-                        result.error = "member 'user_text' invalid: " + result.error;
+                        result.error = "member 'user_text' must be a string";
                         return result;
                     }
                 } else {
@@ -352,10 +389,10 @@ SessionStateDecode decode_session_state(std::string_view body) {
                 }
                 if (turn.status == "ok") {
                     if (const auto *field = member(entry, "reply_text"); field != nullptr) {
-                        if (const auto text = bounded_string(*field, result.error)) {
+                        if (const auto text = field->as_string()) {
                             turn.reply_text = *text;
                         } else {
-                            result.error = "member 'reply_text' invalid: " + result.error;
+                            result.error = "member 'reply_text' must be a string";
                             return result;
                         }
                     } else {

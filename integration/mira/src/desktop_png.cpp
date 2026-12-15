@@ -1,18 +1,27 @@
 #include "desktop_image_supply.hpp"
 
-// Hand-rolled RGBA→PNG encoder (fixed Huffman + LZ77, CRC-32, Adler-32,
-// row filters). Capability gap MIRA-20261016-004: the pinned mira
-// observation contract leaves the RGBA→PNG transcode to the host and neither
-// pinned dependency ships an encoder, so this lives inside the integration
-// adapter boundary until an upstream encoding capability is consumed.
-
+#ifdef MIRAGE_HAVE_MIRA_PNG
+#include <mira/adapters/image/png.hpp>
+#else
 #include <algorithm>
 #include <array>
 #include <cstring>
+#endif
 
 namespace mirage::integration::detail {
 namespace {
 using Bytes = std::vector<std::byte>;
+
+mira::Error failure(mira::ErrorCode code, const char *message) {
+    mira::Error error;
+    error.code = code;
+    error.domain = "mirage.desktop.image";
+    error.safe_message = message;
+    return error;
+}
+
+#ifndef MIRAGE_HAVE_MIRA_PNG
+// DEC-158: retain the dependency-free codec for builds without libpng.
 void u32(Bytes &out, std::uint32_t value) {
     for (int shift = 24; shift >= 0; shift -= 8)
         out.push_back(static_cast<std::byte>((value >> shift) & 255u));
@@ -37,13 +46,6 @@ void chunk(Bytes &out, const char *name, const Bytes &data) {
     for (auto i = start; i < out.size(); ++i)
         crc = (crc >> 8) ^ crc_table[(crc ^ std::to_integer<unsigned>(out[i])) & 255u];
     u32(out, crc ^ 0xffffffffu);
-}
-mira::Error failure(mira::ErrorCode code, const char *message) {
-    mira::Error error;
-    error.code = code;
-    error.domain = "mirage.desktop.image";
-    error.safe_message = message;
-    return error;
 }
 
 // ---- PNG scanline filtering (RFC 2083 §6): per-row minimum-sum-of-absolute
@@ -159,6 +161,7 @@ void append_stored(Bytes &deflate, const Bytes &data) {
     }
     u32(deflate, (b << 16) | a);
 }
+#endif
 } // namespace
 
 mira::Result<Bytes> encode_desktop_png(const mirage::desktop::ImageFrame &frame,
@@ -173,6 +176,31 @@ mira::Result<Bytes> encode_desktop_png(const mirage::desktop::ImageFrame &frame,
     if (frame.stride < width * 4 || frame.stride > desktop_image_bytes / height ||
         frame.pixels.size() != frame.stride * height)
         return failure(mira::ErrorCode::ResourceExhausted, "invalid or over-budget capture buffer");
+
+#ifdef MIRAGE_HAVE_MIRA_PNG
+    const auto row_bytes = width * 4;
+    Bytes rgba(row_bytes * height);
+    for (std::size_t y = 0; y < height; ++y) {
+        if (cancel.cancelled())
+            return failure(mira::ErrorCode::Cancelled, "image encoding cancelled");
+        for (std::size_t x = 0; x < row_bytes; x += 4) {
+            const auto source = y * frame.stride + x;
+            const auto target = y * row_bytes + x;
+            rgba[target] = static_cast<std::byte>(frame.pixels[source + 2]);
+            rgba[target + 1] = static_cast<std::byte>(frame.pixels[source + 1]);
+            rgba[target + 2] = static_cast<std::byte>(frame.pixels[source]);
+            // Captures represent an opaque desktop; provider BGRA alpha
+            // bytes may be unset. Match the prior opaque RGB output.
+            rgba[target + 3] = std::byte{255};
+        }
+    }
+    auto encoded = mira::adapters::image::encode_rgba8_png(rgba, static_cast<std::uint32_t>(width),
+                                                           static_cast<std::uint32_t>(height),
+                                                           row_bytes, desktop_image_bytes);
+    if (cancel.cancelled())
+        return failure(mira::ErrorCode::Cancelled, "image encoding cancelled");
+    return encoded;
+#else
     const auto scan_bytes = (width * 3 + 1) * height;
     const auto stored_bound = 57 + 6 + scan_bytes + 5 * ((scan_bytes + 65534) / 65535);
     if (stored_bound > desktop_image_bytes)
@@ -345,5 +373,6 @@ mira::Result<Bytes> encode_desktop_png(const mirage::desktop::ImageFrame &frame,
     if (cancel.cancelled())
         return failure(mira::ErrorCode::Cancelled, "image encoding cancelled");
     return png;
+#endif
 }
 } // namespace mirage::integration::detail

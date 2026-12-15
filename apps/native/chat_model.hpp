@@ -76,7 +76,7 @@ struct LocalSession {
 class ChatModel {
   public:
     static constexpr std::size_t max_messages = 80;
-    static constexpr std::size_t max_text_bytes = 16 * 1024;
+    static constexpr std::size_t max_preview_bytes = 16 * 1024;
 
     ChatModel();
     bool create_session();

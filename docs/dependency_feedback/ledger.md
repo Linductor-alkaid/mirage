@@ -2,12 +2,25 @@
 
 > 状态：Active
 > 负责人：Mirage维护者
-> 更新日期：2026-11-16
+> 更新日期：2026-11-19
 > 维护规则：[工程规范9.4](../project/project-standards.md)
 > 本轮工作项：[Mira 上游同步 2026-11-11](../plans/mira-upstream-sync-20261111.md)（SYNC-01～05）；既有[依赖复用整改](../plans/dependency-reuse-remediation.md)（REUSE-16/17/18
 > 台账一致性收口）；既有条目分别溯源至 M6、M7-06、M8/M9 各工作项
 
 ## 分依赖台账
+
+2026-11-19：复核当前 Mira pin 与远端 master 同为 `39db9bc`。开放项修复按阶段进入
+[Mira PR #132](https://github.com/Linductor-alkaid/mira/pull/132)。MinGW 原缺陷
+已在现用 Kairo pin 的目标构建复验通过；M31 跨存储治理与 Mirage 产品接线仍开放。
+逐项状态、实际验证和接线见 [Mira 开放项复核](mira.md#2026-11-19-mira-开放项复核)。
+
+同日 M15-25 的会话动态召回复用 Mira 分段、词法排序和请求准入。相邻汉字的词项
+投影与上游移除条件见 [MIRA-20261119-002](mira.md#mira-20261119-002)。
+
+M15-26 将 pin 同步到 #132 的 master 合并提交 `a70f10a`。原生历史前置、上游恢复
+异常结算和多次尝试已接入；Linux 复用 Mira PNG。独占目录和日志准入已做视觉持久
+夹具验收。跨存储引用治理、常驻记忆和通用轨迹留在各自条目。
+见 [M15-26 验收](../plans/m15-supervised-rpa-experience.md)。
 
 2026-11-14～16（M15-17）：维护者授权补齐 Mira 并升级至 2c42627；DEC-111 的 SQLite
 元数据文件总量/预留/快照已由产品 owner 消费，默认 Workflow 学习开启。原

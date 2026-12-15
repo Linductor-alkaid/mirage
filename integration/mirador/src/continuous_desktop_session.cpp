@@ -1,6 +1,7 @@
 #include "continuous_recognition_host.hpp"
 #include "layered_visual_sampler.hpp"
 #include "perception_journal.hpp"
+#include "temporal_frame_sampler.hpp"
 #include <atomic>
 #include <cmath>
 #include <cstring>
@@ -16,6 +17,11 @@
 namespace mirage::integration {
 namespace {
 using Clock = std::chrono::steady_clock;
+constexpr int recognition_max_side = 1600;
+constexpr int compact_recognition_max_side = 960;
+constexpr int compact_recognition_min_source_side = 1280;
+constexpr unsigned full_frame_timeout_limit = 2;
+
 struct Command {
     std::uint64_t cursor = 0;
     std::string frame;
@@ -34,10 +40,15 @@ struct Core {
     std::atomic<std::uint64_t> pause_serial{0};
     std::unique_ptr<detail::ContinuousRecognitionHost> recognition;
     std::unique_ptr<detail::LayeredVisualSampler> sampler;
+    detail::TemporalFrameSampler temporal;
+    std::uint64_t temporal_candidates = 0, temporal_retained = 0, temporal_rejected = 0;
     std::chrono::milliseconds recognition_refresh{0};
     std::uint64_t cv_samples = 0, seen_pause = 0, owner_discarded = 0;
     std::uint64_t regional_completed = 0, ocr_completed = 0, detector_completed = 0;
     std::string analysis_error;
+    bool capture_interrupted = false, compact_recognition = false;
+    unsigned full_frame_timeouts = 0;
+    std::uint64_t recognition_fallbacks = 0;
     std::optional<PerceptionRecognitionWork> last_submitted_work;
     int source_width = 0, source_height = 0, analysis_width = 0, analysis_height = 0;
     std::optional<desktop::WindowGeometry> analysis_focus;
@@ -46,8 +57,9 @@ struct Core {
     kairo::comm::LatestMailbox<PerceptionView> reports{"task-perception-report"};
     kairo::comm::Topic<std::uint64_t> notices{"desktop-perception-change"};
     std::atomic<unsigned> waiters{0}; // At most 16 bounded Topic subscriptions.
-    std::uint64_t notice_cursor = 0, notice_epoch = 0, notice_dropped = 0;
+    std::uint64_t notice_cursor = 0, notice_epoch = 0, notice_dropped = 0, notice_gap = 0;
     std::string notice_state, notice_error;
+    PerceptionFailureStage notice_failure_stage = PerceptionFailureStage::none;
     kairo::comm::LatestMailbox<desktop::WindowGeometry> focus{"task-perception-focus"};
     kairo::comm::MpscChannel<Command> commands{{.capacity = 64, .name = "task-perception-ack"}};
     std::uint64_t capture_pause = 0, scene_pause = 0, scene_sequence = 0;
@@ -62,7 +74,8 @@ struct Core {
             return false;
         }
     }
-    void publish(const char *state, std::string error = {}) {
+    void publish(const char *state, std::string error = {},
+                 PerceptionFailureStage failure_stage = PerceptionFailureStage::none) {
         auto view = journal.view();
         view.scene_source_sequence = scene_sequence;
         view.scene_pause = scene_pause;
@@ -71,6 +84,7 @@ struct Core {
             view.recognized = recognized;
         view.state = state;
         view.error = std::move(error);
+        view.failure_stage = failure_stage;
         view.frames = frames;
         view.analyzed = analyzed;
         view.skipped = skipped;
@@ -91,18 +105,35 @@ struct Core {
             view.dispatch->regional = regional_completed;
             view.dispatch->ocr_completed = ocr_completed;
             view.dispatch->detector_completed = detector_completed;
+            view.dispatch->temporal_candidates = temporal_candidates;
+            view.dispatch->temporal_retained = temporal_retained;
+            view.dispatch->temporal_rejected = temporal_rejected;
+            view.dispatch->started = r.started;
+            view.dispatch->queue_timeouts = r.queue_timeouts;
+            view.dispatch->execution_timeouts = r.execution_timeouts;
+            view.dispatch->queue_ms = r.queue_ms;
+            view.dispatch->execution_ms = r.execution_ms;
+            view.dispatch->max_queue_ms = r.max_queue_ms;
+            view.dispatch->max_execution_ms = r.max_execution_ms;
+            view.dispatch->recognition_fallbacks = recognition_fallbacks;
+            view.dispatch->recognition_width = analysis_width;
+            view.dispatch->recognition_height = analysis_height;
+            view.dispatch->compact_recognition = compact_recognition;
         }
         if (std::string_view(state) == "failed" || std::string_view(state) == "stopped" ||
             std::string_view(state) == "degraded")
             view.scene.reset();
         const bool changed = view.newest != notice_cursor || view.source_epoch != notice_epoch ||
-                             view.dropped != notice_dropped || view.state != notice_state ||
-                             view.error != notice_error;
+                             view.dropped != notice_dropped || view.gap_generation != notice_gap ||
+                             view.state != notice_state || view.error != notice_error ||
+                             failure_stage != notice_failure_stage;
         notice_cursor = view.newest;
         notice_epoch = view.source_epoch;
         notice_dropped = view.dropped;
+        notice_gap = view.gap_generation;
         notice_state = view.state;
         notice_error = view.error;
+        notice_failure_stage = failure_stage;
         reports.publish(std::move(view));
         if (changed)
             (void)notices.publish(
@@ -202,15 +233,22 @@ void layered_sample(const std::shared_ptr<Core> &c, desktop::ImageFrame analysis
             focus = desktop::WindowGeometry{x, y, int(right - x), int(bottom - y)};
     }
     const auto pause = c->pause_serial.load();
-    if (c->source_width != source_width || c->source_height != source_height ||
+    const bool layout_changed =
+        c->source_width != source_width || c->source_height != source_height ||
         c->analysis_width != analysis.width || c->analysis_height != analysis.height ||
-        c->seen_pause != pause || !same_focus(c->analysis_focus, focus)) {
+        !same_focus(c->analysis_focus, focus);
+    if (layout_changed || c->seen_pause != pause) {
         (void)c->recognition->invalidate();
         c->sampler->reset();
-        c->journal.clear();
+        c->temporal.reset();
+        if (layout_changed)
+            c->journal.clear();
+        else
+            c->journal.suspend_scene("foreground_paused");
         c->recognized.reset();
         c->last_submitted_work.reset();
         c->analysis_error.clear();
+        c->full_frame_timeouts = 0;
         c->source_width = source_width;
         c->source_height = source_height;
         c->analysis_width = analysis.width;
@@ -238,6 +276,7 @@ void layered_sample(const std::shared_ptr<Core> &c, desktop::ImageFrame analysis
             } else if (original.cancel.cancelled() || context.is_cancelled()) {
                 ++c->owner_discarded;
                 c->sampler->reset();
+                c->temporal.reset();
             } else {
                 ++c->analyzed;
                 ++c->regional_completed;
@@ -268,6 +307,7 @@ void layered_sample(const std::shared_ptr<Core> &c, desktop::ImageFrame analysis
                 ++c->owner_discarded;
                 ++c->skipped;
                 c->sampler->reset();
+                c->temporal.reset();
                 c->journal.suspend_scene("recognition_retired_before_commit");
                 c->publish("paused");
                 return;
@@ -296,15 +336,35 @@ void layered_sample(const std::shared_ptr<Core> &c, desktop::ImageFrame analysis
                                     ? "recognition_incomplete"
                                     : result->sample.error.code.substr(0, 64);
         }
+        if (!c->compact_recognition && !result->input->work.roi && !result->sample.skipped &&
+            std::max(analysis.width, analysis.height) >= compact_recognition_min_source_side) {
+            if (result->execution_timeout)
+                ++c->full_frame_timeouts;
+            else if (result->kind == Kind::completed || result->kind == Kind::failed)
+                c->full_frame_timeouts = 0;
+            if (c->full_frame_timeouts >= full_frame_timeout_limit) {
+                // Rebuild recognition and ROI baselines at the next capture.
+                // Invalidate queued original-size work before switching tiers.
+                c->compact_recognition = true;
+                ++c->recognition_fallbacks;
+                (void)c->recognition->invalidate();
+                c->journal.suspend_scene("recognition_resolution_fallback");
+                c->publish("degraded", "recognition_resolution_fallback",
+                           PerceptionFailureStage::analysis);
+                return;
+            }
+        }
     }
     auto frame = detail::sampled_frame(analysis, c->options.source_id, c->frames, captured_at);
     auto sampled = c->sampler->sample(frame, c->recognition_refresh, context, fresh_requested);
     if (!sampled) {
         ++c->failed;
         c->sampler->reset();
+        c->temporal.reset();
         c->journal.suspend_scene("cv_failed");
         c->publish("degraded",
-                   "cv_failed:" + std::string(mirador::error_code_name(sampled.status().code())));
+                   "cv_failed:" + std::string(mirador::error_code_name(sampled.status().code())),
+                   PerceptionFailureStage::analysis);
         return;
     }
     ++c->cv_samples;
@@ -326,6 +386,36 @@ void layered_sample(const std::shared_ptr<Core> &c, desktop::ImageFrame analysis
             scale(b);
     }
     c->journal.suspend_scene(probe.reason, std::move(probe.tracking));
+    if (c->options.temporal_motion && !context.is_cancelled()) {
+        const auto epoch = probe.source_epoch == c->journal.source_epoch() ? probe.source_epoch : 0;
+        if (const auto *reason =
+                c->temporal.sample(epoch, analysis.source_sequence, captured_at, probe.adjacent)) {
+            ++c->temporal_candidates;
+            bool retained = false;
+            auto preview = std::make_shared<PerceptionPreview>();
+            preview->id = c->frame_prefix + std::to_string(c->frames);
+            preview->observed_at = captured_at;
+            if (scaled(analysis, 640, 1u << 20, preview->image) && !context.is_cancelled()) {
+                PerceptionEvent event;
+                event.source_epoch = epoch;
+                event.frame_sequence = analysis.source_sequence;
+                event.kind = "visual_sample";
+                event.text = reason;
+                event.temporal_keyframe = true;
+                event.width = source_width;
+                event.height = source_height;
+                if (event.frame_sequence &&
+                    c->journal.append_temporal(std::move(event), std::move(preview), captured_at)) {
+                    c->temporal.retained();
+                    retained = true;
+                }
+            }
+            if (retained)
+                ++c->temporal_retained;
+            else
+                ++c->temporal_rejected;
+        }
+    }
     const auto dispatch = c->recognition->stats();
     const bool pending = dispatch.running || dispatch.result_pending || dispatch.queued_ticket;
     const bool duplicate_pending = pending && c->last_submitted_work && probe.same_as_submitted &&
@@ -344,6 +434,7 @@ void layered_sample(const std::shared_ptr<Core> &c, desktop::ImageFrame analysis
         input.sampling_sequence = c->frames;
         input.captured_at = captured_at;
         input.deadline = captured_at + std::chrono::seconds(3);
+        input.execution_budget = std::chrono::seconds(5);
         input.generation = c->recognition->stats().generation;
         input.focus = focus;
         input.work = probe.work;
@@ -354,18 +445,21 @@ void layered_sample(const std::shared_ptr<Core> &c, desktop::ImageFrame analysis
         });
         const auto admission = c->recognition->submit(std::move(input));
         if (!admission.accepted) {
-            c->publish("degraded", admission.error);
+            c->publish("degraded", admission.error, PerceptionFailureStage::analysis);
             return;
         }
         auto marked = c->sampler->mark_submitted();
         if (!marked) {
             c->last_submitted_work.reset();
-            c->publish("degraded", "cv_submission_commit_failed");
+            c->publish("degraded", "cv_submission_commit_failed", PerceptionFailureStage::analysis);
             return;
         }
         c->last_submitted_work = probe.work;
     }
-    c->publish(c->analysis_error.empty() ? "sampling" : "degraded", c->analysis_error);
+    if (c->analysis_error.empty())
+        c->publish("sampling");
+    else
+        c->publish("degraded", c->analysis_error, PerceptionFailureStage::analysis);
 }
 desktop::CaptureOutcome sample(const std::shared_ptr<Core> &c, const desktop::CaptureLimits &limits,
                                const desktop::CancelToken &host_cancel) {
@@ -423,18 +517,24 @@ desktop::CaptureOutcome sample(const std::shared_ptr<Core> &c, const desktop::Ca
             c->publish("paused");
             return {false, false, {}, {"capture_busy", "foreground superseded capture"}};
         }
+        if (!c->capture_interrupted) {
+            c->capture_interrupted = true;
+            c->journal.mark_gap();
+        }
         if (c->recognition) {
             (void)c->recognition->invalidate();
             c->sampler->reset();
+            c->temporal.reset();
             c->journal.suspend_scene("capture_degraded");
         }
         // DEC-116: a failed background sample neither ends perception nor the
         // shared session — the platform layer rebuilds stream or session on
         // demand. Report degraded; the capture worker's failure budget decides
         // when sustained failure stops this advisory feed.
-        c->publish("degraded", captured.error.code.substr(0, 64));
+        c->publish("degraded", captured.error.code.substr(0, 64), PerceptionFailureStage::capture);
         return captured;
     }
+    c->capture_interrupted = false;
     const auto &frame = captured.frame;
     if (frame.format != desktop::ImageFormat::Bgra8 || frame.width <= 0 || frame.height <= 0 ||
         frame.width > 65535 || frame.height > 65535 ||
@@ -450,10 +550,14 @@ desktop::CaptureOutcome sample(const std::shared_ptr<Core> &c, const desktop::Ca
                 {"invalid_capture", "background frame layout or byte budget invalid"}};
     }
     ++c->frames;
+    if (frame.width != c->source_width || frame.height != c->source_height)
+        c->compact_recognition = false;
+    const auto max_side =
+        c->compact_recognition ? compact_recognition_max_side : recognition_max_side;
     desktop::ImageFrame analysis;
-    if (!scaled(captured.frame, 1600, 10u << 20, analysis)) {
+    if (!scaled(captured.frame, max_side, 10u << 20, analysis)) {
         ++c->failed;
-        c->publish("degraded", "analysis_resize_failed");
+        c->publish("degraded", "analysis_resize_failed", PerceptionFailureStage::analysis);
         return captured;
     }
     desktop::WindowGeometry raw_focus;
@@ -496,7 +600,8 @@ desktop::CaptureOutcome sample(const std::shared_ptr<Core> &c, const desktop::Ca
     } else if (!observed.ok) {
         ++c->failed;
         c->publish("degraded",
-                   observed.error.code.substr(0, 64) + ":" + observed.error.message.substr(0, 192));
+                   observed.error.code.substr(0, 64) + ":" + observed.error.message.substr(0, 192),
+                   PerceptionFailureStage::analysis);
     } else if (observed.skipped) {
         ++c->skipped;
         c->publish("sampling");
@@ -599,9 +704,11 @@ class Feed final : public DesktopPerceptionFeed {
             if (cancel.cancelled())
                 return "cancelled";
             const auto current = view();
-            if (!c->valid() || current.state == "failed" || current.state == "stopped")
+            if (!c->valid() || perception_source_unavailable(current))
                 return "unavailable";
-            if (current.source_epoch != initial.source_epoch || current.dropped != initial.dropped)
+            if (current.source_epoch != initial.source_epoch ||
+                current.dropped != initial.dropped ||
+                current.gap_generation != initial.gap_generation)
                 return "gap";
             if (current.newest > after)
                 return "event";
@@ -704,7 +811,7 @@ PerceptionConnection connect_source(kairo::Executor &owner,
                                     ContinuousImageRecognizer recognizer,
                                     std::chrono::milliseconds refresh, bool tracking) {
     if (!raw || (!observer && !recognizer) || options.source_id.empty() ||
-        options.source_id.size() > 128)
+        options.source_id.size() > 128 || (options.temporal_motion && !recognizer))
         return {std::move(raw), {}};
     auto core = std::make_shared<Core>(options.source_id);
     core->raw = std::move(raw);
@@ -719,8 +826,8 @@ PerceptionConnection connect_source(kairo::Executor &owner,
         core->recognition = std::make_unique<detail::ContinuousRecognitionHost>(
             owner, core->options.source_id,
             [recognizer = std::move(recognizer)](const auto &input, const auto &source,
-                                                 const auto &cancel) {
-                return recognizer(input.image, source, input.focus, cancel, input.deadline,
+                                                 const auto &cancel, auto deadline) {
+                return recognizer(input.image, source, input.focus, cancel, deadline,
                                   input.captured_at, input.generation, input.work);
             });
     }

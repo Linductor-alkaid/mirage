@@ -689,7 +689,8 @@ void composed_loop(kairo::Executor &executor) {
             ctx.task_epoch = 1;
             ctx.deadline = std::chrono::steady_clock::now() + std::chrono::seconds{30};
             const auto completion =
-                model.complete_harness_turn("", "move and verify", ctx, "", true, {}, {}, service);
+                model.complete_turn(mirage::integration::DesktopAccess::Full, "move and verify",
+                                    ctx, "", {}, {}, service);
             if (completion.ok != changed)
                 std::fprintf(stderr, "composed %s changed=%d: %s\n", operation, changed,
                              completion.error.c_str());

@@ -55,9 +55,11 @@ PerceptionSample VisualObservationPipeline::observe_image(
         out.error = {"invalid_argument", "continuous image/source is unavailable"};
         return out;
     }
-    const auto end =
-        std::min(deadline.value_or(std::chrono::steady_clock::now() + std::chrono::seconds(3)),
-                 std::chrono::steady_clock::now() + std::chrono::seconds(3));
+    // Layered recognition reaches this boundary after the dispatcher's queue
+    // freshness check. Preserve its bounded execution deadline end to end.
+    const auto max_end = std::chrono::steady_clock::now() +
+                         (sampling_generation ? std::chrono::seconds(5) : std::chrono::seconds(3));
+    const auto end = std::min(deadline.value_or(max_end), max_end);
     const desktop::CancelToken bounded(
         [cancel, end] { return cancel.cancelled() || std::chrono::steady_clock::now() >= end; });
     std::uint64_t sequence, revision, policy;

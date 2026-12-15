@@ -11,6 +11,7 @@ class PerceptionJournal {
     History history_;
     desktop::VisualScene scene_;
     bool scene_valid_ = false;
+    bool temporal_source_ready_ = false;
     std::string scene_error_;
     Clock::time_point scene_at_{};
     std::uint64_t next_content_ = 0;
@@ -24,6 +25,7 @@ class PerceptionJournal {
         return history_.append(std::move(events), std::move(preview), bytes, now);
     }
     void clear_scene() {
+        temporal_source_ready_ = false;
         media_ = {};
         recognition_deferred_ = false;
         recognition_reason_.clear();
@@ -61,6 +63,22 @@ class PerceptionJournal {
     }
     void acknowledge_frame(const std::string &id) { history_.acknowledge_frame(id); }
     void collect(Clock::time_point now) { history_.collect(now); }
+    std::uint64_t source_epoch() const {
+        return temporal_source_ready_ ? history_.source_epoch() : 0;
+    }
+    // DEC-152: visual history only; never change objects, recognition age/media,
+    // upstream drop accounting or confirmed evidence from a CV sample.
+    bool append_temporal(PerceptionEvent event, std::shared_ptr<const PerceptionPreview> preview,
+                         Clock::time_point now) {
+        if (!source_epoch() || event.source_epoch != source_epoch() || !event.frame_sequence ||
+            event.kind != "visual_sample" || !event.temporal_keyframe || event.confirmed ||
+            event.entity || !preview || preview->id.empty() ||
+            preview->image.source_sequence != event.frame_sequence ||
+            preview->image.pixels.empty() ||
+            preview->image.pixels.capacity() > History::max_frame_bytes)
+            return false;
+        return append_events({std::move(event)}, std::move(preview), now);
+    }
     // Preview is already <=1 MiB; there is no retained full-size image here.
     bool append(PerceptionSample sample, std::shared_ptr<const PerceptionPreview> preview,
                 Clock::time_point now) {
@@ -70,6 +88,7 @@ class PerceptionJournal {
             return false;
         if (status.changed_source)
             clear_scene();
+        temporal_source_ready_ = sample.ok && !sample.cancelled && !sample.skipped;
         media_ = sample.media;
         recognition_deferred_ = sample.recognition_deferred;
         recognition_reason_ = sample.recognition_reason.substr(0, 64);
@@ -139,6 +158,7 @@ class PerceptionJournal {
         out.recognition_reason = recognition_reason_;
         out.tracking = tracking_;
         out.resync = snapshot.resync;
+        out.gap_generation = snapshot.gap_generation;
         out.dropped = snapshot.dropped;
         out.filtered = snapshot.filtered;
         out.journal_bytes = snapshot.journal_bytes;

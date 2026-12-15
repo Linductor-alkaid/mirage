@@ -20,7 +20,7 @@
 // DesktopContextBuilder mapping and its ConversationLoop seam wiring. The
 // builder unit tests drive the pure transform directly (real Layer 0 for the
 // watermark behaviour, a scripted IContextManager for the pair-collapse and
-// error surfaces); the harness tests drive ModelLayer.complete_harness_turn
+// error surfaces); the harness tests drive ModelLayer.complete_turn
 // over a scripted provider and a fake desktop: a declared window with
 // headroom (seam applies, replay stays whole), a declared window under
 // watermark pressure (early pairs leave, requests stay provider-valid), no
@@ -1084,12 +1084,13 @@ void harness_compaction(kairo::Executor &executor, bool declare_window) {
         config.context_window_tokens = 131072;
     integration::ModelLayer model(executor, config, &provider, tools);
     const auto ctx = context();
-    const auto result = executor
-                            .submit_auto([&] {
-                                return model.complete_harness_turn(
-                                    "", "capture the desktop repeatedly, then answer", ctx);
-                            })
-                            .get();
+    const auto result =
+        executor
+            .submit_auto([&] {
+                return model.complete_turn(mirage::integration::DesktopAccess::Full,
+                                           "capture the desktop repeatedly, then answer", ctx);
+            })
+            .get();
     check(result.ok);
     check(!result.failed && !result.cancelled);
     check(script && script->requests.size() == rounds + 1);
@@ -1188,12 +1189,13 @@ void harness_compaction_under_pressure(kairo::Executor &executor) {
     config.context_window_tokens = 32768;
     integration::ModelLayer model(executor, config, &provider, tools);
     const auto ctx = context();
-    const auto result = executor
-                            .submit_auto([&] {
-                                return model.complete_harness_turn(
-                                    "", "capture the desktop repeatedly, then answer", ctx);
-                            })
-                            .get();
+    const auto result =
+        executor
+            .submit_auto([&] {
+                return model.complete_turn(mirage::integration::DesktopAccess::Full,
+                                           "capture the desktop repeatedly, then answer", ctx);
+            })
+            .get();
     if (!result.ok)
         std::fprintf(stderr, "compaction probe failed: %s\n", result.error.c_str());
     check(result.ok);
@@ -1266,12 +1268,13 @@ void tiny_window_without_input_budget_degrades(kairo::Executor &executor) {
     config.context_window_tokens = 32768;
     integration::ModelLayer model(executor, config, &provider, tools);
     const auto ctx = context();
-    const auto result = executor
-                            .submit_auto([&] {
-                                return model.complete_harness_turn(
-                                    "", "capture the desktop repeatedly, then answer", ctx);
-                            })
-                            .get();
+    const auto result =
+        executor
+            .submit_auto([&] {
+                return model.complete_turn(mirage::integration::DesktopAccess::Full,
+                                           "capture the desktop repeatedly, then answer", ctx);
+            })
+            .get();
     check(result.ok);
     check(script && script->requests.size() == rounds + 1);
     check(result.history_transforms == rounds);

@@ -1,7 +1,7 @@
 # 分层视觉感知：LLM 语义 / 识别 / CV 跟踪
 
 > 状态：In Progress（本机验证范围见验收记录；目标态各项单独验收）
-> 更新日期：2026-10-29
+> 更新日期：2026-11-17
 > 负责人：Mirage 维护者
 > 工作项：M9-23/24、M9-25～33；决策：[DEC-121](../decisions/DEC-121-three-tier-perception-delivery.md)
 > 前序：DEC-118 显著性门控；DEC-120 时间拼图
@@ -373,8 +373,8 @@ until=content_ready，供已声明自动内容任务等待新证据。原event�
 不新建任务/定时器/队列或模型请求。timeout必须到预算边界，允许底层毫秒取整
 最多1ms差异，明显提前/无进展返回有明确诊断，避免忙重试。
 
-PerceptionEvent新增默认false的temporal_keyframe，仅现有两条媒体关键帧分支
-设置；原journal保留，事件JSON仅true时发出，普通事件批次以此为屏障。只合并
+PerceptionEvent新增默认false的temporal_keyframe，首增量由两条媒体关键帧分支
+设置（DEC-152 后也用于明确的 visual_sample）；原journal保留，事件JSON仅true时发出，普通事件批次以此为屏障。只合并
 同源、有限正几何、无对象身份、非confirmed的有效媒体视觉事件，不从text推断。
 可见非媒体/未知事件优先于就绪判定；来源代际、gap、注意失效、失败、取消明确
 退出。原feed注意过滤仍适用；已被显式策略延后的事件在下一feed唤醒或期限后
@@ -401,3 +401,30 @@ AT-SPI 通过 semantic_snapshot 1.1.0 的 subtrees/base_scope 在一个原子快
 1–4处同代子树，共享节点预算，避免逐个展开导致兄弟旧引用失效。成功后仍全面
 退役旧引用；Windows 不支持 scoped 能力时拒绝，未声称完成 Windows 验证。
 [调用与构建示例](../examples/session-evidence-and-task-purpose.md)和兼容证据说明边界。
+
+
+## 累计运动时间选帧实验（DEC-152，2026-11-17）
+
+分层采样 owner 可显式启用 temporal_motion，直接从已采帧保留历史预览，不等待
+该帧 OCR 完成。使用原 Mirador 相邻 ChangeReport 的变化块占比，large_change、
+motion_integral 和 maximum_gap 补充 bootstrap；不是新增变化算法或语义分类器。
+选择器只保存 epoch/帧号/时刻/饱和累计量（无动态容量、无像素），仅预览真正保留
+后提交水位。源 epoch 未由成功识别建立时不采纳；尺寸、焦点、暂停和失败重置。
+
+独立 journal 入口仅追加无实体、非 confirmed 的 visual_sample 事件与预览，
+temporal_keyframe=true；静态补样不声称发生像素变化。
+不更新对象、OCR 年龄、识别覆盖、媒体状态或上游丢失计数。复用原容量/TTL、
+Topic 通知和消费端注意范围，同帧晚到识别只占一个预览槽。dispatch 另回显
+候选/保留/拒绝计数，拼图 tiles.selection_reason 披露具体原因；不创建模型请求。
+Completed 消费记账和内容范围门禁保持，最大间隔样本也不证明中间完整覆盖。
+
+服务默认 events；motion 仅支持 layered，legacy 模式回退同时关闭该实验。
+阈值和 200ms 采样的受控对照限于本轮证据，不能推广成帧率不变性、字幕召回或
+内容理解正确性。配置与重放见[示例](../examples/temporal-motion-selection.md)，
+验证及保留门禁见[证据](../compatibility/temporal-motion-selection-20261117.md)。
+
+
+2026-11-17 设置补充：原生「桌面工具」提供累计运动选帧开关，共用资源配置的
+vision.get/set、持久化和重启提示。保存值、启动值与可用性分开显示；未保存/失败
+不影响运行中源。CLI 优先、旧服务兼容及不可用模式恢复见 DEC-152 补充与
+[设置验证](../compatibility/temporal-settings-20261117.md)。

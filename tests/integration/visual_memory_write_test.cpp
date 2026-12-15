@@ -176,9 +176,10 @@ struct Harness {
     i::VisualMemoryLimits limits{1024, 8192, 5s, 120s};
     std::shared_ptr<const i::VisualActionEvidence> input;
     bool cancelled = false;
-    explicit Harness(const std::filesystem::path &root, std::size_t capacity = 2)
-        : artifacts(root / "artifacts", 1u << 20), events(root / "events", 64), a(artifacts),
-          e(events) {
+    explicit Harness(const std::filesystem::path &root, std::size_t capacity = 2,
+                     std::uint64_t event_log_limit = 1u << 20)
+        : artifacts(root / "artifacts", 1u << 20, {2u << 20, 128u << 10}),
+          events(root / "events", 64, event_log_limit), a(artifacts), e(events) {
         mira::SqliteMemoryStoreOptions options;
         options.path = root / "memory.db";
         sqlite = take(mira::SqliteMemoryStore::open(executor.value, options, &artifacts));
@@ -348,7 +349,7 @@ void capacity_and_drain() {
     MIRAGE_CHECK(f.supervisor->stats().rejected_closed == 1);
 }
 
-void durable_sources_and_capacity_gap() {
+void durable_sources_and_local_capacity() {
     TempDirectory dir;
     mira::MemoryId id;
     mira::MemoryScope scope;
@@ -361,6 +362,7 @@ void durable_sources_and_capacity_gap() {
         context = f.ctx;
         receipt = take(f.submit().get());
         MIRAGE_CHECK(receipt.provenance.achieved != mira::Durability::Buffered);
+        MIRAGE_CHECK(take(f.events.log_bytes()) > 0);
         const auto events =
             take(f.events.read({context.session, receipt.provenance.session_sequence - 1, 1}));
         MIRAGE_CHECK(events.events.size() == 1 && events.events[0].event_id == f.input->provenance);
@@ -375,6 +377,8 @@ void durable_sources_and_capacity_gap() {
         if (!record)
             throw std::runtime_error("durable visual memory missing");
         take(i::review_visual_memory(*record, f.artifacts, f.limits, context));
+        MIRAGE_CHECK(take(f.artifacts.inspect_commit(receipt.artifact)) ==
+                     mira::FileArtifactCommitState::Committed);
         const auto source =
             take(f.events.read({context.session, receipt.provenance.session_sequence - 1, 1}));
         MIRAGE_CHECK(source.events.size() == 1 &&
@@ -382,40 +386,51 @@ void durable_sources_and_capacity_gap() {
         MIRAGE_CHECK(source.events[0].timestamp_origin ==
                      mira::EventTimestampOrigin::PersistedWall);
     }
-    // MIRA-20261112-001: measure only an owned fixture tree through filesystem APIs.
-    // A one-byte payload cap does not bound retained metadata after repeated erase.
+    // MIRA-20261112-001: verify that repeated erasure exhausts the directory
+    // budget even when each payload fits the one-byte live-body quota.
     const auto root = dir.path / "capacity-probe";
-    mira::FileArtifactStore artifacts(root, 1);
-    const auto occupied = [&] {
-        std::uintmax_t bytes = 0;
-        for (const auto &entry : std::filesystem::recursive_directory_iterator(root))
-            if (entry.is_regular_file())
-                bytes += entry.file_size();
-        return bytes;
-    };
-    std::uintmax_t midpoint = 0;
-    for (unsigned n = 0; n < 16; ++n) {
-        mira::ArtifactWriteSpec spec;
-        spec.max_bytes = 1;
-        auto writer = take(artifacts.begin(spec));
-        MIRAGE_CHECK(writer.write(std::vector{static_cast<std::byte>(n)}));
-        const auto committed = take(artifacts.commit(writer));
-        MIRAGE_CHECK(artifacts.erase({committed.id, "private capacity probe"}));
-        MIRAGE_CHECK(!artifacts.open(committed));
-        if (n == 7)
-            midpoint = occupied();
+    const mira::FileArtifactDirectoryBudget budget{768, 128};
+    mira::ArtifactDescriptor erased;
+    {
+        mira::FileArtifactStore artifacts(root, 1, budget);
+        bool refused = false;
+        for (unsigned n = 0; n < 16; ++n) {
+            auto writer = take(artifacts.begin({}));
+            MIRAGE_CHECK(writer.write(std::vector{static_cast<std::byte>(n)}));
+            const auto planned = take(artifacts.planned_descriptor(writer));
+            const auto committed = artifacts.commit(writer);
+            if (!committed) {
+                MIRAGE_CHECK(committed.error().code == mira::ErrorCode::ResourceExhausted);
+                MIRAGE_CHECK(take(artifacts.inspect_commit(planned)) ==
+                             mira::FileArtifactCommitState::Missing);
+                refused = true;
+                break;
+            }
+            erased = committed.value();
+            MIRAGE_CHECK(artifacts.erase({erased.id, "private capacity probe"}));
+            MIRAGE_CHECK(take(artifacts.directory_capacity()).file_bytes <= budget.limit_bytes);
+        }
+        MIRAGE_CHECK(refused && !erased.id.is_nil());
     }
-    const auto final_bytes = occupied();
-    MIRAGE_CHECK(midpoint > 1 && final_bytes > midpoint);
-    std::cout << "Pinned artifact capacity probe: payload cap=1 byte; after 8 erasures=" << midpoint
-              << "; after 16 erasures=" << final_bytes << " bytes\n";
+    mira::FileArtifactStore reopened(root, 1, budget);
+    MIRAGE_CHECK(take(reopened.inspect_commit(erased)) == mira::FileArtifactCommitState::Erased);
+    MIRAGE_CHECK(!reopened.open(erased));
+    {
+        Harness constrained(dir.path / "event-capacity-probe", 2, 1);
+        const auto written = constrained.submit().get();
+        MIRAGE_CHECK(!written && written.error().code == mira::ErrorCode::ResourceExhausted);
+        MIRAGE_CHECK(take(constrained.events.log_bytes()) == 0);
+        MIRAGE_CHECK(!constrained.events.read_only());
+        MIRAGE_CHECK(constrained.a.commits == 1 && constrained.a.erases == 0);
+        MIRAGE_CHECK(constrained.memory->applies == 0);
+    }
 }
 } // namespace
 int main() {
     try {
         writes_and_faults();
         capacity_and_drain();
-        durable_sources_and_capacity_gap();
+        durable_sources_and_local_capacity();
     } catch (const std::exception &e) {
         std::cerr << e.what() << '\n';
         return 1;

@@ -219,12 +219,13 @@ void scenario(kairo::Executor &executor, const std::string &mode) {
     });
     i::ModelLayer layer(executor, config(), &provider, tools);
     const auto ctx = context();
-    const auto result = executor
-                            .submit_auto([&] {
-                                return layer.complete_harness_turn("", "verify business", ctx, "",
-                                                                   true, {}, {}, cancel);
-                            })
-                            .get();
+    const auto result =
+        executor
+            .submit_auto([&] {
+                return layer.complete_turn(mirage::integration::DesktopAccess::Full,
+                                           "verify business", ctx, "", {}, {}, cancel);
+            })
+            .get();
     const bool passed = mode == "good" || mode == "delayed" || mode == "visual_good" ||
                         mode == "rejected_then_corrected" || mode == "rejected_then_answer" ||
                         mode == "foreign" || mode == "execution_only_observed";
@@ -402,12 +403,13 @@ void application_scenario(kairo::Executor &executor, const std::string &mode) {
     i::ModelLayer layer(executor, config(), &provider, tools);
     auto ctx = context();
     ctx.deadline = std::chrono::steady_clock::now() + std::chrono::seconds(20);
-    auto result = executor
-                      .submit_auto([&] {
-                          return layer.complete_harness_turn("", "open the fixture page", ctx, "",
-                                                             true, {}, {}, cancel);
-                      })
-                      .get();
+    auto result =
+        executor
+            .submit_auto([&] {
+                return layer.complete_turn(mirage::integration::DesktopAccess::Full,
+                                           "open the fixture page", ctx, "", {}, {}, cancel);
+            })
+            .get();
     const bool success = mode == "good" || mode == "running" || mode == "launch" ||
                          mode == "interleaved" || mode == "delayed_candidate" ||
                          mode == "gate_delayed" || mode == "uncertain";
@@ -1010,12 +1012,13 @@ void ocr_turn_scenario(kairo::Executor &executor, const std::string &mode) {
     i::ModelLayer layer(executor, config(), &provider, tools);
     const auto ctx = context();
     mirage::desktop::CancelToken cancel;
-    const auto result = executor
-                            .submit_auto([&] {
-                                return layer.complete_harness_turn("", "read the desktop", ctx, "",
-                                                                   true, {}, {}, cancel);
-                            })
-                            .get();
+    const auto result =
+        executor
+            .submit_auto([&] {
+                return layer.complete_turn(mirage::integration::DesktopAccess::Full,
+                                           "read the desktop", ctx, "", {}, {}, cancel);
+            })
+            .get();
     const bool passed = mode == "ocr_fail_then_list" || mode == "ocr_rejection_then_list";
     if (result.ok != passed)
         std::cerr << "ocr " << mode << ": " << result.error << '\n';
@@ -1374,8 +1377,10 @@ void real_tasks(kairo::Executor &executor) {
         });
         i::ModelLayer layer(executor, config(), &provider, tools);
         const auto ctx = context();
-        auto work = executor.submit_auto(
-            [&] { return layer.complete_harness_turn("", "local X11 business task", ctx); });
+        auto work = executor.submit_auto([&] {
+            return layer.complete_turn(mirage::integration::DesktopAccess::Full,
+                                       "local X11 business task", ctx);
+        });
         while (work.wait_for(std::chrono::milliseconds{0}) != std::future_status::ready) {
             if (!XPending(display)) {
                 (void)::poll(nullptr, 0, 1);
