@@ -28,10 +28,27 @@ int main() {
     mirage::integration::DesktopToolContext tool_context;
     tool_context.environment = schema_env;
     tool_context.actions = actions;
-    tool_context.gate = [](const auto &, const auto &, const auto &) { return true; };
-    mira::BuiltinToolRegistry schema_registry;
-    mirage::integration::DesktopAtomToolset::register_harness_tools(schema_registry, tool_context,
-                                                                    true, {}, {});
+    int gate_calls = 0;
+    tool_context.gate = [&](const auto &, const auto &, const auto &) {
+        ++gate_calls;
+        return true;
+    };
+    using Atoms = mirage::integration::DesktopAtomToolset;
+    auto schema_registry_view =
+        Atoms::harness_view(Atoms::harness_catalog(tool_context, {}, {}), true);
+    const auto next_turn = Atoms::harness_catalog(tool_context, {}, {});
+    auto read_only = Atoms::harness_view(next_turn, false);
+    auto next_full = Atoms::harness_view(next_turn, true);
+    const auto visible = read_only->exposed_tools();
+    MIRAGE_CHECK(visible.size() == 4);
+    for (const auto &tool : visible) {
+        const auto all = schema_registry_view->exposed_tools();
+        const auto entry =
+            std::ranges::find(all, tool.wire_name, &mira::ExposedToolSpec::wire_name);
+        MIRAGE_CHECK(!tool.has_side_effects && entry != all.end() &&
+                     tool.tool_id == entry->tool_id && tool.spec_digest == entry->spec_digest);
+    }
+    auto &schema_registry = *schema_registry_view;
     MIRAGE_CHECK(schema_registry.size() == 10);
     std::ifstream golden_file(MIRAGE_ACTION_SCHEMA_GOLDEN);
     const auto golden =
@@ -53,7 +70,8 @@ int main() {
     auto context = mira::make_control_context();
     context.session = mira::SessionId::generate();
     const auto execute = [&](const std::string &name, const mira::JsonValue &args,
-                             const mira::OperationContext &ctx) {
+                             const mira::OperationContext &ctx,
+                             mira::BuiltinToolRegistry *target = nullptr) {
         const auto tools = schema_registry.exposed_tools();
         const auto spec = std::find_if(tools.begin(), tools.end(),
                                        [&](const auto &tool) { return tool.wire_name == name; });
@@ -66,7 +84,7 @@ int main() {
         call.has_side_effects = spec->has_side_effects;
         call.arguments = args;
         call.arguments_digest = mira::canonical_json_digest(args);
-        return schema_registry.execute(call, ctx);
+        return (target ? *target : schema_registry).execute(call, ctx);
     };
     const auto front =
         execute("desktop.window.front", mira::JsonValue{mira::JsonValue::Object{}}, context);
@@ -76,6 +94,15 @@ int main() {
     fields.emplace_back("observation_scope", *front.value().result.find("observation_scope"));
     fields.emplace_back("environment_epoch", *front.value().result.find("environment_epoch"));
     args = mira::JsonValue{fields};
+    // A proposal with a valid full-access identity cannot cross a grant or turn boundary.
+    const auto denied = execute("desktop.input.type_text", args, context, read_only.get());
+    MIRAGE_CHECK(denied && denied.value().failed &&
+                 denied.value().safe_error_summary == "tool permission denied");
+    const auto previous_turn = execute("desktop.input.type_text", args, context, next_full.get());
+    MIRAGE_CHECK(previous_turn && previous_turn.value().failed &&
+                 previous_turn.value().safe_error_summary.find("stale_observation") !=
+                     std::string::npos);
+    MIRAGE_CHECK(gate_calls == 0 && schema_env->input_log.empty());
     auto foreign = context;
     foreign.session = mira::SessionId::generate();
     const auto wrong_session = execute("desktop.input.type_text", args, foreign);

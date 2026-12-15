@@ -12,7 +12,7 @@
 按 [DEC-161](../decisions/DEC-161-host-tool-catalog.md) 联验 Mira M40。
 
 - [x] 文件和进程工具使用受信任的模块目录，验证权限、取消、身份和实际文件操作。
-- [ ] M15-29a 会话桌面原子和基础工具共同准入，验证观察身份、只读拒绝、动作及平台验证。
+- [x] M15-29a 会话桌面原子和基础工具共同准入，验证观察身份、只读拒绝、动作及平台验证。
 - [ ] 桌面原子动作、观察和验证接入受管入口，复核授权和观察生命周期。
 
 2026-12-15，Linux Debug，Mira `77e9e7a`。`basic_agent_toolset_test`、`desktop_image_supply_test` 和状态隔离夹具共 4/4 通过。
@@ -33,6 +33,9 @@ Linux Debug 不含 native frontend。首轮 138/139，私有总线激活了系�
 模型工具上限分别为 64、10、4 时，受管入口均读取临时文件并记录会话观察，每档重投后平台读取仍为一次。初验时 7 个内建工具超出 4 槽预算，Mira 将内建工具也纳入按需发现后通过。
 在私有 HOME、XDG 目录、Xvfb、Openbox 和 D-Bus 下全量 140/140 通过。重跑上述真实服务脚本，回环模型在三种权限下均完整收到 19 页长文，重启恢复、只读访问和写入拒绝通过。
 本次小预算验证使用受管入口集成测试。生产 ModelLayer 迁移及桌面动作、观察和验证仍由 Mirage 维护者在 M15-29 接线后补验，Windows 与 native frontend 待对应构建环境验证。
+
+2026-12-15，M15-29a。Linux Debug 在上述私有桌面下运行 `harness_desktop_tools_test`、`desktop_action_policy_test`、`action_contract_test`、`post_action_verification_test`、`input_method_state_fixture_test`、`basic_agent_toolset_test`、`managed_desktop_tools_test` 和两个隔离夹具，9/9 通过。
+首轮旧断言要求每轮首个工具随机换 ID。改为按名检查 `desktop.window.front` 跨轮的身份和规格摘要，另验证同任务新一轮拒绝旧观察、只读视图拒绝完整权限的文本输入提案，两次均未进入平台授权和输入。复测动作验证、语义树、取消和失败处理。工作流编辑器的独立参数契约保持不变。
 
 ## M15-28 感知归属迁移
 

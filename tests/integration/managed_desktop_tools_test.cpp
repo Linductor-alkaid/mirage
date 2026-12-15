@@ -4,6 +4,7 @@
 #include "../support/test.hpp"
 
 #include <mirage/integration/basic_agent_toolset.hpp>
+#include <mirage/integration/desktop_atom_toolset.hpp>
 #include <mirage/integration/mira_environment_binding.hpp>
 #include <mirage/platform/linux/linux_desktop_environment.hpp>
 
@@ -106,9 +107,9 @@ void exercise(kairo::Executor &executor, std::size_t slots) {
         return true;
     };
     integration::BasicToolSessionState session;
-    const auto catalog = integration::basic_agent_tool_catalog(
-        desktop, session, desktop.basic_tools, mirage::desktop::CancelToken{},
-        [](const auto &, BuiltinToolHandler handler) { return handler; });
+    auto basic = integration::basic_agent_tool_module(desktop, session, {}, {});
+    const auto catalog =
+        integration::DesktopAtomToolset::harness_catalog(desktop, {}, {}, std::move(basic));
     PrincipalContext principal;
     principal.tenant_id = TenantId::generate();
     principal.user_id = UserId::generate();

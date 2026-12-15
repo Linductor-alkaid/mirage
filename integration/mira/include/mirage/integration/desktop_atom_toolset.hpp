@@ -1,6 +1,6 @@
 #pragma once
 
-#include <mira/tool_executor.hpp>
+#include <mira/tool_catalog.hpp>
 
 #include <mirage/desktop/desktop_environment.hpp>
 #include <mirage/desktop/overlay_surface.hpp>
@@ -62,18 +62,17 @@ class DesktopAtomToolset final {
     /// the external context supplies the running vision and complete action path.
     static std::shared_ptr<DesktopAtomToolset> build(const DesktopToolContext &desktop);
 
-    using Decorator =
-        std::function<mira::BuiltinToolHandler(const std::string &, mira::BuiltinToolHandler)>;
+    using Decorator = mirage::integration::Decorator;
 
-    /// M7-02: fresh per-turn registry; four observation atoms and, when
-    /// allowed, scoped window activation, semantic click and complete key/text
-    /// into an explicit focused window. Input providers must opt in to cleanup.
-    /// No process, filesystem, clipboard, raw pointer or held-key tools.
-    /// Registration failure throws; callers settle it as a failed turn.
-    static void register_harness_tools(mira::BuiltinToolRegistry &registry,
-                                       const DesktopToolContext &desktop, bool allow_mutations,
-                                       const mirage::desktop::CancelToken &cancel,
-                                       const Decorator &decorate);
+    /// DEC-161. Admit all available conversation atoms and the optional file/process
+    /// module together. The catalog and its views borrow this serialized turn's
+    /// providers and verification state. An empty environment returns null if there
+    /// are no basic tools either. Admission or projection errors fail the turn.
+    [[nodiscard]] static std::shared_ptr<const mira::ToolCatalog>
+    harness_catalog(const DesktopToolContext &desktop, const mirage::desktop::CancelToken &cancel,
+                    const Decorator &decorate, mira::HostToolModule basic = {});
+    [[nodiscard]] static std::shared_ptr<mira::BuiltinToolRegistry>
+    harness_view(const std::shared_ptr<const mira::ToolCatalog> &catalog, bool full_access);
 
     ~DesktopAtomToolset();
     DesktopAtomToolset(const DesktopAtomToolset &) = delete;

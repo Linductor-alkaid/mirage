@@ -980,14 +980,14 @@ DialogCompletion ModelLayer::complete_turn(
             return result;
         };
     };
-    auto registry =
-        desktop_allowed && turn_desktop.basic_tools.enabled
-            ? basic_agent_tool_view(turn_desktop, impl_->basic_state(session_key),
-                                    turn_desktop.basic_tools, cancel, decorate, tools_allowed)
-            : std::make_shared<mira::BuiltinToolRegistry>();
+    mira::HostToolModule basic;
+    if (desktop_allowed && turn_desktop.basic_tools.enabled)
+        basic = basic_agent_tool_module(turn_desktop, impl_->basic_state(session_key), cancel,
+                                        decorate);
+    auto catalog =
+        DesktopAtomToolset::harness_catalog(turn_desktop, cancel, decorate, std::move(basic));
+    auto registry = DesktopAtomToolset::harness_view(catalog, tools_allowed);
     if (desktop_allowed) {
-        DesktopAtomToolset::register_harness_tools(*registry, turn_desktop, tools_allowed, cancel,
-                                                   decorate);
         detail::register_ocr_tool(*registry, turn_desktop, cancel, decorate);
         if (tools_allowed)
             controlled_input.register_tools(*registry, decorate);

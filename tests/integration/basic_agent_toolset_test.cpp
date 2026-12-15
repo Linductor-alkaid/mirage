@@ -13,6 +13,7 @@
 
 #include <mirage/integration/basic_agent_toolset.hpp>
 #include <mirage/integration/basic_output_retention.hpp>
+#include <mirage/integration/desktop_atom_toolset.hpp>
 #include <mirage/integration/desktop_tool_context.hpp>
 
 #include <mirage/runtime/basic_output_store.hpp>
@@ -213,8 +214,13 @@ linux_env(const std::vector<std::filesystem::path> &read_roots,
 
 // --- registration honesty ---------------------------------------------------------
 
-integration::Decorator identity_decorator() {
-    return [](const std::string &, mira::BuiltinToolHandler handler) { return handler; };
+auto basic_view(const integration::DesktopToolContext &desktop,
+                integration::BasicToolSessionState &session, bool full_access,
+                const desktop::CancelToken &cancel = {}) {
+    auto module = integration::basic_agent_tool_module(desktop, session, cancel, {});
+    auto catalog =
+        integration::DesktopAtomToolset::harness_catalog({}, cancel, {}, std::move(module));
+    return integration::DesktopAtomToolset::harness_view(catalog, full_access);
 }
 
 void scenario_disabled_group_registers_nothing(const std::filesystem::path &root) {
@@ -224,9 +230,7 @@ void scenario_disabled_group_registers_nothing(const std::filesystem::path &root
     context.basic_tools = enabled_options(root);
     context.basic_tools.enabled = false; // the product default
     integration::BasicToolSessionState session;
-    auto registry_view = integration::basic_agent_tool_view(
-        context, session, context.basic_tools, mirage::desktop::CancelToken{}, identity_decorator(),
-        /*full_access=*/true);
+    auto registry_view = basic_view(context, session, true);
     auto &registry = *registry_view;
     MIRAGE_CHECK(registry.size() == 0);
     MIRAGE_CHECK(registry.exposed_tools().empty());
@@ -244,9 +248,7 @@ void scenario_provider_without_capabilities_registers_nothing() {
         fake_storage.get(), [](desktop::DesktopEnvironment *) {});
     context.basic_tools = enabled_options("/tmp");
     integration::BasicToolSessionState session;
-    auto registry_view = integration::basic_agent_tool_view(
-        context, session, context.basic_tools, mirage::desktop::CancelToken{}, identity_decorator(),
-        /*full_access=*/true);
+    auto registry_view = basic_view(context, session, true);
     auto &registry = *registry_view;
     MIRAGE_CHECK(registry.size() == 0);
     MIRAGE_CHECK(registry.exposed_tools().empty());
@@ -260,9 +262,7 @@ void scenario_read_only_environment_registers_read_only(const std::filesystem::p
     auto context = recording_context(environment, auth);
     context.basic_tools = enabled_options(root, /*exec_enabled=*/true);
     integration::BasicToolSessionState session;
-    auto registry_view = integration::basic_agent_tool_view(
-        context, session, context.basic_tools, mirage::desktop::CancelToken{}, identity_decorator(),
-        /*full_access=*/true);
+    auto registry_view = basic_view(context, session, true);
     auto &registry = *registry_view;
     const auto tools = registry.exposed_tools();
     MIRAGE_CHECK(tools.size() == 2);
@@ -277,10 +277,7 @@ void scenario_read_only_environment_registers_read_only(const std::filesystem::p
     // exec has a second enablement switch and needs a workspace.
     context.basic_tools.exec_enabled = false;
     integration::BasicToolSessionState session_two;
-    auto without_exec_view =
-        integration::basic_agent_tool_view(context, session_two, context.basic_tools,
-                                           mirage::desktop::CancelToken{}, identity_decorator(),
-                                           /*full_access=*/true);
+    auto without_exec_view = basic_view(context, session_two, true);
     auto &without_exec = *without_exec_view;
     MIRAGE_CHECK(without_exec.size() == 1);
     MIRAGE_CHECK(exposed_contains(without_exec, "read"));
@@ -289,9 +286,7 @@ void scenario_read_only_environment_registers_read_only(const std::filesystem::p
     context.basic_tools.exec_enabled = true;
     context.basic_tools.workspace.clear();
     integration::BasicToolSessionState session_three;
-    auto without_workspace_view = integration::basic_agent_tool_view(
-        context, session_three, context.basic_tools, mirage::desktop::CancelToken{},
-        identity_decorator(), /*full_access=*/true);
+    auto without_workspace_view = basic_view(context, session_three, true);
     auto &without_workspace = *without_workspace_view;
     MIRAGE_CHECK(without_workspace.size() == 1);
     MIRAGE_CHECK(!exposed_contains(without_workspace, "exec"));
@@ -303,9 +298,7 @@ void scenario_full_environment_registers_four_tools(const std::filesystem::path 
     auto context = recording_context(environment, auth);
     context.basic_tools = enabled_options(root);
     integration::BasicToolSessionState session;
-    auto registry_view = integration::basic_agent_tool_view(
-        context, session, context.basic_tools, mirage::desktop::CancelToken{}, identity_decorator(),
-        /*full_access=*/true);
+    auto registry_view = basic_view(context, session, true);
     auto &registry = *registry_view;
     MIRAGE_CHECK(registry.size() == 4);
     const auto tools = registry.exposed_tools();
@@ -319,9 +312,7 @@ void scenario_full_environment_registers_four_tools(const std::filesystem::path 
         MIRAGE_CHECK(!tool.description.empty());
         MIRAGE_CHECK(tool.has_side_effects == (tool.wire_name != "read"));
     }
-    const auto restricted = integration::basic_agent_tool_view(
-        context, session, context.basic_tools, mirage::desktop::CancelToken{}, identity_decorator(),
-        false);
+    const auto restricted = basic_view(context, session, false);
     const auto visible = restricted->exposed_tools();
     MIRAGE_CHECK(visible.size() == 1);
     MIRAGE_CHECK(visible.front().wire_name == "read");
@@ -357,9 +348,7 @@ void scenario_read_paths_and_facts(const std::filesystem::path &root) {
     auto context = recording_context(environment, auth);
     context.basic_tools = enabled_options(root);
     integration::BasicToolSessionState session;
-    auto registry_view = integration::basic_agent_tool_view(
-        context, session, context.basic_tools, mirage::desktop::CancelToken{}, identity_decorator(),
-        /*full_access=*/true);
+    auto registry_view = basic_view(context, session, true);
     auto &registry = *registry_view;
 
     const auto path = root / "notes.txt";
@@ -432,9 +421,7 @@ void scenario_read_requires_workspace_for_relative_paths(const std::filesystem::
     context.basic_tools = enabled_options(root);
     context.basic_tools.workspace.clear(); // no workspace: no relative paths, no exec
     integration::BasicToolSessionState session;
-    auto registry_view = integration::basic_agent_tool_view(
-        context, session, context.basic_tools, mirage::desktop::CancelToken{}, identity_decorator(),
-        /*full_access=*/true);
+    auto registry_view = basic_view(context, session, true);
     auto &registry = *registry_view;
 
     const auto relative = run_tool(registry, "read", arguments({{"path", JsonValue{"notes.txt"}}}),
@@ -461,9 +448,7 @@ void scenario_write_not_observed_discipline(const std::filesystem::path &root) {
     auto context = recording_context(environment, auth);
     context.basic_tools = enabled_options(root);
     integration::BasicToolSessionState session;
-    auto registry_view = integration::basic_agent_tool_view(
-        context, session, context.basic_tools, mirage::desktop::CancelToken{}, identity_decorator(),
-        /*full_access=*/true);
+    auto registry_view = basic_view(context, session, true);
     auto &registry = *registry_view;
 
     const auto path = root / "existing.txt";
@@ -525,9 +510,7 @@ void scenario_edit_requires_prior_read(const std::filesystem::path &root) {
     auto context = recording_context(environment, auth);
     context.basic_tools = enabled_options(root);
     integration::BasicToolSessionState session;
-    auto registry_view = integration::basic_agent_tool_view(
-        context, session, context.basic_tools, mirage::desktop::CancelToken{}, identity_decorator(),
-        /*full_access=*/true);
+    auto registry_view = basic_view(context, session, true);
     auto &registry = *registry_view;
 
     const auto path = root / "code.txt";
@@ -572,9 +555,7 @@ void scenario_denied_gate_zero_side_effects(const std::filesystem::path &root) {
     auto context = recording_context(environment, auth);
     context.basic_tools = enabled_options(root);
     integration::BasicToolSessionState session;
-    auto registry_view = integration::basic_agent_tool_view(
-        context, session, context.basic_tools, mirage::desktop::CancelToken{}, identity_decorator(),
-        /*full_access=*/true);
+    auto registry_view = basic_view(context, session, true);
     auto &registry = *registry_view;
 
     const auto path = root / "guarded.txt";
@@ -629,9 +610,7 @@ void scenario_null_gate_denies_everything(const std::filesystem::path &root) {
     context.environment = linux_env({root}, {root});
     context.basic_tools = enabled_options(root);
     integration::BasicToolSessionState session;
-    auto registry_view = integration::basic_agent_tool_view(
-        context, session, context.basic_tools, mirage::desktop::CancelToken{}, identity_decorator(),
-        /*full_access=*/true);
+    auto registry_view = basic_view(context, session, true);
     auto &registry = *registry_view;
 
     const auto path = root / "gateless.txt";
@@ -665,9 +644,7 @@ void scenario_exec_tool_facts(const std::filesystem::path &root) {
     auto context = recording_context(environment, auth);
     context.basic_tools = enabled_options(root);
     integration::BasicToolSessionState session;
-    auto registry_view = integration::basic_agent_tool_view(
-        context, session, context.basic_tools, mirage::desktop::CancelToken{}, identity_decorator(),
-        /*full_access=*/true);
+    auto registry_view = basic_view(context, session, true);
     auto &registry = *registry_view;
 
     // pwd proves the workspace anchoring; the result carries the full fact
@@ -738,9 +715,7 @@ void scenario_exec_tool_facts(const std::filesystem::path &root) {
     // Preview truncation reports the fact.
     context.basic_tools.exec_preview_bytes = 4;
     integration::BasicToolSessionState tight_session;
-    auto tight_registry_view = integration::basic_agent_tool_view(
-        context, tight_session, context.basic_tools, mirage::desktop::CancelToken{},
-        identity_decorator(), /*full_access=*/true);
+    auto tight_registry_view = basic_view(context, tight_session, true);
     auto &tight_registry = *tight_registry_view;
     const auto truncated =
         run_tool(tight_registry, "exec", arguments({{"command", JsonValue{"printf ABCDEFGHIJ"}}}),
@@ -844,8 +819,7 @@ void scenario_pre_cancelled_token_refuses_all_tools(const std::filesystem::path 
     context.basic_tools = enabled_options(root);
     integration::BasicToolSessionState session;
     desktop::CancelToken cancel;
-    auto registry_view = integration::basic_agent_tool_view(
-        context, session, context.basic_tools, cancel, identity_decorator(), /*full_access=*/true);
+    auto registry_view = basic_view(context, session, true, cancel);
     auto &registry = *registry_view;
 
     spew(root / "target.txt", "stable\n");
@@ -887,8 +861,7 @@ void scenario_exec_midrun_cancel_returns_bounded_with_output(const std::filesyst
     context.basic_tools = enabled_options(root);
     integration::BasicToolSessionState session;
     desktop::CancelToken cancel;
-    auto registry_view = integration::basic_agent_tool_view(
-        context, session, context.basic_tools, cancel, identity_decorator(), /*full_access=*/true);
+    auto registry_view = basic_view(context, session, true, cancel);
     auto &registry = *registry_view;
     const mira::SessionId session_id = mira::SessionId::generate();
 
@@ -928,9 +901,7 @@ void scenario_access_mode_gates_state_changing_tools(const std::filesystem::path
     // Full access turn: all four tools register.
     {
         integration::BasicToolSessionState session;
-        auto registry_view = integration::basic_agent_tool_view(
-            context, session, context.basic_tools, mirage::desktop::CancelToken{},
-            identity_decorator(), /*full_access=*/true);
+        auto registry_view = basic_view(context, session, true);
         auto &registry = *registry_view;
         MIRAGE_CHECK(registry.size() == 4);
         MIRAGE_CHECK(exposed_contains(registry, "read"));
@@ -943,9 +914,7 @@ void scenario_access_mode_gates_state_changing_tools(const std::filesystem::path
     // workspace would all permit them.
     {
         integration::BasicToolSessionState session;
-        auto registry_view = integration::basic_agent_tool_view(
-            context, session, context.basic_tools, mirage::desktop::CancelToken{},
-            identity_decorator(), /*full_access=*/false);
+        auto registry_view = basic_view(context, session, false);
         auto &registry = *registry_view;
         MIRAGE_CHECK(registry.exposed_tools().size() == 1);
         MIRAGE_CHECK(exposed_contains(registry, "read"));
@@ -961,9 +930,7 @@ void scenario_access_mode_gates_state_changing_tools(const std::filesystem::path
     read_only_context.basic_tools = enabled_options(root);
     {
         integration::BasicToolSessionState session;
-        auto registry_view = integration::basic_agent_tool_view(
-            read_only_context, session, read_only_context.basic_tools,
-            mirage::desktop::CancelToken{}, identity_decorator(), /*full_access=*/false);
+        auto registry_view = basic_view(read_only_context, session, false);
         auto &registry = *registry_view;
         MIRAGE_CHECK(registry.exposed_tools().size() == 1);
         MIRAGE_CHECK(exposed_contains(registry, "read"));
@@ -1068,9 +1035,7 @@ void scenario_exec_retention_and_output_ref_read(const std::filesystem::path &ro
     context.output_retention = &store;
     context.basic_tools = enabled_options(root);
     integration::BasicToolSessionState session;
-    auto registry_view = integration::basic_agent_tool_view(
-        context, session, context.basic_tools, mirage::desktop::CancelToken{}, identity_decorator(),
-        /*full_access=*/true);
+    auto registry_view = basic_view(context, session, true);
     auto &registry = *registry_view;
     const mira::SessionId session_id = mira::SessionId::generate();
 
@@ -1157,9 +1122,7 @@ void scenario_exec_retention_and_output_ref_read(const std::filesystem::path &ro
     MIRAGE_CHECK(stranger.safe_error_summary.find("output_expired") != std::string::npos);
 
     context.basic_tools.exec_preview_bytes = 4;
-    auto small_preview_view = integration::basic_agent_tool_view(
-        context, session, context.basic_tools, mirage::desktop::CancelToken{}, identity_decorator(),
-        /*full_access=*/true);
+    auto small_preview_view = basic_view(context, session, true);
     auto &small_preview = *small_preview_view;
     const auto unicode =
         run_tool_as(small_preview, "exec", arguments({{"command", JsonValue{"printf '中文测试'"}}}),
@@ -1190,9 +1153,7 @@ void scenario_exec_retention_refusal_spawns_nothing(const std::filesystem::path 
     context.output_retention = &store;
     context.basic_tools = enabled_options(root);
     integration::BasicToolSessionState session;
-    auto registry_view = integration::basic_agent_tool_view(
-        context, session, context.basic_tools, mirage::desktop::CancelToken{}, identity_decorator(),
-        /*full_access=*/true);
+    auto registry_view = basic_view(context, session, true);
     auto &registry = *registry_view;
     const mira::SessionId session_id = mira::SessionId::generate();
 
@@ -1224,9 +1185,7 @@ void scenario_read_path_output_ref_mutual_exclusion(const std::filesystem::path 
     context.output_retention = &store;
     context.basic_tools = enabled_options(root);
     integration::BasicToolSessionState session;
-    auto registry_view = integration::basic_agent_tool_view(
-        context, session, context.basic_tools, mirage::desktop::CancelToken{}, identity_decorator(),
-        /*full_access=*/true);
+    auto registry_view = basic_view(context, session, true);
     auto &registry = *registry_view;
 
     const auto both =
@@ -1245,9 +1204,7 @@ void scenario_read_path_output_ref_mutual_exclusion(const std::filesystem::path 
     AuthLog bare_auth;
     auto bare_context = recording_context(bare_environment, bare_auth);
     bare_context.basic_tools = enabled_options(root);
-    auto bare_registry_view = integration::basic_agent_tool_view(
-        bare_context, bare_session, bare_context.basic_tools, mirage::desktop::CancelToken{},
-        identity_decorator(), /*full_access=*/true);
+    auto bare_registry_view = basic_view(bare_context, bare_session, true);
     auto &bare_registry = *bare_registry_view;
     const auto unretained =
         run_tool(bare_registry, "read", arguments({{"output_ref", JsonValue{"cafebabe"}}}),

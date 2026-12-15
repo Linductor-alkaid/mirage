@@ -635,8 +635,15 @@ void layer_scenario(const std::string &scenario) {
                 .get();
         MIRAGE_CHECK(second.ok && second.tool_calls == 9 && desktop->input_log.size() == 6);
         MIRAGE_CHECK(pet_acquired == 8 && pet_released == 8 && !pet_hidden);
-        MIRAGE_CHECK(script->requests[0].tools.front().tool_id !=
-                     script->requests[10].tools.front().tool_id);
+        // DEC-161: the catalog identity survives a new turn, observation scopes do not.
+        const auto wire = mirage::testing::fixture_tool_name("desktop.window.front");
+        const auto &first = script->requests.at(0).tools;
+        const auto &next = script->requests.at(10).tools;
+        const auto previous = std::ranges::find(first, wire, &mira::ExposedToolSpec::wire_name);
+        const auto current = std::ranges::find(next, wire, &mira::ExposedToolSpec::wire_name);
+        MIRAGE_CHECK(previous != first.end() && current != next.end() &&
+                     previous->tool_id == current->tool_id &&
+                     previous->spec_digest == current->spec_digest);
     }
     layer.shutdown();
     owner.shutdown(true);
@@ -2203,22 +2210,26 @@ void preflight_budget_scenario() {
 
 void registration_scenario() {
     auto desktop = environment();
-    mira::BuiltinToolRegistry empty;
-    integration::DesktopAtomToolset::register_harness_tools(empty, {}, true, {}, {});
+    auto empty_view = integration::DesktopAtomToolset::harness_view(
+        integration::DesktopAtomToolset::harness_catalog({}, {}, {}), true);
+    auto &empty = *empty_view;
     MIRAGE_CHECK(empty.size() == 0);
     integration::DesktopToolContext tools;
     tools.environment = desktop;
-    mira::BuiltinToolRegistry no_gate;
-    integration::DesktopAtomToolset::register_harness_tools(no_gate, tools, true, {}, {});
+    auto no_gate_view = integration::DesktopAtomToolset::harness_view(
+        integration::DesktopAtomToolset::harness_catalog(tools, {}, {}), true);
+    auto &no_gate = *no_gate_view;
     MIRAGE_CHECK(no_gate.size() == 4);
     tools.gate = [](const auto &, const auto &, const auto &) { return true; };
-    mira::BuiltinToolRegistry no_owner;
-    integration::DesktopAtomToolset::register_harness_tools(no_owner, tools, true, {}, {});
+    auto no_owner_view = integration::DesktopAtomToolset::harness_view(
+        integration::DesktopAtomToolset::harness_catalog(tools, {}, {}), true);
+    auto &no_owner = *no_owner_view;
     MIRAGE_CHECK(no_owner.size() == 4);
     tools.actions = std::make_shared<mirage::desktop::ActionCoordinator>();
     desktop->application_uri_supported = false;
-    mira::BuiltinToolRegistry unsupported_uri;
-    integration::DesktopAtomToolset::register_harness_tools(unsupported_uri, tools, true, {}, {});
+    auto unsupported_uri_view = integration::DesktopAtomToolset::harness_view(
+        integration::DesktopAtomToolset::harness_catalog(tools, {}, {}), true);
+    auto &unsupported_uri = *unsupported_uri_view;
     const auto exposed = unsupported_uri.exposed_tools();
     MIRAGE_CHECK(std::none_of(exposed.begin(), exposed.end(), [](const auto &tool) {
         return tool.wire_name == "desktop.application.open_uri";
@@ -2237,8 +2248,9 @@ void registration_scenario() {
     };
     tools.environment = std::make_shared<InputProviderOnly>(desktop);
     tools.gate = [](const auto &, const auto &, const auto &) { return true; };
-    mira::BuiltinToolRegistry partial;
-    integration::DesktopAtomToolset::register_harness_tools(partial, tools, true, {}, {});
+    auto partial_view = integration::DesktopAtomToolset::harness_view(
+        integration::DesktopAtomToolset::harness_catalog(tools, {}, {}), true);
+    auto &partial = *partial_view;
     MIRAGE_CHECK(partial.size() == 0);
 }
 

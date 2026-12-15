@@ -1535,13 +1535,19 @@ std::shared_ptr<DesktopAtomToolset> DesktopAtomToolset::build(const DesktopToolC
 
 DesktopAtomToolset::~DesktopAtomToolset() = default;
 
-void DesktopAtomToolset::register_harness_tools(mira::BuiltinToolRegistry &registry,
-                                                const DesktopToolContext &desktop,
-                                                bool allow_mutations,
-                                                const mirage::desktop::CancelToken &cancel,
-                                                const Decorator &decorate) {
+namespace {
+mira::HostToolModule desktop_module(const DesktopToolContext &desktop,
+                                    const mirage::desktop::CancelToken &cancel,
+                                    const Decorator &decorate) {
     if (!desktop.environment)
-        return;
+        return {};
+    mira::HostToolModule source;
+    auto &manifest = source.manifest;
+    manifest.module_id = "mirage.desktop";
+    manifest.version = {1, 0, 0};
+    manifest.origin = mira::ToolModuleOrigin::HostProvided;
+    manifest.signer = "mirage";
+    manifest.resources = {1, mira::kDefaultToolBridgeLimits.max_result_bytes};
     auto observation = std::make_shared<HarnessObservation>();
     auto application_observation = std::make_shared<HarnessObservation>();
     const auto add = [&](AtomRegistration candidate, bool observes = false) {
@@ -1618,10 +1624,17 @@ void DesktopAtomToolset::register_harness_tools(mira::BuiltinToolRegistry &regis
             detail::DesktopActionVerification::configure_policy(candidate.spec);
             candidate.handler = decorate(candidate.spec.wire_name, std::move(candidate.handler));
         }
-        auto result =
-            registry.register_tool(std::move(candidate.spec), std::move(candidate.handler));
-        if (!result)
-            throw std::logic_error("harness desktop registration rejected");
+        auto &spec = candidate.spec;
+        mira::ModuleToolSpec member;
+        member.name = std::move(spec.wire_name);
+        member.version = spec.version;
+        member.description = std::move(spec.description);
+        member.arguments_schema = std::move(spec.parameters_schema);
+        member.result_schema.root = JsonValue{JsonValue::Object{{"type", "object"}}};
+        member.side_effect =
+            spec.has_side_effects ? mira::ActionRisk::R3Sensitive : mira::ActionRisk::R0ReadOnly;
+        source.handlers.emplace(member.name, std::move(candidate.handler));
+        manifest.tools.push_back(std::move(member));
     };
     if (auto *provider = desktop.environment->input_method())
         add(input_method_state(*provider, cancel));
@@ -1632,7 +1645,7 @@ void DesktopAtomToolset::register_harness_tools(mira::BuiltinToolRegistry &regis
     }
     if (auto *application = desktop.environment->application()) {
         add(application_list(*application, cancel), true);
-        if (desktop.actions && allow_mutations && (desktop.gate || desktop.authorize)) {
+        if (desktop.actions && (desktop.gate || desktop.authorize)) {
             add(scoped_application("desktop.application.launch", desktop, application_observation,
                                    cancel));
             if (application->supports_open_uri())
@@ -1642,7 +1655,7 @@ void DesktopAtomToolset::register_harness_tools(mira::BuiltinToolRegistry &regis
     }
     if (auto *accessibility = desktop.environment->accessibility())
         add(accessibility_semantic_snapshot(*accessibility, desktop.overlay, cancel, true), true);
-    if (window && desktop.actions && allow_mutations && (desktop.gate || desktop.authorize)) {
+    if (window && desktop.actions && (desktop.gate || desktop.authorize)) {
         if (window->activation_supported())
             add(scoped_mutation("desktop.window.activate", desktop, observation, cancel));
         if (auto *input = desktop.environment->input();
@@ -1654,6 +1667,54 @@ void DesktopAtomToolset::register_harness_tools(mira::BuiltinToolRegistry &regis
             accessibility && accessibility->scoped_references_supported())
             add(scoped_mutation("desktop.input.click", desktop, observation, cancel));
     }
+    return source;
+}
+} // namespace
+
+std::shared_ptr<const mira::ToolCatalog>
+DesktopAtomToolset::harness_catalog(const DesktopToolContext &desktop,
+                                    const mirage::desktop::CancelToken &cancel,
+                                    const Decorator &decorate, mira::HostToolModule basic) {
+    std::vector<mira::HostToolModule> modules;
+    if (!basic.manifest.tools.empty())
+        modules.push_back(std::move(basic));
+    auto atoms = desktop_module(desktop, cancel, decorate);
+    if (!atoms.manifest.tools.empty())
+        modules.push_back(std::move(atoms));
+    if (modules.empty())
+        return {};
+    mira::ModuleTrustConfig trust;
+    trust.host_provided_allowlist = {"mirage.basic", "mirage.desktop"};
+    auto catalog = mira::ToolCatalog::create(std::move(trust), std::move(modules));
+    if (!catalog)
+        throw std::runtime_error("desktop tool admission failed: " + catalog.error().safe_message);
+    return std::move(catalog).value();
+}
+
+std::shared_ptr<mira::BuiltinToolRegistry>
+DesktopAtomToolset::harness_view(const std::shared_ptr<const mira::ToolCatalog> &catalog,
+                                 bool full_access) {
+    if (!catalog)
+        return std::make_shared<mira::BuiltinToolRegistry>();
+    auto view =
+        catalog->view({}, [full_access](std::string_view module, const mira::ModuleToolSpec &member,
+                                        const JsonValue *) {
+            if (module != "mirage.basic" && module != "mirage.desktop")
+                return false;
+            if (full_access)
+                return true;
+            if (member.side_effect != mira::ActionRisk::R0ReadOnly)
+                return false;
+            const auto &name = member.name;
+            if (module == "mirage.basic")
+                return name == "read";
+            return name == "desktop.input.state" || name == "desktop.window.list" ||
+                   name == "desktop.window.front" || name == "desktop.application.list" ||
+                   name == "desktop.accessibility.semantic_snapshot";
+        });
+    if (!view)
+        throw std::runtime_error("desktop tool projection failed: " + view.error().safe_message);
+    return std::move(view).value();
 }
 
 std::shared_ptr<mira::BuiltinToolRegistry> DesktopAtomToolset::registry() const {

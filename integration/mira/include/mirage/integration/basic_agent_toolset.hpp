@@ -49,8 +49,8 @@ class BasicToolSessionState {
     std::unique_ptr<Impl> impl_;
 };
 
-/// DEC-161: the catalog borrows the session, decorated handlers and desktop
-/// providers. Keep them alive until all views close. Returns null for no tools. `read` needs a
+/// DEC-161: the module borrows the session, decorated handlers and desktop
+/// providers. Keep them alive until all views close. Empty modules are omitted. `read` needs a
 /// windowed-read provider, `write`/`edit` need write/edit capabilities (an
 /// empty write scope reports no capability at all), `exec` needs a process
 /// provider with working-directory support plus an enabled workspace.
@@ -60,20 +60,8 @@ class BasicToolSessionState {
 /// unchanged, so history and replay stay canonical. `cancel` is the
 /// owning turn's cancellation (M10-08): exec tears its process group down
 /// and file commits observe it at their pre-commit points.
-[[nodiscard]] std::shared_ptr<const mira::ToolCatalog>
-basic_agent_tool_catalog(const DesktopToolContext &desktop, BasicToolSessionState &session,
-                         const BasicAgentToolsOptions &options,
-                         const mirage::desktop::CancelToken &cancel, const Decorator &decorate);
-
-/// `full_access` binds the toolset to the session access mode (DEC-080):
-/// `read` is exposed in every agent-capable mode, while the state-changing
-/// `write` / `edit` / `exec` are only exposed when the turn runs with full
-/// access — a read-only session never sees them at all.
-/// Registration failure throws; callers settle it as a failed turn.
-[[nodiscard]] std::shared_ptr<mira::BuiltinToolRegistry>
-basic_agent_tool_view(const DesktopToolContext &desktop, BasicToolSessionState &session,
-                      const BasicAgentToolsOptions &options,
-                      const mirage::desktop::CancelToken &cancel, const Decorator &decorate,
-                      bool full_access);
+[[nodiscard]] mira::HostToolModule
+basic_agent_tool_module(const DesktopToolContext &desktop, BasicToolSessionState &session,
+                        const mirage::desktop::CancelToken &cancel, const Decorator &decorate);
 
 } // namespace mirage::integration

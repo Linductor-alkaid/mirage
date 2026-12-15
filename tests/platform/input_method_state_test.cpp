@@ -120,8 +120,9 @@ int main(int argc, char **argv) {
         desktop.environment = env;
         desktop.actions = std::make_shared<mirage::desktop::ActionCoordinator>();
         const auto epoch = desktop.actions->epoch();
-        mira::BuiltinToolRegistry registry;
-        integration::DesktopAtomToolset::register_harness_tools(registry, desktop, false, {}, {});
+        auto registry_view = integration::DesktopAtomToolset::harness_view(
+            integration::DesktopAtomToolset::harness_catalog(desktop, {}, {}), false);
+        auto &registry = *registry_view;
         auto tools = registry.exposed_tools();
         MIRAGE_CHECK(tools.size() == 1 && tools[0].wire_name == "desktop.input.state");
         if (tools.empty())
