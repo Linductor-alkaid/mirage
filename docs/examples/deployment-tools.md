@@ -32,6 +32,15 @@ mirage-service --config /path/to/service.json --mcp-config /path/to/mcp.json
 - 使用模块版本 `1.0.0` 和 `ed25519` 算法，按 [Mira 离线审批说明](../../third_party/mira/docs/api/model-agent-loop.md#固定公钥验证进程外清单) 签署完整清单。并发上限和结果字节预算参与签名。签名不覆盖端点、授权范围和公钥本身。部署文件是信任根，不能交给模型或不受信任的工具改写。
 - 使用 HTTPS 和系统信任库。仅对本机测试开放 `http://127.0.0.1:端口/路径`。此入口不支持凭据、URL 查询参数、重定向或 stdio。`service.json` 和模型设置界面不保存部署信息。
 
+在 Mirage 仓库中执行以下命令，可为上方示例生成待签摘要。`tools.json` 应由所有审核过的分页合并而成，保留未授予会话的工具。
+
+```bash
+cmake --build build/debug --target mira_mcp_digest
+build/debug/third_party/mira/mira_mcp_digest office.status office 1 4096 tools.json
+```
+
+按照 [Mira 命令行签名示例](../../third_party/mira/docs/api/model-agent-loop.md#在命令行准备离线签名)将输出的十六进制摘要还原为 32 字节后离线签名。把签名和公钥分别填入 `signature` 和 `public_key`。服务无需私钥。
+
 启动时服务使用现有 kairo Executor 建立连接。发现失败、验签失败、工具不存在或不符合只读策略时启动失败。改动配置或重新连接需重启。关停时服务先撤销连接，等对话写入经验后再删除远端会话并关闭传输。取消无法回滚已发出的远端请求。
 
 ## 通过 C++ 嵌入服务
@@ -73,9 +82,11 @@ Linux 启用 OpenSSL 验签且可用 Python 3.11 及以上版本时可运行以�
 
 ```bash
 cmake --build build/debug --target mirage-service deployment_tools_test
-ctest --test-dir build/debug -R '^(deployment_tools_test|mcp_service_acceptance)$' --output-on-failure
+ctest --test-dir build/debug -R '^(deployment_tools_test|mcp_service_acceptance|mcp_offline_approval)$' --output-on-failure
 ```
 
 [集成测试](../../tests/integration/deployment_tools_test.cpp)使用生产 ModelLayer、脚本模型、模拟桌面和独立回环 HTTP 服务。服务端核对初始化、两页列举、一次调用和一次会话删除。测试使用已签名的固定清单，无需配置真实账户。
 
 [服务进程测试](../../tests/manual/mcp_service_acceptance.py)使用私有目录、回环模型和独立 MCP 服务。测试恢复一个真实产品会话，验证指定会话可见性、跨会话隔离、返回值、配置错误及撤销。最后一次调用不返回结果，服务退出时取消请求，重启后通过 `workflow.learning.experience` 查验取消记录。
+
+有 OpenSSL 3 或更高版本命令行工具以及 `mira_mcp_digest` 构建目标时，`mcp_offline_approval` 还会生成临时 Ed25519 密钥，签署离线摘要并复跑同一组服务进程测试。私钥仅经管道传递，不写入文件或命令行。

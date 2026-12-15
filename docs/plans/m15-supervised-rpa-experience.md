@@ -19,7 +19,7 @@
 - [x] M15-29d 组合已准入的文件工具和任务桌面目录，验证身份、授权和观察隔离。
 - [x] M15-29e 在生产 ModelLayer 上联验已签名的 HTTP MCP 工具、会话授权与桌面工具共同投影。
 - [x] M15-29f 服务启动读取部署文件，验证真实 IPC 会话调用、授权、配置拒绝及关停。
-- [ ] M15-29g 通过 Mira 离线摘要工具和临时签名验证从审批到真实服务的完整流程。
+- [x] M15-29g 通过 Mira 离线摘要工具和临时签名验证从审批到真实服务的完整流程。
 - [ ] 桌面原子动作、观察和验证接入受管入口，复核授权和观察生命周期。
 
 2026-12-15，Linux Debug，Mira `77e9e7a`。`basic_agent_toolset_test`、`desktop_image_supply_test` 和状态隔离夹具共 4/4 通过。
@@ -78,6 +78,9 @@ Linux Debug 私有 HOME、XDG、Xvfb、Openbox 和 D-Bus 全量 141/141 通过�
 2026-12-15，M15-29f `f3e786a`，核验 Mira `affcd3c`。服务新增[部署文件](../examples/deployment-tools.md)，`deployment_tools_test` 和 `mcp_service_acceptance` 2/2 通过。私有目录内执行真实 IPC 会话恢复、会话名单、纯聊天隔离、只读调用与结果回流。无效文件拒绝启动。篡改签名与工具名错误均未调用工具，远端各收到一次 DELETE。
 首轮测试按裸值检查工具响应，按实际 `status` 和 `result` 协议更正断言。阻塞关停时发现经验存储先于对话任务关闭。调整为先取消并等待对话写入，再关闭学习存储、MCP 和 Executor。连续 5 次验证阻塞请求收拢、一次 DELETE 和重启后查到 `cancelled` 经验。
 Linux Debug 私有桌面全量 142/142，格式与公共头检查通过。原生目录三档权限长文各 19 页、恢复与托盘窗口激活通过。MCP 使用独立回环服务和回环模型。Mirage 维护者在提供目标服务和凭据后补验真实第三方服务，Windows、native frontend 和生产受管入口仍待前述条件。
+
+2026-12-15，M15-29g `40b3f88`、`909f65f`，核验 Mira `4b25e9b`。按[离线审批示例](../examples/deployment-tools.md)生成两页工具清单的摘要，用临时 Ed25519 密钥签署原始 32 字节。`deployment_tools_test`、`mcp_service_acceptance` 和 `mcp_offline_approval` 3/3 通过，临时密钥流程额外连续通过 3 次。真实服务仅向指定会话提供获批工具，回环模型收到调用结果。改签名、改结果预算或改未授权工具的描述均导致准入失败，远端仅完成发现与会话删除。阻塞调用在关停后写入取消经验，重启后可查询。
+Linux Debug 私有 HOME、XDG、Xvfb、Openbox 和 D-Bus 全量 143/143 通过。格式与 68 个公共头边界检查通过。原生工具服务与托盘回归覆盖三档权限各 19 页、重启恢复、X11 窗口激活和焦点复核。生产仍由 `ModelLayer` 装配 `ConversationLoop`，受管迁移由 Mirage 维护者在 M15-29 后续接线时验证。第三方服务与凭据、Windows、native frontend 待 Mirage 维护者在相应环境就绪后补验。
 
 ## M15-28 感知归属迁移
 
