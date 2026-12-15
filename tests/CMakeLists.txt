@@ -2132,6 +2132,11 @@ if(UNIX AND Python3_Interpreter_FOUND AND TARGET mira_openssl_transport)
             add_test(NAME mcp_service_acceptance COMMAND "${Python3_EXECUTABLE}" -B
                 "${CMAKE_CURRENT_SOURCE_DIR}/manual/mcp_service_acceptance.py" "$<TARGET_FILE:mirage-service>")
             set_tests_properties(mcp_service_acceptance PROPERTIES LABELS "integration;runtime" TIMEOUT 60)
+            if(TARGET mirage)
+                add_test(NAME mcp_launcher_acceptance COMMAND "${Python3_EXECUTABLE}" -B
+                    "${CMAKE_CURRENT_SOURCE_DIR}/manual/mcp_launcher_acceptance.py" "$<TARGET_FILE:mirage>")
+                set_tests_properties(mcp_launcher_acceptance PROPERTIES LABELS "integration;runtime" TIMEOUT 100)
+            endif()
             find_program(MIRAGE_OPENSSL_CLI openssl)
             if(MIRAGE_OPENSSL_CLI AND TARGET mira_mcp_digest)
                 execute_process(COMMAND "${MIRAGE_OPENSSL_CLI}" version

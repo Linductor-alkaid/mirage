@@ -53,15 +53,20 @@ def sign_reviewed_listing(root, digest_tool, openssl):
     return base64.b64encode(public[-32:]).decode(), base64.b64encode(signature).decode()
 
 
-def exercise(binary, root, endpoint, marker, *signing_tools):
+def reviewed_deployment(root, endpoint, *signing_tools):
     if signing_tools:
         key, signature = sign_reviewed_listing(root, *signing_tools)
     else:
         key, signature = re.findall(r'"([A-Za-z0-9+/]+=+)"', (fixtures / 'signed_listing.hpp').read_text())
-    path = root / 'mcp.json'
-    config = dict(schema=1, module='fixture.mcp', signer='fixture', public_key=key,
+    return dict(schema=1, module='fixture.mcp', signer='fixture', public_key=key,
                   signature=signature, max_concurrent=1, max_result_bytes=4096,
-                  sessions=['*'], read_tools=['remote_read'], endpoint=endpoint + '/managed')
+                  sessions=['*'], read_tools=['remote_read'], endpoint=endpoint)
+
+
+def exercise(binary, root, endpoint, marker, *signing_tools):
+    path = root / 'mcp.json'
+    config = reviewed_deployment(root, endpoint + '/managed', *signing_tools)
+    key, signature = config['public_key'], config['signature']
 
     def write(**changes):
         path.write_text(json.dumps(dict(config, **changes)))

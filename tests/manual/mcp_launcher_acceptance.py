@@ -1,0 +1,112 @@
+"""Linux launcher acceptance. Pass --tray to also run on private X11 and D-Bus."""
+import contextlib
+import ctypes
+import json
+import os
+from pathlib import Path
+import re
+import subprocess
+import sys
+import tempfile
+import time
+from http.server import HTTPServer
+
+from mcp_service_acceptance import mcp, reviewed_deployment
+from native_desktop_launch import AdoptedProcess, start_watcher
+from unified_conversation_acceptance import Model, Wire, chat, stop
+
+
+def exercise(cli, root, endpoint, mode):
+    # Own the daemon even after the CLI detaches, including failure paths.
+    assert ctypes.CDLL(None).prctl(36, 1, 0, 0, 0) == 0
+    children = []
+    socket = str(root / 'runtime.sock')
+    env = dict(os.environ, FIXTURE_TOKEN='synthetic')
+    path = root / 'reviewed tools.json'
+    deployment = reviewed_deployment(root, endpoint + '/' + mode)
+    key, signature = deployment['public_key'], deployment['signature']
+    path.write_text(json.dumps(deployment))
+    path.chmod(0o600)
+    commands = {'service': ['service', 'start'], 'headless': ['start', '--no-shell', '--no-tray'],
+                'tray': ['start', '--no-shell', '--shell', '/bin/false', '--tray',
+                         cli.parent / 'tray/mirage-tray']}
+
+    def launch(*options, code=0):
+        result = subprocess.run([cli, *commands[mode], '--socket', socket, *options],
+                                env=env, cwd=root, capture_output=True, timeout=15, text=True)
+        assert result.returncode == code, result
+        assert key not in result.stderr and signature not in result.stderr
+        return result
+
+    try:
+        if mode == 'tray':
+            start_watcher(env, children, root)
+        launch('--mcp-config=', code=2)
+        launch('--mcp-config', path, '--mcp-config', path, code=2)
+        launch('--mcp-config', root / 'absent', code=1)
+        with HTTPServer(('127.0.0.1', 0), Model) as model:
+            model.timeout = .025
+            settings = root / 'mirage' / 'service.json'
+            settings.parent.mkdir(mode=0o700, exist_ok=True)
+            settings.write_text(json.dumps(dict(schema=1, socket=socket, model=dict(enabled=True,
+                credential_env='FIXTURE_TOKEN', dialect='openai.chat-completions.v1',
+                display_name='fixture', endpoint=f'http://127.0.0.1:{model.server_port}',
+                api_prefix='/v1', model='fixture', context_window_tokens=128000))))
+            settings.chmod(0o600)
+            started = launch('--mcp-config', path)
+            child = AdoptedProcess(int(re.search(r'\(pid (\d+)\)', started.stdout)[1]))
+            children.append(child)
+            assert 'restarting' in launch('--mcp-config', path, code=1).stderr
+            if mode != 'service':
+                launch()
+            wire = Wire(socket)
+            with contextlib.closing(wire.sock):
+                owner = wire.call('session.open')['session_id']
+                model.tool_sequence = [('remote_read', {})]
+                calls = chat(model, wire, owner, 'Read status', access='read_only')
+                assert len(calls) == 2
+                names = {tool['function']['name'] for tool in calls[0]['tools']}
+                assert 'remote_read' in names and 'hidden' not in names
+                if mode == 'tray':
+                    assert 'desktop_window_list' in names, names
+                results = [m for m in calls[-1]['messages'] if m.get('tool_call_id') == 'call_remote_read']
+                assert len(results) == 1 and json.loads(results[0]['content']) == {
+                    'status': 'ok', 'result': {'remote': True}}, results
+                chat_calls = chat(model, wire, owner, 'Hello', access='chat_only')
+                assert not any(call.get('tools') for call in chat_calls)
+            assert 'mcp-config' not in settings.read_text() and signature not in settings.read_text()
+    finally:
+        stop(children)
+    assert child.returncode == 0
+    print(mode, 'MCP deployment passed')
+
+
+if __name__ == '__main__':
+    if sys.argv[1] == '--client':
+        exercise(Path(sys.argv[2]), Path.home(), sys.argv[3], sys.argv[4])
+    else:
+        modes = ('tray',) if '--tray' in sys.argv else ('service', 'headless')
+        with mcp.Server(('127.0.0.1', 0), mcp.Handler) as server:
+            server.timeout = .05
+            endpoint = f'http://127.0.0.1:{server.server_port}'
+            for mode in modes:
+                with tempfile.TemporaryDirectory() as tmp:
+                    env = dict(PATH='/usr/bin:/bin', HOME=tmp, LANG='C.UTF-8', XDG_RUNTIME_DIR=tmp,
+                               XDG_CONFIG_HOME=tmp, XDG_STATE_HOME=tmp, XDG_DATA_HOME=tmp,
+                               XDG_CACHE_HOME=tmp, TMPDIR=tmp, XDG_DATA_DIRS=tmp)
+                    command = [sys.executable, '-B', __file__, '--client',
+                               Path(sys.argv[1]).resolve(strict=True), endpoint, mode]
+                    if mode == 'tray':
+                        env['XDG_SESSION_TYPE'] = 'x11'
+                        env['GSETTINGS_SCHEMA_DIR'] = '/usr/share/glib-2.0/schemas'
+                        env['GSETTINGS_BACKEND'] = 'memory'
+                        command = ['dbus-run-session', '--', 'xvfb-run', '-a', *command]
+                    with subprocess.Popen(command, env=env) as driver:
+                        deadline = time.monotonic() + 45
+                        while driver.poll() is None and time.monotonic() < deadline:
+                            server.handle_request()
+                        if driver.poll() is None:
+                            driver.kill()
+                        assert driver.wait() == 0 and not mcp.failures, mcp.requests
+                    assert mcp.requests['/' + mode] == ['initialize', 'notifications/initialized',
+                        'tools/list', 'tools/list', 'tools/call', 'delete'], mcp.requests

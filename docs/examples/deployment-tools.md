@@ -2,9 +2,15 @@
 
 服务启动时可装配一个已签名的 HTTP MCP 目录。嵌入 `RuntimeService` 的 C++ 宿主也可以直接提供原生或 MCP 目录和实时授权函数。两种入口共用 [DEC-161](../decisions/DEC-161-host-tool-catalog.md) 的会话授权规则，不能同时指定。
 
-## 通过服务启动参数接入
+## 通过启动参数接入
 
-使用具备 OpenSSL Ed25519 验签支持的构建。将部署文件与模型配置分开保管，仅允许受信任的部署者写入。启动时传入两个路径。
+使用具备 OpenSSL Ed25519 验签支持的构建。将部署文件与模型配置分开保管，仅允许受信任的部署者写入。使用默认模型设置时，可直接从产品入口传入 MCP 部署文件。
+
+```bash
+mirage start --mcp-config /path/to/mcp.json
+```
+
+`mirage start --no-tray --no-shell` 和 `mirage service start` 同样支持 `--mcp-config`。每次启动只能指定一份部署文件。已有服务运行时请先正常关闭，再带上部署文件重启。启动器不保存部署路径。需要指定模型配置或直接查看启动诊断时，使用前台服务入口。
 
 ```bash
 mirage-service --config /path/to/service.json --mcp-config /path/to/mcp.json
@@ -82,7 +88,7 @@ Linux 启用 OpenSSL 验签且可用 Python 3.11 及以上版本时可运行以�
 
 ```bash
 cmake --build build/debug --target mirage-service deployment_tools_test
-ctest --test-dir build/debug -R '^(deployment_tools_test|mcp_service_acceptance|mcp_offline_approval)$' --output-on-failure
+ctest --test-dir build/debug -R '^(deployment_tools_test|mcp_service_acceptance|mcp_launcher_acceptance|mcp_offline_approval)$' --output-on-failure
 ```
 
 [集成测试](../../tests/integration/deployment_tools_test.cpp)使用生产 ModelLayer、脚本模型、模拟桌面和独立回环 HTTP 服务。服务端核对初始化、两页列举、一次调用和一次会话删除。测试使用已签名的固定清单，无需配置真实账户。
@@ -90,3 +96,5 @@ ctest --test-dir build/debug -R '^(deployment_tools_test|mcp_service_acceptance|
 [服务进程测试](../../tests/manual/mcp_service_acceptance.py)使用私有目录、回环模型和独立 MCP 服务。测试恢复一个真实产品会话，验证指定会话可见性、跨会话隔离、返回值、配置错误及撤销。最后一次调用不返回结果，服务退出时取消请求，重启后通过 `workflow.learning.experience` 查验取消记录。
 
 有 OpenSSL 3 或更高版本命令行工具以及 `mira_mcp_digest` 构建目标时，`mcp_offline_approval` 还会生成临时 Ed25519 密钥，签署离线摘要并复跑同一组服务进程测试。私钥仅经管道传递，不写入文件或命令行。
+
+`mcp_launcher_acceptance` 使用带空格的路径，在 Linux 上分别启动后台服务和无托盘产品入口，检查实际远端调用和会话关闭。在具备 Xvfb、D-Bus 和托盘测试依赖的环境，可再执行 `python3 -B tests/manual/mcp_launcher_acceptance.py build/debug/apps/mirage --tray` 验证真实托盘与远端工具共同装配。此测试关闭前端窗口。
