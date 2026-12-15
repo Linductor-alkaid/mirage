@@ -1736,7 +1736,7 @@ void desktop_settings_page(eui::Ui &ui, const eui::Screen &screen, float x, floa
                                     .hitTestMode(eui::dsl::HitTestMode::None)
                                     .build();
                                 list.rect("desktop.temporal.readonly.knob")
-                                    .position(s.vision_temporal_motion ? 24 : 10, 9)
+                                    .position(s.vision_temporal_motion ? 24.0f : 10.0f, 9.0f)
                                     .size(14, 14)
                                     .radius(7)
                                     .color(p.surface)

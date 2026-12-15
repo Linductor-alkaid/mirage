@@ -76,3 +76,7 @@ cmake --build --preset debug --target mirage-boundary-check mirage-format-check
 测试日志与当前源码/产物摘要在 out/temporal-settings-20261117/。Windows 设置窗口、
 物理高 DPI、真实视频问答和成本收益未执行，负责人 Mirage 维护者；在对应设备及
 固定模型/素材就绪后按 M9-30/33 补跑。未关闭这些门禁，不切生产默认。
+
+## 2026-12-15 PR #128 编译复验
+
+[Windows MSVC 构建](https://github.com/Linductor-alkaid/mirage/actions/runs/49473828552) 在只读时序开关的滑块横坐标处报告 C4244。坐标改用 `float` 字面量，保留两个位置和警告门禁。Linux native-release 重建 `mirage-native`，原生对话、集成、视图、输入性能及隔离夹具 6/6 通过。Windows 编译与自动测试由本次 PR 的 CI 复验，实际显示设备验收范围不变。
