@@ -21,7 +21,7 @@
 - [x] M15-29f 服务启动读取部署文件，验证真实 IPC 会话调用、授权、配置拒绝及关停。
 - [x] M15-29g 通过 Mira 离线摘要工具和临时签名验证从审批到真实服务的完整流程。
 - [x] M15-29h 升级 Workflow 工具绑定，验证恢复、补丁及原生工具回归。
-- [ ] M15-29i 启动器向托盘和后台服务传递 MCP 部署路径，验证实际调用、已运行服务及无效参数。
+- [x] M15-29i 启动器向托盘和后台服务传递 MCP 部署路径，验证实际调用、已运行服务及无效参数。
 - [ ] 桌面原子动作、观察和验证接入受管入口，复核授权和观察生命周期。
 
 2026-12-15，Linux Debug，Mira `77e9e7a`。`basic_agent_toolset_test`、`desktop_image_supply_test` 和状态隔离夹具共 4/4 通过。
@@ -85,6 +85,12 @@ Linux Debug 私有桌面全量 142/142，格式与公共头检查通过。原生
 Linux Debug 私有 HOME、XDG、Xvfb、Openbox 和 D-Bus 全量 143/143 通过。格式与 68 个公共头边界检查通过。原生工具服务与托盘回归覆盖三档权限各 19 页、重启恢复、X11 窗口激活和焦点复核。生产仍由 `ModelLayer` 装配 `ConversationLoop`，受管迁移由 Mirage 维护者在 M15-29 后续接线时验证。第三方服务与凭据、Windows、native frontend 待 Mirage 维护者在相应环境就绪后补验。
 
 2026-12-15，M15-29h `fc9b3f4`，禁用依赖抓取并核验 Mira `187176b`。Mira 的 `mira_workflow_catalog_test` 等 5/5 通过，覆盖恢复时工具版本、权限、替代补丁与中断写入复核。Mirage Linux Debug 在私有 HOME、XDG、Xvfb、Openbox 与 D-Bus 下全量 143/143 通过。格式检查通过，68 个公共头零违规，保留 DEC-096 两处已登记依赖。真实服务与托盘使用回环模型，原生工具三档权限各 19 页、重启恢复、X11 窗口激活与焦点复核通过。M15-29 生产受管入口、第三方部署、Windows 和 native frontend 仍由 Mirage 维护者在前述条件就绪后补验。
+
+2026-12-15，M15-29i `6b7381b`、`fa46e7b`。`mirage start`、`mirage start --no-shell --no-tray` 与 `mirage service start` 均可转交带空格的部署路径。空值、重复指定、文件不存在和已运行服务拒绝，普通产品入口仍可复用服务。`deployment_tools_test`、`mcp_service_acceptance`、`mcp_launcher_acceptance` 和 `mcp_offline_approval` 4/4 通过。
+
+首次托盘验证发现私有 XDG 环境没有系统 GSettings 描述，辅助功能服务未启动。为隔离测试单独指定系统描述目录和内存后端，确认辅助功能总线成功启动。`python3 -B tests/manual/mcp_launcher_acceptance.py build/debug/apps/mirage --tray` 在私有 D-Bus 和 Xvfb 上连续 3 次通过。每次在同一只读轮收到 `remote_read` 的真实 HTTP 回执、原生视觉导航和带作用域的窗口观察，切换仅对话后不再投影工具。回环服务每次只记录一次调用和一次 DELETE。
+
+Linux Debug 私有桌面全量 144/144，格式、公共头检查通过。真实服务与托盘原生工具复测三档权限各 19 页、重启恢复、X11 窗口激活与焦点复核通过。使用回环模型与测试 MCP 服务，关闭前端窗口。Windows、native frontend 和真实第三方服务由 Mirage 维护者在相应构建、图形及授权环境就绪后补验。生产受管会话迁移仍按 M15-29 跟进。
 
 ## M15-28 感知归属迁移
 
