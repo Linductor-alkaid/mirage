@@ -34,3 +34,5 @@ Linux `8c5632d` 开发工作树含原有未提交修改，启用 PP-OCR 和 YOLO
 2026-12-15，M15-28，`67e8ecd` 开发工作树。`layered_perception_acceptance.py` 使用本地 PP-OCRv5、YOLO 和 NotoSansCJK 合成 640、1600 宽图片，每档 14/14 通过。各有两段 20 帧静态输入无后端调用，文字变化仅调用局部 OCR，验证触发整帧 OCR 和检测并读到 SAVED。另用 `layered_production_acceptance` 同权重 640 宽、5 Hz、15 秒回放，连续同步对照通过，分层组未通过 `saved_observed`。跟踪显示第 52 帧完整识别读到 SAVED，但仅发布区域变化，下一次整帧时已进入空白阶段。由 Mirage 和 Mira 维护者补充确认调度后以相同参数复跑。
 
 2026-12-15，Mira `3f81fb6`。完整识别后将尚未确认的对象和区域变化交给 `needs_confirmation`。`layered_perception_test` 和隔离夹具 3/3 通过。`layered_perception_acceptance.py` 在两档尺寸均通过 15/15，核对在显式验证前自动发布包含 SAVED 的已确认 `text_changed`。详见[受控回放](../compatibility/m39-recognition-20261215.md)。
+
+2026-12-15，最终回归。Linux native-release `7bf2859` 开发工作树 149/149 通过，`unified_conversation_acceptance.py` 本地服务三种权限配置均完整读取 19 页。另导出提交源码，关闭模型打包、PP-OCR 和 YOLO，独立配置并编译服务、环境绑定、常驻租约、连续采集、分层采样及两项测试共七个对象通过。Mira `3f81fb6` 238/238 通过，跟进验收文档至 `523c706` 后离线配置通过。M15-28 的受管对话双循环联验及长期成本由两仓维护者在模型任务夹具接通后复测。
