@@ -14,6 +14,16 @@
 
 namespace mirage::integration {
 
+/// DEC-161. The owner keeps admitted connections alive until all turns drain.
+/// The product session is supplied by the service. A null argument asks about
+/// disclosure. Recheck current permissions for every probe, including results.
+struct DeploymentTools final {
+    std::shared_ptr<const mira::ToolCatalog> catalog;
+    std::function<bool(std::string_view session, std::string_view module,
+                       const mira::ModuleToolSpec &, const mira::JsonValue *)>
+        authorize;
+};
+
 /// Wire-facing projection of one registered desktop atom — the
 /// `mirage.ipc` ExposedTool shape (DEC-023), pinned-free. `version` is the
 /// semantic version rendered "major.minor.patch"; `parameters_schema_json`
@@ -74,7 +84,9 @@ class DesktopAtomToolset final {
                     const Decorator &decorate, mira::HostToolModule basic = {},
                     const std::function<void(DesktopToolSink)> &supply_turn = {});
     [[nodiscard]] static std::shared_ptr<mira::BuiltinToolRegistry>
-    harness_view(const std::shared_ptr<const mira::ToolCatalog> &catalog, bool full_access);
+    harness_view(const std::shared_ptr<const mira::ToolCatalog> &catalog, bool full_access,
+                 std::shared_ptr<const mira::ToolCatalog> deployment = {},
+                 mira::ToolGrant grant = {});
 
     ~DesktopAtomToolset();
     DesktopAtomToolset(const DesktopAtomToolset &) = delete;

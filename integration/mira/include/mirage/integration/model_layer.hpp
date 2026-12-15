@@ -26,6 +26,7 @@ struct OperationContext;
 
 namespace mirage::integration {
 struct WorkflowRecoveryModel;
+struct DeploymentTools;
 
 inline constexpr std::size_t dialog_memory_turns = 40;
 struct DialogHistoryTurn {
@@ -91,6 +92,9 @@ struct ModelLayerConfig {
     /// content). Acceptance tooling and budget diagnostics aggregate these
     /// into per-request curves; unset keeps the layer silent.
     std::function<void(const mira::ModelUsage &)> usage_observer;
+
+    /// In-process injection only. The service owner controls connections and grants.
+    std::shared_ptr<const DeploymentTools> deployment_tools;
 
     /// Fail-closed validation for an enabled layer: a known dialect and a
     /// model selector are mandatory; the endpoint origin is required only

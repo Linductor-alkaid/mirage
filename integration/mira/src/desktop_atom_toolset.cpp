@@ -1708,14 +1708,37 @@ DesktopAtomToolset::harness_catalog(const DesktopToolContext &desktop,
     return std::move(catalog).value();
 }
 
-std::shared_ptr<mira::BuiltinToolRegistry>
-DesktopAtomToolset::harness_view(const std::shared_ptr<const mira::ToolCatalog> &catalog,
-                                 bool full_access) {
-    if (!catalog)
+std::shared_ptr<mira::BuiltinToolRegistry> DesktopAtomToolset::harness_view(
+    const std::shared_ptr<const mira::ToolCatalog> &catalog, bool full_access,
+    std::shared_ptr<const mira::ToolCatalog> deployment, mira::ToolGrant grant) {
+    auto combined = catalog;
+    if (deployment) {
+        if (!grant || deployment->contains("wait"))
+            throw std::runtime_error("invalid deployment tools");
+        if (catalog) {
+            auto merged = deployment->combine(*catalog);
+            if (!merged)
+                throw std::runtime_error("conflicting deployment tools");
+            combined = std::move(merged).value();
+        } else {
+            combined = deployment;
+        }
+    }
+    if (!combined)
         return std::make_shared<mira::BuiltinToolRegistry>();
     auto view =
-        catalog->view({}, [full_access](std::string_view module, const mira::ModuleToolSpec &member,
-                                        const JsonValue *arguments) {
+        combined->view({}, [full_access, deployment, grant = std::move(grant)](
+                               std::string_view module, const mira::ModuleToolSpec &member,
+                               const mira::JsonValue *arguments) {
+            if (deployment && deployment->contains(member.name)) {
+                const auto &name = member.name;
+                if (module.starts_with("mirage.") || name.starts_with("desktop.") ||
+                    name.starts_with("desktop_") || name.starts_with("desktop-") ||
+                    name == "read" || name == "write" || name == "edit" || name == "exec")
+                    return false;
+                return (full_access || member.side_effect == mira::ActionRisk::R0ReadOnly) &&
+                       grant(module, member, arguments);
+            }
             if (module != "mirage.basic" && module != "mirage.desktop")
                 return false;
             if (full_access)

@@ -481,6 +481,11 @@ void capture_context_usage(DialogCompletion &completion, const mira::ModelRespon
 }
 
 bool ModelLayerConfig::valid(std::string &error) const {
+    if (deployment_tools && (!deployment_tools->catalog || !deployment_tools->authorize ||
+                             deployment_tools->catalog->contains("wait"))) {
+        error = "invalid deployment tools";
+        return false;
+    }
     if (context_window_tokens != 0 &&
         (context_window_tokens < 2048 || context_window_tokens > 2000000)) {
         error = "context window must be 0 (unknown) or between 2048 and 2000000 tokens";
@@ -1025,7 +1030,23 @@ DialogCompletion ModelLayer::complete_turn(
     };
     auto catalog = DesktopAtomToolset::harness_catalog(turn_desktop, cancel, decorate,
                                                        std::move(basic), supply_turn);
-    auto registry = DesktopAtomToolset::harness_view(catalog, tools_allowed);
+    std::shared_ptr<mira::BuiltinToolRegistry> registry;
+    const auto external =
+        desktop_allowed && !product_session_id.empty() ? impl_->config.deployment_tools : nullptr;
+    try {
+        registry = DesktopAtomToolset::harness_view(
+            catalog, tools_allowed, external ? external->catalog : nullptr,
+            [external, product_session_id, &tools_attempted](auto module, const auto &tool,
+                                                             const auto *args) {
+                if (args)
+                    tools_attempted = true;
+                return external && external->authorize(product_session_id, module, tool, args);
+            });
+    } catch (const std::exception &) {
+        completion.failed = true;
+        completion.error = "tool catalog projection failed";
+        return finish();
+    }
     std::uint64_t active_offer = 0, next_offer = 0;
     impl_->observed->consumed = [&](const auto &request, const auto &ctx) {
         if (!image_turn)

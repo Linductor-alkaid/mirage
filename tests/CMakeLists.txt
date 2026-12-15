@@ -2114,3 +2114,19 @@ mirage_add_test(workflow_catalog_store_test
     TIMEOUT 30)
 
 endif()
+
+# Reuse the pinned Mira server and offline signature. Test-only fixture, no keys at runtime.
+if(UNIX AND Python3_Interpreter_FOUND AND TARGET mira_openssl_transport)
+    get_target_property(mira_tls_features mira_openssl_transport INTERFACE_COMPILE_DEFINITIONS)
+    if("MIRA_HAS_ED25519_VERIFIER=1" IN_LIST mira_tls_features)
+        set(mcp_fixture_dir "${PROJECT_SOURCE_DIR}/third_party/mira/tests/m40")
+        add_executable(deployment_tools_test integration/deployment_tools_test.cpp)
+        mirage_enable_warnings(deployment_tools_test)
+        target_include_directories(deployment_tools_test PRIVATE "${mcp_fixture_dir}")
+        target_link_libraries(deployment_tools_test PRIVATE Mirage::integration_mira
+            Mira::net_transport Mira::openssl_transport Mirage::kairo_consumer)
+        add_test(NAME deployment_tools_test COMMAND "${Python3_EXECUTABLE}"
+            "${mcp_fixture_dir}/mcp_http_process_test.py" "$<TARGET_FILE:deployment_tools_test>" managed)
+        set_tests_properties(deployment_tools_test PROPERTIES LABELS "integration;runtime" TIMEOUT 60)
+    endif()
+endif()
