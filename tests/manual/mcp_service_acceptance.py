@@ -193,6 +193,11 @@ def check_inflight(binary, root, model, marker, options, crash, *, default_histo
         assert latest(wire, sid) == interrupted and interrupted['sequence'] == pending['sequence']
         calls = chat(model, wire, sid, submission['text'], access='read_only')
         assert len(calls) == 1 and latest(wire, sid)['sequence'] > interrupted['sequence']
+        history_messages = calls[0]['messages'][:-1]
+        assert any(m['role'] == 'user' and submission['text'] in m['content'] and
+                   'Verify external effects before retrying' in m['content']
+                   for m in history_messages)
+        assert not any(m.get('tool_call_id') == 'call_remote_read' for m in history_messages)
 
 
 if __name__ == '__main__':
