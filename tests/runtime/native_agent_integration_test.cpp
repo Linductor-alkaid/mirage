@@ -272,6 +272,70 @@ bool reserve_save_blocker(const std::filesystem::path &path) {
     }
     return false;
 }
+// Hold the primary connection's ACK past the actual UI deadline. The only
+// follow-up allowed on the second connection is a body-free receipt lookup.
+bool recover_chat_ack(const std::string &path, bool retained) {
+    std::string diagnostic;
+    auto listener = ipc::IpcListener::bind(path, diagnostic);
+    if (!listener.valid())
+        return false;
+    mirage::native_ui::RuntimeBridge bridge([] {}, path);
+    ipc::IpcStream peers[2];
+    for (auto &peer : peers) {
+        if (!mirage::testing::poll_fd(listener.handle(), POLLIN, 2s))
+            return false;
+        peer = listener.accept(diagnostic);
+        if (!peer.valid())
+            return false;
+    }
+    auto deadline = std::chrono::steady_clock::now() + 2s;
+    while (!bridge.connected() && std::chrono::steady_clock::now() < deadline)
+        (void)::poll(nullptr, 0, 1);
+    const ipc::SessionChatRequest chat{"test-session", "private draft", "read_only"};
+    if (!bridge.call(chat, "send", 7))
+        return false;
+    pollfd ready[] = {{static_cast<int>(peers[0].handle()), POLLIN, 0},
+                      {static_cast<int>(peers[1].handle()), POLLIN, 0}};
+    if (::poll(ready, 2, 2000) != 1)
+        return false;
+    const int primary = (ready[0].revents & POLLIN) ? 0 : 1;
+    std::string pending, lookup;
+    const auto sent =
+        ipc::decode_request(mirage::testing::read_frame(peers[primary], pending, 2s).message);
+    const auto *submission = std::get_if<ipc::SessionChatRequest>(&sent.body);
+    if (!sent.ok || !submission || submission->message_id != chat.message_id)
+        return false;
+    auto &secondary = peers[1 - primary];
+    const auto frame = mirage::testing::read_frame(secondary, lookup, 7s);
+    const auto query = ipc::decode_request(frame.message);
+    const auto *receipt = std::get_if<ipc::ChatReceiptRequest>(&query.body);
+    if (!query.ok || !receipt || receipt->session_id != chat.session_id ||
+        receipt->message_id != chat.message_id ||
+        frame.message.find(chat.text) != std::string::npos)
+        return false;
+    ipc::Response response;
+    response.id = query.id;
+    response.ok = retained;
+    if (retained)
+        response.payload = ipc::DialogTurnAccepted{"original"};
+    else
+        response.error = {"not_found", "not retained"};
+    if (!mirage::testing::write_all(secondary, ipc::make_frame(ipc::encode_response(response)), 2s))
+        return false;
+    deadline = std::chrono::steady_clock::now() + 2s;
+    mirage::native_ui::RuntimeMessage message;
+    while (std::chrono::steady_clock::now() < deadline) {
+        if (bridge.receive(message) && message.tag == "send") {
+            const auto *ack = std::get_if<ipc::DialogTurnAccepted>(&message.response.payload);
+            return message.local_id == 7 && message.response.ok == retained &&
+                   (retained ? ack && ack->turn_id == "original"
+                             : message.response.error.code == "chat_ack_unknown");
+        }
+        (void)::poll(nullptr, 0, 1);
+    }
+    return false;
+}
+
 int main(int argc, char **argv) {
     if (argc == 2 && std::string(argv[1]) == "--probe-live") {
         auto read = [](const char *name) {
@@ -450,6 +514,8 @@ int main(int argc, char **argv) {
         owner.shutdown(true);
     }
     mirage::testing::TempDir dir;
+    MIRAGE_CHECK(recover_chat_ack((dir.root() / "ack.sock").string(), true));
+    MIRAGE_CHECK(recover_chat_ack((dir.root() / "unknown.sock").string(), false));
     auto environment = std::make_shared<HarnessEnvironment>();
     auto binding = std::make_shared<integration::MiraEnvironmentBinding>(environment);
     std::shared_ptr<Provider> provider;

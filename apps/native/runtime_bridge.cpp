@@ -150,8 +150,19 @@ bool RuntimeBridge::call(ipc::Request request, std::string tag, std::uint64_t lo
         const auto timeout = authorization ? std::chrono::milliseconds{40000}
                              : catalog     ? std::chrono::milliseconds{25000}
                                            : std::chrono::milliseconds{4000};
-        const auto response = (catalog ? p.catalog_client : p.client)->call(request, timeout).get();
-        p.post({RuntimeMessage::Kind::Response, tag, local_id, response, {}});
+        auto response = (catalog ? p.catalog_client : p.client)->call(request, timeout).get();
+        if (const auto *chat = std::get_if<ipc::SessionChatRequest>(&request);
+            chat && !response.ok && response.error.code == "chat_ack_timeout") {
+            // The main connection may still be waiting for its single wire response.
+            // Resolve only the receipt on the existing second connection, never resend.
+            const ipc::ChatReceiptRequest receipt{chat->session_id, chat->message_id};
+            auto lookup = p.catalog_client->call(receipt, timeout).get();
+            if (lookup.ok && std::holds_alternative<ipc::DialogTurnAccepted>(lookup.payload))
+                response = std::move(lookup);
+            else
+                response.error = {"chat_ack_unknown", "chat admission could not be confirmed"};
+        }
+        p.post({RuntimeMessage::Kind::Response, tag, local_id, std::move(response), {}});
     };
     if (catalog)
         p.calls.push_back(p.executor.submit_auto(std::move(action)));

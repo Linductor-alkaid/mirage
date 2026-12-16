@@ -372,7 +372,8 @@ void ChatModel::apply_turn(std::uint64_t id, const std::string &turn, const std:
         std::any_of(session->messages.begin(), session->messages.end(), [](const auto &message) {
             return message.role == "Mira" && message.status == "运行中";
         });
-    session->submitting = false;
+    // A history refresh or even settlement may arrive before the sending
+    // client's ACK. Only that response owns the draft and submission guard.
     if (new_turn)
         session->follow_output = true;
     if (session->follow_output)

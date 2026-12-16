@@ -78,7 +78,9 @@ Escape 先关闭模态弹窗，再返回对话，Ctrl+, 打开设置。侧栏收
 Responses/Chat Completions二选一。保存通过model.set应用并合并写入服务配置，保留其他块；
 活动轮次时忙拒绝，配置校验或存盘失败保持当前模型。API Key 经 Mira SecretRef 从系统凭据读取；旧环境变量配置继续兼容。
 
-会话发送 `session.chat`，统一使用公开 ConversationLoop，桌面访问通过 MiraRuntime 任务身份授权，
+按 DEC-161，每次主动发送构造一份带新消息 ID 的 `session.chat`。主连接等待接纳回执超时后，在已有的第二条 IPC 连接上用 `session.chat.receipt` 查询一次，避免被主连接未结的请求阻塞。两次调用各有 4 秒预算，共用原 kairo 任务。历史和事件可以先到，只有发送回执完成才释放提交状态。无法确认时保留草稿并提示核实操作。
+
+会话通过 Mira 受管单轮执行，桌面访问通过 MiraRuntime 任务身份授权，
 规范 ToolResultPart 由 Mira 回填。M7-01/02/03 按 DEC-053/054 增加按需桌面 Provider 工具，
 目录与权限边界见下文；最多16次推理、32次工具，实际推理轮数按 Profile 输出预算
 收紧；DEC-082 后已知 Messages 思考型号均支持 16 次，未知型号沿原预算。M7-04/05 按 DEC-055 为显式支持识图的模型加入显示器枚举与截图，
