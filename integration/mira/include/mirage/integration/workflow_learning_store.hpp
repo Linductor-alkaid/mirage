@@ -1,6 +1,8 @@
 #pragma once
 
 #include <filesystem>
+#include <mira/json.hpp>
+#include <mira/managed_conversation.hpp>
 #include <mira/sqlite_memory_store.hpp>
 #include <mirage/integration/agent_task_experience.hpp>
 #include <mirage/integration/workflow_learning_memory.hpp>
@@ -23,8 +25,13 @@ class WorkflowLearningStore final {
     std::shared_ptr<WorkflowLearningMemory> binding() const;
     mira::Result<mira::SqliteMemoryCapacitySnapshot> capacity_snapshot() const;
     bool record_agent_task(const AgentTaskExperience &, std::string &safe_error);
-    std::optional<std::string> find_agent_task(const std::string &turn_id,
-                                               std::string &safe_error) const;
+    std::optional<mira::JsonValue> find_agent_task(const std::string &turn_id,
+                                                   std::string &safe_error) const;
+    std::optional<mira::ConversationToolExperience> tool_experience(const std::string &session_id,
+                                                                    const std::string &turn_id,
+                                                                    const std::string &event_id,
+                                                                    const std::string &user_text,
+                                                                    std::string &safe_error) const;
     bool close(std::string &safe_error);
 
   private:

@@ -159,6 +159,7 @@ def check_saved_tool_reply(binary, root, server):
             assert len(calls) == 1 and not calls[0].get('tools')
             messages = json.dumps(calls[0]['messages'], ensure_ascii=False)
             assert (marker in messages) == (session is None)
+            assert messages.count('Recorded tool calls: 1. Loop outcome: Answered.') == int(session is None)
             assert messages.count('[2023-11-14 22:10]') == int(session is None)
             assert proof not in messages and filler not in messages and source not in messages
     restored = json.loads(path.read_text())['sessions'][0]['chat_turns'][0]

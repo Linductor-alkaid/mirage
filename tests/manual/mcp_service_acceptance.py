@@ -134,6 +134,15 @@ def exercise(binary, root, endpoint, marker, *signing_tools):
                     assert len(calls) == 2 and len(results) == 1, results
                     assert json.loads(results[0]['content']) == {'status': 'ok', 'result': {'remote': True}}, results
 
+        with service(binary, root, model, 128000) as wire:
+            for sid in (owner, other):
+                call, = chat(model, wire, sid, 'Read status', access='chat_only')
+                note = 'Recorded tool calls: 1. Loop outcome: Answered.'
+                messages = json.dumps(call['messages'])
+                assert messages.count(note) == int(sid == owner), messages
+                assert not call.get('tools') and 'call_remote_read' not in messages
+                assert record['settlement_event_id'] not in messages
+
         for crash, route in [(False, '/blocked'), (True, '/crash')]:
             write(endpoint=endpoint + route)
             check_inflight(binary, root, model, marker, ('--mcp-config', path), crash)
@@ -198,6 +207,11 @@ def check_inflight(binary, root, model, marker, options, crash, *, default_histo
                    'Verify external effects before retrying' in m['content']
                    for m in history_messages)
         assert not any(m.get('tool_call_id') == 'call_remote_read' for m in history_messages)
+        evidence = json.dumps(history_messages)
+        if crash or not record['tool_calls']:
+            assert 'Recorded tool calls:' not in evidence
+        else:
+            assert f"Recorded tool calls: {record['tool_calls']}. Loop outcome: Cancelled." in evidence
 
 
 if __name__ == '__main__':

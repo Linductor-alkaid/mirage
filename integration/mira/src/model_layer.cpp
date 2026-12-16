@@ -1,6 +1,8 @@
+#include <iostream>
 #include <mirage/integration/basic_agent_toolset.hpp>
 #include <mirage/integration/desktop_atom_toolset.hpp>
 #include <mirage/integration/model_layer.hpp>
+#include <mirage/integration/workflow_learning_store.hpp>
 #include <mirage/integration/workflow_recovery_model.hpp>
 
 #include <mira/adapters/net/socket_transport.hpp>
@@ -818,7 +820,7 @@ DialogCompletion ModelLayer::complete_turn(
     const std::string &reasoning, DialogPreviewSink preview, DialogProcessSink process,
     const mirage::desktop::CancelToken &cancel, DialogModelActivitySink activity,
     DialogThinkingPreviewSink thinking_preview, const std::string &product_session_id,
-    std::span<const DialogHistoryTurn> settled_history) {
+    std::span<const DialogHistoryTurn> settled_history, const WorkflowLearningStore *learning) {
     DialogCompletion completion;
     if (!impl_ || (!reasoning.empty() && !accepts_reasoning(impl_->config, reasoning))) {
         completion.failed = true;
@@ -1789,6 +1791,22 @@ DialogCompletion ModelLayer::complete_turn(
                            event.value_or(mira::EventId{})});
     }
     turn.settled_history = journal;
+    if (learning && !product_session_id.empty()) {
+        turn.tool_experience =
+            [&](mira::EventId source) -> std::optional<mira::ConversationToolExperience> {
+            const auto match = std::ranges::find(settled_history, source.to_string(),
+                                                 &DialogHistoryTurn::settlement_event_id);
+            if (match == settled_history.end() || match->turn_id.empty())
+                return std::nullopt;
+            std::string error;
+            auto evidence =
+                learning->tool_experience(product_session_id, match->turn_id,
+                                          match->settlement_event_id, match->user_text, error);
+            if (!error.empty())
+                std::cerr << "mirage-service: tool experience unavailable: " << error << '\n';
+            return evidence;
+        };
+    }
     auto result = mira::ManagedConversation::execute_turn(*impl_->gateway, std::move(turn),
                                                           user_text, turn_context);
     auto annotate = [&](std::string &message) {

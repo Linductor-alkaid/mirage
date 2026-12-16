@@ -152,7 +152,7 @@ snapshot_dialog_history(const std::shared_ptr<detail::ServiceCore> &core,
         if (turn.status != "pending")
             history.push_back({turn.sequence, turn.user_text,
                                turn.status == "ok" ? std::optional{turn.reply_text} : std::nullopt,
-                               turn.recorded_at_ms, turn.settlement_event_id});
+                               turn.recorded_at_ms, turn.settlement_event_id, turn.turn_id});
     }
     return history;
 }
@@ -402,11 +402,11 @@ void run_dialog_turn(const std::shared_ptr<detail::ServiceCore> &core, std::stri
             refresh_pet();
     };
     mirage::integration::DialogCompletion completion =
-        core->model_layer
-            ? core->model_layer->complete_turn(access, text, context, reasoning, preview, process,
-                                               desktop_cancel, activity, thinking_preview,
-                                               session_id, history)
-            : mirage::integration::DialogCompletion{};
+        core->model_layer ? core->model_layer->complete_turn(
+                                access, text, context, reasoning, preview, process, desktop_cancel,
+                                activity, thinking_preview, session_id, history,
+                                core->session_state_store ? core->workflow_learning.get() : nullptr)
+                          : mirage::integration::DialogCompletion{};
     {
         const auto settled =
             core->executor
@@ -1670,13 +1670,12 @@ struct RuntimeService::Impl {
                          error.empty() ? "Agent experience not found" : error);
                     return;
                 }
-                auto parsed = mira::parse_json(*metadata);
-                if (const auto *id = parsed.value().find("candidate_id"); id && id->as_string()) {
+                if (const auto *id = metadata->find("candidate_id"); id && id->as_string()) {
                     std::lock_guard lock(core->workflows.mutex);
                     const bool exists = core->workflows.workflows.contains(*id->as_string());
-                    parsed.value().set("catalog_entry_present", exists);
+                    metadata->set("catalog_entry_present", exists);
                 }
-                status.agent_experience_json = mira::canonical_json_string(parsed.value());
+                status.agent_experience_json = mira::canonical_json_string(*metadata);
             }
             respond(connection_id, correlation_id, status);
             return;

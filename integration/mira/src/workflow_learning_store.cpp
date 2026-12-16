@@ -165,8 +165,8 @@ bool WorkflowLearningStore::record_agent_task(const AgentTaskExperience &task, s
     return false;
 }
 
-std::optional<std::string> WorkflowLearningStore::find_agent_task(const std::string &turn_id,
-                                                                  std::string &error) const {
+std::optional<mira::JsonValue> WorkflowLearningStore::find_agent_task(const std::string &turn_id,
+                                                                      std::string &error) const {
     error.clear();
     const auto id = mira::MemoryId::parse(turn_id);
     if (!id || id->is_nil()) {
@@ -188,15 +188,51 @@ std::optional<std::string> WorkflowLearningStore::find_agent_task(const std::str
         error = "invalid Agent experience record";
         return std::nullopt;
     }
-    const auto metadata = mira::parse_json(record.statement);
+    auto metadata = mira::parse_json(record.statement);
     const auto *kind = metadata ? metadata.value().find("type") : nullptr;
     const auto *turn = metadata ? metadata.value().find("turn_id") : nullptr;
-    if (!kind || !kind->as_string() || *kind->as_string() != agent_task_kind || !turn ||
+    const auto *source = metadata ? metadata.value().find("settlement_event_id") : nullptr;
+    if (record.verification != mira::MemoryVerification::Observed ||
+        record.provenance.size() != 1 || !source || !source->as_string() ||
+        *source->as_string() != record.provenance.front().to_string() || !kind ||
+        !kind->as_string() || *kind->as_string() != agent_task_kind || !turn ||
         !turn->as_string() || *turn->as_string() != turn_id) {
         error = "invalid Agent experience record";
         return std::nullopt;
     }
-    return record.statement;
+    return std::move(metadata).value();
+}
+
+std::optional<mira::ConversationToolExperience>
+WorkflowLearningStore::tool_experience(const std::string &session_id, const std::string &turn_id,
+                                       const std::string &event_id, const std::string &user_text,
+                                       std::string &error) const {
+    const auto json = find_agent_task(turn_id, error);
+    if (!json)
+        return std::nullopt;
+    const auto matches = [&](const char *key, const std::string &value) {
+        const auto *field = json->find(key);
+        return field && field->as_string() && *field->as_string() == value;
+    };
+    // Only new, single-root turns can be joined to the authorized journal.
+    if (!matches("session_id", session_id) || !matches("task_id", turn_id) ||
+        !matches("settlement_event_id", event_id) ||
+        !matches("goal_digest", mira::digest_string(user_text).to_string()))
+        return std::nullopt;
+    const auto *field = json->find("tool_calls");
+    const auto count = field ? field->as_integer().value_or(0) : 0;
+    if (count <= 0)
+        return std::nullopt;
+    mira::ConversationOutcome outcome;
+    if (matches("outcome", "completed"))
+        outcome = mira::ConversationOutcome::Answered;
+    else if (matches("outcome", "cancelled"))
+        outcome = mira::ConversationOutcome::Cancelled;
+    else if (matches("outcome", "failed"))
+        outcome = mira::ConversationOutcome::Failed;
+    else
+        return std::nullopt;
+    return mira::ConversationToolExperience{outcome, static_cast<std::uint64_t>(count)};
 }
 
 bool WorkflowLearningStore::close(std::string &error) {

@@ -9,7 +9,7 @@
       "source": "https://github.com/Linductor-alkaid/mira.git",
       "path": "third_party/mira",
       "version": "0.1.0",
-      "commit": "da36407389b9ab8f013d0b0e8149cefa2c90f822",
+      "commit": "71ffc4b14c7651e7916795738b89f1d88d9051e2",
       "notes": "DEC-160: Mira owns Mirador sessions and pin. DEC-161: M40 native and host-transport MCP tool catalog.",
       "license": "AGPL-3.0",
       "consumption": "add_subdirectory；Mirage::core 经由别名 Mira::core 链接",

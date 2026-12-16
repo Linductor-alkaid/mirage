@@ -85,6 +85,7 @@ void agent_experience_keeps_its_turn_identity() {
     experience.event_id = mira::EventId::generate().to_string();
     experience.goal_digest = mira::digest_string("private task").to_string();
     experience.outcome = "completed";
+    experience.tool_calls = 2;
 
     MIRAGE_CHECK(store->record_agent_task(experience, error));
     const auto initial = store->find_agent_task(experience.turn_id, error);
@@ -99,6 +100,31 @@ void agent_experience_keeps_its_turn_identity() {
     MIRAGE_CHECK(!store->record_agent_task(experience, error));
     MIRAGE_CHECK(!error.empty());
     MIRAGE_CHECK(store->find_agent_task(experience.turn_id, error) == initial && error.empty());
+    const auto recall = [&](const auto &source, const std::string &text = "private task") {
+        return store->tool_experience(source.session_id, source.turn_id, source.event_id, text,
+                                      error);
+    };
+    MIRAGE_CHECK(!recall(experience)); // Prior independent task and turn IDs.
+    experience.task_id = experience.turn_id = mira::TaskId::generate().to_string();
+    experience.event_id = mira::EventId::generate().to_string();
+    MIRAGE_CHECK(store->record_agent_task(experience, error));
+    const auto result = recall(experience);
+    MIRAGE_CHECK(result && result->outcome == mira::ConversationOutcome::Failed &&
+                 result->tool_calls == 2);
+    MIRAGE_CHECK(!recall(experience, "other task"));
+    auto other = experience;
+    other.session_id = mira::SessionId::generate().to_string();
+    MIRAGE_CHECK(!recall(other));
+    other = experience;
+    other.event_id = mira::EventId::generate().to_string();
+    MIRAGE_CHECK(!recall(other));
+    experience.task_id = experience.turn_id = mira::TaskId::generate().to_string();
+    experience.event_id = mira::EventId::generate().to_string();
+    experience.outcome = "cancelled";
+    MIRAGE_CHECK(store->record_agent_task(experience, error));
+    const auto interrupted = recall(experience);
+    MIRAGE_CHECK(interrupted && interrupted->outcome == mira::ConversationOutcome::Cancelled);
+    MIRAGE_CHECK(error.empty());
     MIRAGE_CHECK(store->close(error));
 }
 

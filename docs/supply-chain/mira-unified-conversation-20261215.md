@@ -53,3 +53,7 @@ M15-29k20 按 [DEC-161](../decisions/DEC-161-host-tool-catalog.md) 从 `1fdc125`
 ## 2026-12-16 中断后核实工具结果
 
 M15-29k21 按 [DEC-161](../decisions/DEC-161-host-tool-catalog.md) 从 `3d28abe` 升级至 `da36407389b9ab8f013d0b0e8149cefa2c90f822`。核对历史提示、预算和来源投影。离线配置通过，原有依赖、许可、权限和网络范围不变。回退时同步恢复 gitlink、锁及验收预期。远端构建前需发布 Mira 修订。验证见 [M15](../plans/m15-supervised-rpa-experience.md)。
+
+## 2026-12-16 按结算来源读取工具经验
+
+M15-29k22 按 [DEC-161](../decisions/DEC-161-host-tool-catalog.md) 从 `da36407` 升级至 `71ffc4b14c7651e7916795738b89f1d88d9051e2`。核对受管入口的经验读取范围、去重与预算。离线配置通过，原有依赖、许可、权限和网络范围不变。回退时同步恢复经验适配、gitlink、锁及验收预期。远端构建前需发布 Mira 修订。验证见 [M15](../plans/m15-supervised-rpa-experience.md)。

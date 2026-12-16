@@ -26,6 +26,7 @@ struct OperationContext;
 
 namespace mirage::integration {
 struct WorkflowRecoveryModel;
+class WorkflowLearningStore;
 struct DeploymentTools;
 
 struct DialogHistoryTurn {
@@ -34,6 +35,7 @@ struct DialogHistoryTurn {
     std::optional<std::string> reply_text;
     std::int64_t recorded_at_ms = 0;
     std::string settlement_event_id{};
+    std::string turn_id{};
 };
 
 enum class DesktopAccess { Denied, ReadOnly, Full };
@@ -258,15 +260,13 @@ class ModelLayer {
     /// lease settlement. Unverified/uncertain effects prevent success; passing
     /// evidence establishes declared local conditions, not arbitrary intent.
     /// The caller bridges task cancellation into cancel for provider calls.
-    DialogCompletion complete_turn(DesktopAccess access, const std::string &user_text,
-                                   const mira::OperationContext &context,
-                                   const std::string &reasoning = "",
-                                   DialogPreviewSink preview = {}, DialogProcessSink process = {},
-                                   const mirage::desktop::CancelToken &cancel = {},
-                                   DialogModelActivitySink activity = {},
-                                   DialogThinkingPreviewSink thinking_preview = {},
-                                   const std::string &product_session_id = {},
-                                   std::span<const DialogHistoryTurn> history = {});
+    DialogCompletion complete_turn(
+        DesktopAccess access, const std::string &user_text, const mira::OperationContext &context,
+        const std::string &reasoning = "", DialogPreviewSink preview = {},
+        DialogProcessSink process = {}, const mirage::desktop::CancelToken &cancel = {},
+        DialogModelActivitySink activity = {}, DialogThinkingPreviewSink thinking_preview = {},
+        const std::string &product_session_id = {}, std::span<const DialogHistoryTurn> history = {},
+        const WorkflowLearningStore *learning = nullptr);
 
     /// Ordered teardown: waits out any in-flight dialog completion (bounded
     /// by the profile transport deadlines), then settles the transport's
