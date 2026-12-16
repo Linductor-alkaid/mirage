@@ -10,11 +10,11 @@ native-release 与 DEB 交付完成；Release 120/120、真实推理与包校验
 > 版本：0.1
 > 负责人：Mirage 维护者
 > 依据：[《Mirage：Linux - Windows 桌面端设计方案》](../design/Mirage：Linux%20-%20Windows%20桌面端设计方案.md)（下称"设计文档"）
-> 更新日期：2026-12-16（同步受管单轮执行和中断恢复）
+> 更新日期：2026-12-16（同步消息重投去重和接纳回执查询）
 
 ## 当前状态
 
-2026-12-16，[M15-29j/k1](m15-supervised-rpa-experience.md) 已交给 Mira 合并工具目录并执行当轮。在产品历史持久化启用时，确认接收前保存输入。重启可查中断记录，避免自动重放外部动作。完整持久收发仍在迁移。
+2026-12-16，[M15-29j/k1/k2](m15-supervised-rpa-experience.md) 已交给 Mira 合并工具目录并执行当轮。在产品历史持久化启用时，确认接收前保存输入。重启可查中断记录，避免自动重放外部动作。同一会话保留历史内可按消息 ID 取回原回执。原生前端超时只补查一次，无法确认时保留草稿。记忆与持久交付仍在迁移。
 
 2026-12-15：[M15-29](m15-supervised-rpa-experience.md) 已在生产 `ModelLayer` 和真实服务 IPC 联验签名 HTTP MCP 部署目录，启动参数见[接入示例](../examples/deployment-tools.md)，生产受管会话迁移仍在进行。
 

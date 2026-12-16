@@ -84,7 +84,23 @@ config.model.deployment_tools = std::move(binding);
 
 流式调用遇到 Messages 协议次序错误时，只有当轮还没有派发工具且恢复预算充足，Mira 才会关闭流式预览并以非流式请求重试一次。该请求仍计入当轮模型步数。已派发工具的会话会报告错误，避免重放桌面输入或远端调用。
 
-启用历史持久化时，服务先保存输入再确认接收。写入失败会拒绝本轮，模型和工具不会启动。服务意外退出后，未完成结算的输入会以原轮次 ID 显示为失败。外部操作的实际结果可能未知，请先核实，再决定是否重试。重启不会自动重放，新提交的请求仍会作为新轮次处理。
+启用历史持久化时，服务先保存输入再确认接收。写入失败会拒绝本轮，模型和工具不会启动。服务意外退出后，未完成结算的输入会以原轮次 ID 显示为失败。外部操作的实际结果可能未知，请先核实，再决定是否重试。重启不会自动重放。
+
+## 发送超时后查询回执
+
+客户端和服务须同步升级。每次主动发送生成一个新的 128 位 `message_id`，编码为 32 位小写十六进制。请在提交前保存该值。下面两帧使用同一消息 ID 和不同的帧 ID。第一帧发出后如果没有及时收到回执，在可用连接上发送第二帧即可。
+
+```json
+{"v":1,"id":31,"op":"session.chat","session_id":"session-1","message_id":"1234567890abcdef1234567890abcdef","text":"查询服务状态","access":"read_only"}
+```
+
+```json
+{"v":1,"id":32,"op":"session.chat.receipt","session_id":"session-1","message_id":"1234567890abcdef1234567890abcdef"}
+```
+
+回执只表示服务曾接纳输入。用返回的 `turn_id` 在 `session.chat.history` 核对结果。同一会话保留最近 200 轮。在此范围内重投原请求将取回原回执，更改正文、权限、推理选项或替换目标会被拒绝。主动发送相同正文并使用新 ID 会启动新一轮。
+
+记录被替换、淘汰或删除后，查询会返回 `not_found`。此时仍可能发生过外部操作，请先核实，避免自动重发。未开启历史持久化时，重启后无法查询上次进程的回执。旧历史没有消息 ID，仍可阅读。
 
 ## 收拢与验证
 
@@ -94,6 +110,7 @@ Linux 启用 OpenSSL 验签且可用 Python 3.11 及以上版本时可运行以�
 
 ```bash
 cmake --build build/debug --target mirage-service deployment_tools_test
+python3 -B tests/manual/unified_conversation_acceptance.py build/debug/apps/mirage-service
 ctest --test-dir build/debug -R '^(deployment_tools_test|mcp_service_acceptance|mcp_launcher_acceptance|mcp_offline_approval)$' --output-on-failure
 ```
 
