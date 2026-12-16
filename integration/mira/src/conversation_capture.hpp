@@ -261,6 +261,7 @@ class ObservedProvider final : public mira::IModelProvider {
     std::function<void(const mira::ModelRequest &, const mira::OperationContext &)> consumed;
     ConversationCapture *capture = nullptr; // scoped to the serialized caller task
     DialogModelActivitySink activity;
+    std::string history_key; // bounded to the serialized CaptureScope
     // Diagnostics sink for provider-reported usage (counts only, no
     // content); invoked from record_usage_anchor's quality gate.
     std::function<void(const mira::ModelUsage &)> usage_observer;
@@ -376,7 +377,8 @@ class ObservedProvider final : public mira::IModelProvider {
         std::uint64_t used = estimate;
         {
             std::lock_guard<std::mutex> guard(anchor_mutex_);
-            if (const auto anchor = anchors_.find(context.session.to_string());
+            if (const auto anchor = anchors_.find(
+                    (history_key.empty() ? context.session.to_string() : history_key));
                 anchor != anchors_.end()) {
                 const auto growth = estimate > anchor->second.local_estimate
                                         ? estimate - anchor->second.local_estimate
@@ -405,7 +407,7 @@ class ObservedProvider final : public mira::IModelProvider {
         if (anchors_.size() >= 512)
             anchors_.clear();
         anchors_.insert_or_assign(
-            context.session.to_string(),
+            (history_key.empty() ? context.session.to_string() : history_key),
             UsageAnchor{*usage.input_tokens, mira::estimate_input_tokens(request)});
         if (usage_observer)
             usage_observer(usage);
@@ -430,6 +432,7 @@ struct CaptureScope {
         provider.request_guard = {};
         provider.consumed = {};
         provider.capture = nullptr;
+        provider.history_key.clear();
         provider.activity = {};
     }
 };

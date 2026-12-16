@@ -102,12 +102,8 @@ struct TaskRegistry {
     }
 };
 
-/// Session registry (DEC-021): every session the service knows — the
-/// primary session opened at start() and the ones admitted through
-/// session.open — with its registration wall-clock time. Service-memory
-/// state; the pinned runtime stays the session-state authority (session.list
-/// projects live views). Nonzero `capacity` opts into a count limit (DEC-101).
-/// All access happens under `mutex`.
+/// Product histories, including the default view and restored views (DEC-161).
+/// Access under mutex. Nonzero capacity limits the number of views.
 struct SessionRegistry {
     std::mutex mutex;
     std::map<std::string, std::int64_t> created_at_ms;

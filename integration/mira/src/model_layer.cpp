@@ -839,7 +839,7 @@ DialogCompletion ModelLayer::complete_turn(
     if (trace_session.is_nil())
         trace_session = mira::SessionId::generate();
     if (turn_context.session.is_nil())
-        turn_context.session = trace_session;
+        turn_context.session = mira::SessionId::generate();
     auto recalled =
         detail::select_dialog_history(trace_session, settled_history, user_text,
                                       impl_->profile->capabilities.limits.max_context_tokens);
@@ -863,7 +863,8 @@ DialogCompletion ModelLayer::complete_turn(
     // model-input supplier (single-threaded within this turn).
     detail::ControlledInputTools controlled_input(impl_->executor, turn_desktop, turn_context,
                                                   cancel, impl_->controlled_input_worker);
-    const std::string session_key = turn_context.session.to_string();
+    const std::string session_key = trace_session.to_string();
+    impl_->observed->history_key = session_key;
     const auto screen_capability = turn_desktop.environment
                                        ? turn_desktop.environment->screen_capability()
                                        : mirage::desktop::ScreenCapability::Unavailable;

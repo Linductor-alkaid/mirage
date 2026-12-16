@@ -391,7 +391,7 @@ void run_dialog_turn(const std::shared_ptr<detail::ServiceCore> &core, std::stri
                                                desktop_cancel, activity, thinking_preview,
                                                session_id, history)
             : mirage::integration::DialogCompletion{};
-    if (!agent_task_id.empty()) {
+    {
         const auto settled =
             core->executor
                 .submit_on(
@@ -402,7 +402,8 @@ void run_dialog_turn(const std::shared_ptr<detail::ServiceCore> &core, std::stri
                                 ? core->host.cancel_task(TaskIdentity{agent_task_id})
                                 : core->host.complete_task(TaskIdentity{agent_task_id},
                                                            completion.ok, completion.error);
-                        if (result.ok && core->workflow_learning && core->session_state_store &&
+                        if (result.ok && access != integration::DesktopAccess::Denied &&
+                            core->workflow_learning && core->session_state_store &&
                             !completion.settlement_event_id.empty()) {
                             try {
                                 learn({.session_id = session_id,
@@ -1653,13 +1654,12 @@ struct RuntimeService::Impl {
                 }
                 session_id = *request.session_id;
             } else {
-                session_id = core->host.primary_session().id;
+                session_id = core->primary_history;
             }
         }
 
         // On the serial thread: direct host call is the owner discipline.
-        const TaskSubmissionResult submission =
-            core->host.submit_task(SessionIdentity{session_id}, request.goal);
+        const TaskSubmissionResult submission = core->host.submit_task(request.goal);
         if (!submission.ok) {
             fail(connection_id, correlation_id, submission.error.code, submission.error.message);
             return;
@@ -1984,10 +1984,7 @@ struct RuntimeService::Impl {
         respond(connection_id, correlation_id, std::move(list));
     }
 
-    /// Serial thread: the session registry snapshot (DEC-021) — the resync
-    /// face of the session event stream. State is projected live from the
-    /// pinned runtime; an entry whose pinned view fails surfaces the
-    /// conservative `failed` name instead of an invented state.
+    /// Product history and availability, independent of execution sessions.
     void handle_session_list(std::uint64_t connection_id, std::uint64_t correlation_id) {
         std::vector<std::pair<std::string, std::int64_t>> registered;
         {
@@ -2003,19 +2000,13 @@ struct RuntimeService::Impl {
             ipc::SessionSummary summary;
             summary.id = session.first;
             summary.created_at_ms = session.second;
-            const auto rebound = core->harness_sessions.find(session.first);
-            const SessionViewResult view = core->host.session_view(SessionIdentity{
-                rebound == core->harness_sessions.end() ? session.first : rebound->second});
-            summary.state = view.ok ? view.view.state : "failed";
+            summary.state = "autonomous";
             list.sessions.push_back(std::move(summary));
         }
         respond(connection_id, correlation_id, std::move(list));
     }
 
-    /// Serial thread: open one more session on the hosted pinned runtime
-    /// (DEC-021). Capacity is refused explicitly; the pinned receipt waits
-    /// for the bounded command budget, exactly like the primary session at
-    /// start().
+    /// Opening a history does not allocate runtime resources.
     void handle_session_open(std::uint64_t connection_id, std::uint64_t correlation_id) {
         {
             std::lock_guard lock(core->sessions.mutex);
@@ -2026,41 +2017,25 @@ struct RuntimeService::Impl {
                 return;
             }
         }
-        const SessionOpenResult opened = core->host.open_session();
-        if (!opened.ok) {
-            fail(connection_id, correlation_id, opened.error.code, opened.error.message);
-            return;
-        }
-        std::string state = "opening";
+        const auto history = conversation::generate_id();
         {
             std::lock_guard lock(core->sessions.mutex);
-            core->sessions.created_at_ms.emplace(opened.session.id, wall_now_ms());
-        }
-        const SessionViewResult view = core->host.session_view(opened.session);
-        if (view.ok) {
-            state = view.view.state;
+            core->sessions.created_at_ms.emplace(history, wall_now_ms());
         }
         // The registry entry is the fact; the event the notification.
         ipc::SessionUpdatedEvent event;
-        event.session_id = opened.session.id;
-        event.state = state;
+        event.session_id = history;
+        event.state = "autonomous";
         core->events.publish_session_update(std::move(event));
         detail::persist_session_state(core);
-        respond(connection_id, correlation_id, ipc::SessionOpened{opened.session.id});
+        respond(connection_id, correlation_id, ipc::SessionOpened{history});
     }
 
-    /// Serial thread: close one session and drop its registry entry
-    /// (DEC-026 backlog item 2). The pinned close cancels the session's
-    /// non-terminal tasks and settles it Closed; the local drivers of those
-    /// tasks get the same cooperative interruption task.cancel uses so
-    /// in-flight provider actions end promptly. The primary session is
-    /// product equipment (opened at start, task.submit's default binding)
-    /// and is refused before anything is touched; unknown ids are the same
-    /// stable not_found as the other session faces. Removal is the fact;
-    /// session.updated carries the closed state as the notification.
+    /// Cancel only tasks associated with this product history. The shared
+    /// execution environment remains available to other histories.
     void handle_session_close(std::uint64_t connection_id, std::uint64_t correlation_id,
                               std::string session_id) {
-        if (core->host.primary_session().id == session_id) {
+        if (core->primary_history == session_id) {
             fail(connection_id, correlation_id, "invalid_state",
                  "the primary session cannot be closed");
             return;
@@ -2087,6 +2062,14 @@ struct RuntimeService::Impl {
                     }
                 }
             }
+            for (const auto &task_id : driver_ids) {
+                const auto cancelled = core->host.cancel_task(TaskIdentity{task_id});
+                if (!cancelled.ok) {
+                    fail(connection_id, correlation_id, cancelled.error.code,
+                         cancelled.error.message);
+                    return;
+                }
+            }
             {
                 std::lock_guard lock(core->drivers_mutex);
                 for (const std::string &task_id : driver_ids) {
@@ -2097,26 +2080,10 @@ struct RuntimeService::Impl {
                 }
             }
         }
-        // A hydrated session has no pinned counterpart until the native
-        // harness lazily reopens one (DEC-039). Close that target when present;
-        // otherwise remove only product state. Live sessions use their own ID.
-        const bool hydrated = core->hydrated_sessions.count(session_id) != 0;
-        const auto rebound = core->harness_sessions.find(session_id);
-        const std::string pinned_id =
-            rebound == core->harness_sessions.end() ? session_id : rebound->second;
-        if (!hydrated || rebound != core->harness_sessions.end()) {
-            const HostOutcome closed = core->host.close_session(SessionIdentity{pinned_id});
-            if (!closed.ok) {
-                fail(connection_id, correlation_id, closed.error.code, closed.error.message);
-                return;
-            }
-        }
         {
             std::lock_guard lock(core->sessions.mutex);
             core->sessions.created_at_ms.erase(session_id);
         }
-        core->hydrated_sessions.erase(session_id);
-        core->harness_sessions.erase(session_id);
         detail::persist_session_state(core);
         // The dialog thread dies with the session (DEC-027): the log entry is
         // removed (freeing the dialog registry slot for reuse) and any
@@ -2147,14 +2114,7 @@ struct RuntimeService::Impl {
                 }
             }
         }
-        // Post-close state from the pinned view; the close command's own
-        // settled post-condition is Closed, so a failed view read still
-        // reports the command's outcome rather than an invented state.
-        std::string state = "closed";
-        const SessionViewResult view = core->host.session_view(SessionIdentity{pinned_id});
-        if (view.ok) {
-            state = view.view.state;
-        }
+        const std::string state = "closed";
         ipc::SessionUpdatedEvent event;
         event.session_id = session_id;
         event.state = state;
@@ -2192,33 +2152,16 @@ struct RuntimeService::Impl {
             }
         }
         std::unique_lock state_lock(core->session_state_mutex);
-        const bool primary = id == core->host.primary_session().id;
+        const bool primary = id == core->primary_history;
         // Write the intended state before mutating identities. A failed disk
         // write leaves both the runtime and the visible history untouched.
         if (!detail::persist_session_state(core, id, primary, true)) {
             fail(connection, correlation, "internal", "cannot persist session deletion");
             return;
         }
-        const auto rebound = core->harness_sessions.find(id);
-        if (!primary &&
-            (!core->hydrated_sessions.count(id) || rebound != core->harness_sessions.end())) {
-            const auto pinned_id = rebound == core->harness_sessions.end() ? id : rebound->second;
-            const auto closed = core->host.close_session(SessionIdentity{pinned_id});
-            if (!closed.ok) {
-                const bool restored = detail::persist_session_state(core, {}, false, true);
-                fail(connection, correlation, closed.error.code,
-                     restored ? closed.error.message
-                              : "cannot close session or restore persisted history");
-                return;
-            }
-        }
         if (!primary) {
-            {
-                std::lock_guard lock(core->sessions.mutex);
-                core->sessions.created_at_ms.erase(id);
-            }
-            core->hydrated_sessions.erase(id);
-            core->harness_sessions.erase(id);
+            std::lock_guard lock(core->sessions.mutex);
+            core->sessions.created_at_ms.erase(id);
         }
         {
             std::lock_guard lock(core->dialogs.mutex);
@@ -2812,7 +2755,7 @@ struct RuntimeService::Impl {
         std::string turn_id;
         auto pet_feed = std::make_shared<detail::PetTextFeed>();
         std::string agent_task_id;
-        std::string host_session_id = request.session_id;
+        std::string host_session_id;
         std::uint64_t sequence = 0;
         std::optional<detail::SessionDialogLog> previous_log;
         std::optional<detail::DialogTurnRecord> evicted;
@@ -2828,7 +2771,8 @@ struct RuntimeService::Impl {
                     std::find_if(log.turns.begin(), log.turns.end(), [&log](const auto &turn) {
                         return turn.turn_id == log.in_flight_turn_id;
                     });
-                if (desktop || (active != log.turns.end() && !active->agent_task_id.empty())) {
+                if (desktop ||
+                    (active != log.turns.end() && active->submission.access != "chat_only")) {
                     fail(connection_id, correlation_id, "invalid_state",
                          "another model turn is active");
                     return;
@@ -2875,30 +2819,13 @@ struct RuntimeService::Impl {
                 }
                 previous_log = log;
             }
-            if (desktop) {
-                if (core->hydrated_sessions.contains(request.session_id)) {
-                    auto rebound = core->harness_sessions.find(request.session_id);
-                    if (rebound == core->harness_sessions.end()) {
-                        const auto opened = core->host.open_session();
-                        if (!opened.ok) {
-                            fail(connection_id, correlation_id, opened.error.code,
-                                 opened.error.message);
-                            return;
-                        }
-                        rebound =
-                            core->harness_sessions.emplace(request.session_id, opened.session.id)
-                                .first;
-                    }
-                    host_session_id = rebound->second;
-                }
-                const auto hosted =
-                    core->host.submit_task(SessionIdentity{host_session_id}, request.text);
-                if (!hosted.ok) {
-                    fail(connection_id, correlation_id, hosted.error.code, hosted.error.message);
-                    return;
-                }
-                agent_task_id = hosted.task.id;
+            const auto hosted = core->host.submit_task(request.text);
+            if (!hosted.ok) {
+                fail(connection_id, correlation_id, hosted.error.code, hosted.error.message);
+                return;
             }
+            agent_task_id = hosted.task.id;
+            host_session_id = hosted.execution_session.id;
             if (previous_log)
                 log.turns.pop_back();
             else if (log.turns.size() >= log.max_turns) {
@@ -2951,16 +2878,14 @@ struct RuntimeService::Impl {
                     mirage::integration::DialogCompletion failed;
                     failed.failed = true;
                     failed.error = "model task failed unexpectedly";
-                    if (!agent_task_id.empty()) {
-                        (void)core->executor
-                            .submit_on(core->serial,
-                                       [core, agent_task_id] {
-                                           return core->host.complete_task(
-                                               TaskIdentity{agent_task_id}, false,
-                                               "Agent driver exception");
-                                       })
-                            .get();
-                    }
+                    (void)core->executor
+                        .submit_on(core->serial,
+                                   [core, agent_task_id] {
+                                       return core->host.complete_task(TaskIdentity{agent_task_id},
+                                                                       false,
+                                                                       "Agent driver exception");
+                                   })
+                        .get();
                     settle_dialog_turn(core, session_id, turn_id, failed);
                     raw->refresh_pet_from_dialog();
                     throw; // Executor failure remains observable.
@@ -2997,9 +2922,8 @@ struct RuntimeService::Impl {
                 std::lock_guard lock(core->drivers_mutex);
                 core->drivers.emplace("dialog-" + turn_id, std::move(dialog_submission));
             }
-            if (!agent_task_id.empty())
-                (void)core->host.complete_task(TaskIdentity{agent_task_id}, false,
-                                               "Dialog admission failed");
+            (void)core->host.complete_task(TaskIdentity{agent_task_id}, false,
+                                           "Dialog admission failed");
             fail(connection_id, correlation_id, "unavailable",
                  admitted ? "conversation input could not be persisted"
                           : "model task admission failed");
@@ -4569,11 +4493,6 @@ RuntimeService::start(std::shared_ptr<mirage::integration::DesktopEnvironmentBin
                 }
                 impl_->core->sessions.created_at_ms.emplace(session.id, session.created_at_ms);
                 ++restored_count;
-                // The pinned counterpart is gone with the previous era:
-                // history is product state. Native session.chat lazily
-                // reopens a pinned harness target (DEC-039); desktop
-                // task.submit still has no recovered pinned session.
-                impl_->core->hydrated_sessions.insert(session.id);
                 // Preserve the raw inputs used by the next persistence snapshot,
                 // including journal-only histories restored from legacy files.
                 impl_->core->journal_raw.emplace(session.id, session.journal);
@@ -4734,12 +4653,10 @@ RuntimeService::start(std::shared_ptr<mirage::integration::DesktopEnvironmentBin
 
     impl_->publish_host_status(HostStatus::Running);
 
-    // The primary session enters the registry (DEC-021); session.list
-    // reports it alongside the session.open ones.
     {
-        const SessionIdentity primary = impl_->core->host.primary_session();
         std::lock_guard lock(impl_->core->sessions.mutex);
-        impl_->core->sessions.created_at_ms.emplace(primary.id, wall_now_ms());
+        impl_->core->primary_history = conversation::generate_id();
+        impl_->core->sessions.created_at_ms.emplace(impl_->core->primary_history, wall_now_ms());
     }
 
     if (impl_->config.tray_carrier) {

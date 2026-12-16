@@ -160,10 +160,8 @@ struct ListPermissionsRequest {};
 /// opened at service start. The snapshot face of the session event stream.
 struct ListSessionsRequest {};
 
-/// Opens one more session on the hosted pinned runtime (DEC-021), bound to
-/// the same desktop environment. Fails with the stable `unavailable` error
-/// when the service-side session capacity is exhausted; pinned rejections
-/// surface in the passthrough shape.
+/// Creates a product history for receipts, display and tool permissions.
+/// No runtime session is opened. Capacity exhaustion reports unavailable.
 struct OpenSessionRequest {};
 
 /// Requests one session's conversation history (DEC-021): the pinned
@@ -176,15 +174,8 @@ struct SessionHistoryRequest {
     std::optional<int> limit;
 };
 
-/// Closes one session and removes its product registry entry (DEC-026
-/// backlog item 2, M5-06): the pinned close cancels the session's
-/// non-terminal tasks and settles it Closed, and the service drops the
-/// registry entry so session.list no longer reports it (the freed capacity
-/// is reusable). The primary session is product equipment opened at start
-/// and anchors task.submit's default binding — closing it is refused with
-/// the stable `invalid_state` error. Unknown ids are a stable not_found;
-/// the pinned close is idempotent (an already Closed session replays as a
-/// NoOp).
+/// Closes a product history and cancels its tasks. Closing the default
+/// history reports invalid_state. Unknown identities report not_found.
 struct CloseSessionRequest {
     std::string session_id;
 };

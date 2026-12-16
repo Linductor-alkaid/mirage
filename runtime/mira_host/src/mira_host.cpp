@@ -127,31 +127,6 @@ TaskProgress project_task_state(mira::TaskState state) {
     return TaskProgress::Unknown;
 }
 
-/// Stable lowercase wire form of the pinned SessionState (DEC-021); never
-/// translated, the product layer matches on it and the golden vectors pin
-/// the set on both ends.
-const char *session_state_name(mira::SessionState state) {
-    switch (state) {
-    case mira::SessionState::Opening:
-        return "opening";
-    case mira::SessionState::Autonomous:
-        return "autonomous";
-    case mira::SessionState::TakeoverPending:
-        return "takeover_pending";
-    case mira::SessionState::HumanControlled:
-        return "human_controlled";
-    case mira::SessionState::Resuming:
-        return "resuming";
-    case mira::SessionState::Closing:
-        return "closing";
-    case mira::SessionState::Closed:
-        return "closed";
-    case mira::SessionState::Failed:
-        return "failed";
-    }
-    return "failed";
-}
-
 } // namespace
 
 const char *host_status_name(HostStatus status) {
@@ -207,8 +182,7 @@ struct MiraHost::Impl {
     mira::MiraRuntime runtime;
     std::atomic<HostStatus> status{HostStatus::Stopped};
     mira::SessionId session_id;
-    /// The pinned environment start() bound; further sessions (DEC-021)
-    /// open against the same environment.
+    // Shared with the workflow runtime.
     std::shared_ptr<mira::IEnvironment> environment;
     bool runtime_initialized = false;
     HostShutdownReport last_shutdown_report;
@@ -306,11 +280,6 @@ MiraHost::start(std::shared_ptr<mirage::integration::DesktopEnvironmentBinding> 
 }
 
 TaskSubmissionResult MiraHost::submit_task(const std::string &goal) {
-    return submit_task(SessionIdentity{impl_->session_id.to_string()}, goal);
-}
-
-TaskSubmissionResult MiraHost::submit_task(const SessionIdentity &session,
-                                           const std::string &goal) {
     const HostStatus current = impl_->status.load();
     if (current != HostStatus::Running) {
         return TaskSubmissionResult{
@@ -323,12 +292,6 @@ TaskSubmissionResult MiraHost::submit_task(const SessionIdentity &session,
         return TaskSubmissionResult{
             false, {}, host_error("invalid_argument", "goal must not be empty")};
     }
-    const auto session_id = mira::SessionId::parse(session.id);
-    if (!session_id || session_id->is_nil()) {
-        return TaskSubmissionResult{
-            false, {}, host_error("invalid_argument", "malformed session identity")};
-    }
-
     // M28/DEC-068 §4.5: TaskSpec carries optional user_constraints; default
     // construction keeps this site stable as the pinned struct grows and
     // satisfies -Wmissing-field-initializers for every added member. Mirage
@@ -336,7 +299,7 @@ TaskSubmissionResult MiraHost::submit_task(const SessionIdentity &session,
     // via its input seam, not by rewriting the goal.
     mira::TaskSpec task_spec;
     task_spec.goal = goal;
-    const auto submission = impl_->runtime.submit_task(session_id.value(), task_spec);
+    const auto submission = impl_->runtime.submit_task(impl_->session_id, std::move(task_spec));
     if (!submission) {
         return TaskSubmissionResult{false, {}, pinned_error(submission.error())};
     }
@@ -351,88 +314,12 @@ TaskSubmissionResult MiraHost::submit_task(const SessionIdentity &session,
                                         ? pinned_error(*outcome.value().error)
                                         : host_error("pinned_runtime", "task submission failed")};
     }
-    return TaskSubmissionResult{true, TaskIdentity{submission.value().id.to_string()}, {}};
+    return TaskSubmissionResult{
+        true, TaskIdentity{submission.value().id.to_string()}, {}, primary_session()};
 }
 
 SessionIdentity MiraHost::primary_session() const {
     return SessionIdentity{impl_->session_id.to_string()};
-}
-
-SessionOpenResult MiraHost::open_session() {
-    const HostStatus current = impl_->status.load();
-    if (current != HostStatus::Running) {
-        return SessionOpenResult{
-            false,
-            {},
-            host_error("invalid_state", std::string("open_session() requires a Running host, "
-                                                    "got ") +
-                                            host_status_name(current))};
-    }
-    if (!impl_->environment) {
-        return SessionOpenResult{
-            false, {}, host_error("invalid_state", "host has no bound environment")};
-    }
-
-    const auto session = impl_->runtime.open_session(impl_->environment);
-    if (!session) {
-        return SessionOpenResult{false, {}, pinned_error(session.error())};
-    }
-    const auto receipt = session.value().command.receipt(impl_->config.command_wait);
-    if (!receipt || receipt.value().status != mira::ReceiptStatus::Accepted) {
-        return SessionOpenResult{
-            false,
-            {},
-            receipt ? host_error("pinned_runtime", "session open command was rejected")
-                    : pinned_error(receipt.error())};
-    }
-    return SessionOpenResult{true, SessionIdentity{session.value().id.to_string()}, {}};
-}
-
-HostOutcome MiraHost::close_session(const SessionIdentity &session) {
-    const HostStatus current = impl_->status.load();
-    if (current != HostStatus::Running) {
-        return failed(
-            host_error("invalid_state", std::string("close_session() requires a Running host, "
-                                                    "got ") +
-                                            host_status_name(current)));
-    }
-    const auto session_id = mira::SessionId::parse(session.id);
-    if (!session_id || session_id->is_nil()) {
-        return failed(host_error("invalid_argument", "malformed session identity"));
-    }
-
-    const auto closed = impl_->runtime.close_session(session_id.value());
-    if (!closed) {
-        return failed(pinned_error(closed.error()));
-    }
-    const auto outcome = closed.value().outcome(impl_->config.command_wait);
-    if (!outcome) {
-        return failed(pinned_error(outcome.error()));
-    }
-    if (outcome.value().status == mira::SettlementStatus::Failed) {
-        return failed(outcome.value().error ? pinned_error(*outcome.value().error)
-                                            : host_error("pinned_runtime", "session close failed"));
-    }
-    // Applied and NoOp both mean the session is Closed (the pinned close is
-    // idempotent over an already Closed session).
-    return HostOutcome{true, {}};
-}
-
-SessionViewResult MiraHost::session_view(const SessionIdentity &session) const {
-    const auto session_id = mira::SessionId::parse(session.id);
-    if (!session_id || session_id->is_nil()) {
-        return SessionViewResult{false, SessionView{},
-                                 host_error("invalid_argument", "malformed session identity")};
-    }
-    const auto snapshot = impl_->runtime.session_snapshot(session_id.value());
-    if (!snapshot) {
-        return SessionViewResult{false, SessionView{}, pinned_error(snapshot.error())};
-    }
-    SessionView view;
-    view.id = session.id;
-    view.state = session_state_name(snapshot.value().state);
-    view.environment_epoch = snapshot.value().environment_epoch;
-    return SessionViewResult{true, std::move(view), {}};
 }
 
 HostOutcome MiraHost::cancel_task(const TaskIdentity &task) {

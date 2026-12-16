@@ -2383,16 +2383,20 @@ void scenario_session_state_round_trip_across_restart() {
         MIRAGE_CHECK(!turns.empty() && turns.front().event_trace == trace_before_restart);
     }
 
-    // Declared hydration limitation (fix fdc3b00): task.submit has no
-    // pinned session to reach for a rehydrated session — the honest
-    // read-only-history-view semantics, pinned verbatim.
+    // An explicit new input can target restored product history. No execution
+    // session from the previous process is needed or reconstructed.
     ipc::SubmitTaskRequest to_hydrated;
-    to_hydrated.goal = "注定被拒的任务";
+    to_hydrated.goal = "读取历史会话中的测试文件";
     to_hydrated.session_id = session_id;
     to_hydrated.steps.push_back({ipc::StepKind::FilesystemRead, note.string()});
-    const ipc::Response refused = second_client.call(to_hydrated, kCallBudget);
-    MIRAGE_CHECK(!refused.ok);
-    MIRAGE_CHECK(refused.error.code == "pinned_runtime");
+    const auto submitted_again = second_client.call(to_hydrated, kCallBudget);
+    MIRAGE_CHECK(submitted_again.ok);
+    const auto *recovered_ack = std::get_if<ipc::TaskSubmitted>(&submitted_again.payload);
+    MIRAGE_CHECK(recovered_ack && recovered_ack->session_id == session_id);
+    if (recovered_ack) {
+        const auto finished = wait_terminal(config.socket_path, recovered_ack->task_id);
+        MIRAGE_CHECK(finished && finished->progress == "Completed");
+    }
 
     // Close-does-not-resurrect regression (round-2 finding): the hydrated
     // session is closed on the second instance — the close is service-side
