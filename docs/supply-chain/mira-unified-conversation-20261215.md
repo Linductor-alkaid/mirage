@@ -57,3 +57,7 @@ M15-29k21 按 [DEC-161](../decisions/DEC-161-host-tool-catalog.md) 从 `3d28abe`
 ## 2026-12-16 按结算来源读取工具经验
 
 M15-29k22 按 [DEC-161](../decisions/DEC-161-host-tool-catalog.md) 从 `da36407` 升级至 `71ffc4b14c7651e7916795738b89f1d88d9051e2`。核对受管入口的经验读取范围、去重与预算。离线配置通过，原有依赖、许可、权限和网络范围不变。回退时同步恢复经验适配、gitlink、锁及验收预期。远端构建前需发布 Mira 修订。验证见 [M15](../plans/m15-supervised-rpa-experience.md)。
+
+## 2026-12-16 工具历史与受管记忆合并
+
+M15-29k25 按 [DEC-161](../decisions/DEC-161-host-tool-catalog.md) 从 `71ffc4b` 升级至 `9b51137f5825b8d7c5c91a74672a7f5d372840f2`。核对 `ManagedTurnExecution` 的记忆借用时限、Gateway 已绑定时拒绝和历史候选额度。离线配置已核对 gitlink、锁和嵌套依赖。无新增依赖、许可、权限或网络请求。回退时一并恢复 gitlink 和锁。远端构建前需发布 Mira 修订。验证见 [M15](../plans/m15-supervised-rpa-experience.md)。
