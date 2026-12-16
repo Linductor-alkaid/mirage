@@ -195,7 +195,7 @@ void exercise(kairo::Executor &executor, std::size_t slots) {
     profile.capabilities.text =
         profile.capabilities.function_tools = {true, CapabilityEvidence::FixtureVerified, ""};
     profile.capabilities.limits.max_tools_per_request = slots;
-    const auto session_id = SessionId::generate();
+    SessionId observed_session{};
     // Only the file session outlives a task. Its handlers have no turn-local decorators.
     const auto shared = integration::DesktopAtomToolset::harness_catalog(
         {}, {}, {}, integration::basic_agent_tool_module(desktop, session, {}, {}));
@@ -205,9 +205,11 @@ void exercise(kairo::Executor &executor, std::size_t slots) {
     ManagedToolBinding::Factory catalog =
         [&, shared](const auto &route,
                     const OperationContext &ctx) -> Result<ManagedToolBinding::Catalog> {
-        if (route.principal.user_id != principal.user_id || ctx.session != session_id ||
+        if (route.principal.user_id != principal.user_id || ctx.session.is_nil() ||
             ctx.task.is_nil())
             throw std::runtime_error("unexpected desktop owner");
+        MIRAGE_CHECK(observed_session.is_nil() || observed_session == ctx.session);
+        observed_session = ctx.session;
         trial.owners.push_back(ctx.task);
         const auto local = integration::DesktopAtomToolset::harness_catalog(window_context, {}, {});
         if (!local || local->contains("read") || !local->contains("desktop.window.front"))
@@ -218,8 +220,7 @@ void exercise(kairo::Executor &executor, std::size_t slots) {
         .executor = executor,
         .data_directory = state.root(),
         .agent_id = Id128::generate(),
-        .route = {principal, "desktop", "local"},
-        .session = session_id,
+        .routes = {{principal, "desktop", "local"}},
         .environment = std::make_shared<integration::MiraEnvironmentBinding>(environment),
         .create_model = [&]() -> Result<std::shared_ptr<IModelProvider>> {
             return std::shared_ptr<IModelProvider>(std::make_shared<Reader>(profile, trial));

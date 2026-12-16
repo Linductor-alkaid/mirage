@@ -26,7 +26,7 @@
 - [ ] M15-29k 迁移持久会话收发，复核产品会话身份、重启、重投、记忆和关闭。
   - [x] M15-29k1 在工具派发前保存已接纳输入，验证写入拒绝、意外退出、重启和不重放。
   - [x] M15-29k2 按产品会话和消息身份去重，验证回执丢失、冲突、重启和工具调用次数。
-  - [ ] M15-29k3 同步 Mira 自管会话身份，验证受管桌面工具直接使用运行时签发的任务上下文。
+  - [x] M15-29k3 同步 Mira 自管会话身份，验证受管桌面工具直接使用运行时签发的任务上下文。
 
 2026-12-15，Linux Debug，Mira `77e9e7a`。`basic_agent_toolset_test`、`desktop_image_supply_test` 和状态隔离夹具共 4/4 通过。
 `mirage.basic` 的四个成员按平台能力构造，模型只能看到会话获准的成员。相同能力下只读与完整访问的 `read` 身份和摘要相同。
@@ -994,3 +994,5 @@ python3 -B tests/manual/unified_conversation_acceptance.py build/native-release/
 
 Mirage 维护者在取得目标平台、授权桌面和测试模型后补跑 Windows、真实模型与真实桌面验收。
 跨用户鉴权、主动投递和社会记忆待 Mira 与 Mirage 维护者接通托管身份、渠道和原生工具生命周期后验证。
+
+2026-12-16，M15-29k3 的 `managed_desktop_tools_test` 在 Linux Debug 通过。桌面工具连续两轮收到同一个非空内部会话和不同任务，重复投递未重建目录，撤权后读工具不可用。依赖见[升级审计](../supply-chain/mira-unified-conversation-20261215.md)。生产收件另行迁移。
