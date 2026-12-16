@@ -1646,6 +1646,21 @@ struct RuntimeService::Impl {
                 fail(connection_id, correlation_id, result.error.code, result.error.message);
             return;
         }
+        if (const auto *request = std::get_if<ipc::DisableSocialMemoryRequest>(&decoded.body)) {
+            if (!request->confirm || !core->session_state_store || !core->workflow_learning) {
+                fail(connection_id, correlation_id, "unavailable", "social memory unavailable");
+                return;
+            }
+            auto erased = core->workflow_learning->disable_social_memory();
+            if (!erased) {
+                const bool busy = erased.error().code == mira::ErrorCode::InvalidState;
+                fail(connection_id, correlation_id, busy ? "invalid_state" : "unavailable",
+                     busy ? "social memory is in use" : "social erasure unconfirmed");
+                return;
+            }
+            respond(connection_id, correlation_id, ipc::SocialMemoryDisabled{});
+            return;
+        }
         if (const auto *request = std::get_if<ipc::ForgetUserMemoryRequest>(&decoded.body)) {
             const auto operation = mira::OperationId::parse(request->operation_id);
             if (!request->confirm || !operation || operation->is_nil()) {

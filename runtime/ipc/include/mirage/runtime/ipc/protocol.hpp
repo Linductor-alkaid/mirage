@@ -361,6 +361,9 @@ struct WorkflowCancelRunRequest {
 };
 
 /// Explicit same-user control. The service resolves the profile and exact scope.
+struct DisableSocialMemoryRequest {
+    bool confirm = false;
+};
 struct ForgetUserMemoryRequest {
     std::string operation_id;
     bool confirm = false;
@@ -437,7 +440,8 @@ using Request = std::variant<
     WorkflowRecoveryRequest, CompileWorkflowExperienceRequest, ImportWorkflowExperienceRequest,
     DesktopObserveRequest, GetPolicyRequest, SetPolicyRequest, GetModelRequest, SetModelRequest,
     ListModelsRequest, CancelChatRequest, GetVisionRequest, SetVisionRequest,
-    GetDesktopAuthorizationRequest, SetDesktopAuthorizationRequest, ForgetUserMemoryRequest>;
+    GetDesktopAuthorizationRequest, SetDesktopAuthorizationRequest, DisableSocialMemoryRequest,
+    ForgetUserMemoryRequest>;
 
 // ---------------------------------------------------------------------------
 // Responses
@@ -817,6 +821,7 @@ struct WorkflowDefinitionView {
     std::string definition_json;
 };
 
+struct SocialMemoryDisabled {};
 struct UserMemoryForgotten {
     std::string operation_id;
     bool replayed = false;
@@ -953,7 +958,7 @@ using ResponsePayload =
                  WorkflowRunStarted, WorkflowRunCancelled, WorkflowDefinitionView,
                  WorkflowExperienceDraft, WorkflowLearningStatus, WorkflowRecoveryStatus,
                  ObservationView, PolicyView, ModelConfiguration, ModelList, VisionConfiguration,
-                 DesktopAuthorizationConfiguration, UserMemoryForgotten>;
+                 DesktopAuthorizationConfiguration, SocialMemoryDisabled, UserMemoryForgotten>;
 
 /// Stable error surface (DEC-007 item 4). `code` is from the mirage.ipc
 /// domain ("protocol_error", "unsupported", "invalid_argument", "not_found",

@@ -28,6 +28,23 @@ using mirage::testing::TempDir;
 constexpr auto kBudget = std::chrono::seconds{3};
 
 void scenario_user_memory_erasure() {
+    const auto disable =
+        ipc::decode_request(ipc::encode_request(1, ipc::DisableSocialMemoryRequest{true}));
+    MIRAGE_CHECK(disable.ok &&
+                 std::holds_alternative<ipc::DisableSocialMemoryRequest>(disable.body));
+    MIRAGE_CHECK(
+        !ipc::decode_request(ipc::encode_request(1, ipc::DisableSocialMemoryRequest{})).ok);
+    MIRAGE_CHECK(
+        !ipc::decode_request(
+             R"({"v":1,"id":1,"op":"memory.social.disable","confirm":true,"scope":"other"})")
+             .ok);
+    ipc::Response disabled;
+    disabled.id = 1;
+    disabled.ok = true;
+    disabled.payload = ipc::SocialMemoryDisabled{};
+    const auto confirmed = ipc::decode_response(ipc::encode_response(disabled));
+    MIRAGE_CHECK(confirmed.ok &&
+                 std::holds_alternative<ipc::SocialMemoryDisabled>(confirmed.response.payload));
     const std::string id(32, 'a');
     const auto request =
         ipc::decode_request(ipc::encode_request(1, ipc::ForgetUserMemoryRequest{id, true}));

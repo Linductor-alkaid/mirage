@@ -46,6 +46,7 @@ class WorkflowLearningStore final {
                                                const std::string &user_text) const;
     /// Trusted local control only. A live preference reader blocks erasure.
     mira::Result<mira::MemoryScopeErasureReceipt> forget_user_memory(mira::OperationId operation);
+    mira::Result<void> disable_social_memory();
     /// Borrow the turn trace solely for read-only recall. No memory control operations.
     mira::Result<std::unique_ptr<mira::MemoryAgentService>>
     recall_preferences(kairo::Executor &, const mira::ManagedTurnExecution &,
@@ -57,6 +58,8 @@ class WorkflowLearningStore final {
   private:
     std::optional<mira::JsonValue> read_task(const std::string &turn_id, std::string &error,
                                              bool allow_legacy) const;
+    friend class ModelLayer;
+    void bind_social(mira::ManagedTurnExecution &) const;
     class Impl;
     explicit WorkflowLearningStore(std::shared_ptr<Impl>);
     std::shared_ptr<Impl> impl_;

@@ -15,7 +15,7 @@ from http.server import HTTPServer
 
 from mcp_service_acceptance import fixtures, mcp, reviewed_deployment
 from native_desktop_launch import AdoptedProcess, start_watcher
-from unified_conversation_acceptance import Model, Wire, chat, stop
+from unified_conversation_acceptance import Model, Wire, chat, stop, social_tools
 from unified_desktop_acceptance import NAVIGATION_REPLY, result as tool_result
 
 
@@ -155,7 +155,7 @@ def exercise(cli, root, endpoint, mode):
                     if mode == 'tray':
                         assert 'desktop_window_list' in names, names
                 chat_calls = chat(model, wire, owner, 'Hello', access='chat_only')
-                assert not any(call.get('tools') for call in chat_calls)
+                assert chat_calls and all(social_tools(call) for call in chat_calls)
             assert str(executable) not in settings.read_text()
             assert 'mcp-config' not in settings.read_text() and signature not in settings.read_text()
     finally:

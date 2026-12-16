@@ -20,6 +20,8 @@ class DialogEventTrace final : public mira::IEventStore {
     mira::RuntimeId runtime_;
     mira::SessionId session_;
     mira::MemoryEventStore store_{capacity};
+    // One private source per durable task. Never included in read() or snapshot().
+    mira::MemoryEventStore evidence_{1};
     std::size_t rejected_ = 0;
     std::string settlement_event_id_;
 
@@ -107,6 +109,12 @@ class DialogEventTrace final : public mira::IEventStore {
             if (request.payload.type == "UserMessageInjected" ||
                 request.payload.type == "ConversationSettled")
                 ambiguous_ = true;
+        } else if (request.payload.type == "UserMessageInjected" && !ambiguous_ &&
+                   !input_id_.empty()) {
+            auto source = request;
+            source.required = mira::Durability::Buffered;
+            if (!evidence_.append(source))
+                ambiguous_ = true;
         } else if (request.payload.type == "ConversationSettled") {
             ambiguous_ |= !settlement_event_id_.empty() || request.runtime_id != runtime_ ||
                           request.session_id != session_ || request.task_id != task_ ||
@@ -137,6 +145,12 @@ class DialogEventTrace final : public mira::IEventStore {
     mira::Result<mira::EventPage> read(const mira::EventQuery &query) const override {
         return store_.read(query);
     }
+    mira::Result<mira::EventSlicePage>
+    read_slice(const mira::EventSliceQuery &query) const override {
+        if (verified_input_id().empty() || query.session_id != session_)
+            return mira::EventSlicePage{};
+        return evidence_.read_slice(query);
+    }
     mira::Result<mira::StoreRecoveryReport> recover(const mira::RecoveryOptions &options) override {
         return store_.recover(options);
     }
@@ -155,7 +169,7 @@ class DialogEventTrace final : public mira::IEventStore {
 
     const std::string &settlement_event_id() const { return settlement_event_id_; }
 
-    std::string snapshot() const {
+    std::string snapshot(mira::SessionId product_session) const {
         auto page = read({session_, std::nullopt, capacity});
         Json::Array rows;
         std::size_t bytes = 256;
@@ -180,7 +194,7 @@ class DialogEventTrace final : public mira::IEventStore {
         const auto omitted = page ? page.value().events.size() - rows.size() : 0;
         std::reverse(rows.begin(), rows.end());
         return mira::to_json_string(Json{Json::Object{{"version", 1},
-                                                      {"session_id", session_.to_string()},
+                                                      {"session_id", product_session.to_string()},
                                                       {"runtime_id", runtime_.to_string()},
                                                       {"settlement_event_id", settlement_event_id_},
                                                       {"omitted_prefix", omitted},

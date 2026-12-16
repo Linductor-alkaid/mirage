@@ -125,6 +125,59 @@ def chat(server, wire, session, text, *, expected_reply='answer', **fields):
     raise TimeoutError('chat settlement')
 
 
+def social_tools(request):
+    names = {tool['function']['name'] for tool in request.get('tools', [])}
+    return names == {'retain_social_preference', 'retain_social_relationship',
+                     'recall_social_preference', 'recall_social_relationship',
+                     'recall_social_neighbors', 'recall_shared_mentors'}
+
+
+def check_social_memory(binary, root, server):
+    quote = '请用中文回复'
+    field = dict(field='preferred_reply_style')
+    with service(binary, root, server, 128000) as wire:
+        def retain(body):
+            assert social_tools(body)
+            wire.call('memory.social.disable', confirm=True, expected_error='invalid_state')
+            return dict(**field, quote=quote)
+        server.tool_sequence = [('retain_social_preference', retain)]
+        calls = chat(server, wire, None, quote, access='chat_only')
+        assert len(calls) == 2 and 'selected_for_settlement' in json.dumps(calls[-1]['messages'])
+    state = root / 'STATE_HOME' / 'mirage'
+    path, = (state / 'sessions').glob('*.json')
+    prior, = json.loads(path.read_text())['sessions'][0]['chat_turns']
+    assert quote not in json.dumps(prior['event_trace'], ensure_ascii=False)
+    assert prior['speaker_source']['input_event_id']
+    profile = state / 'local-profile.v1'
+    original = profile.read_text()
+
+    def recall(wire, present):
+        server.tool_sequence = [('recall_social_preference', field)]
+        sid = wire.call('session.open')['session_id']
+        calls = chat(server, wire, sid, '我的交流偏好是什么？', access='chat_only')
+        assert len(calls) == 2 and quote not in json.dumps(calls[0], ensure_ascii=False)
+        messages = json.dumps(calls[-1]['messages'], ensure_ascii=False)
+        assert ('social-preference' in messages) == present, messages[-500:]
+        assert ('中文' in messages) == present
+
+    profile.write_text('2' * 32)
+    with service(binary, root, server, 128000) as wire:
+        server.tool_sequence = [('retain_social_preference', dict(**field, quote=quote))]
+        chat(server, wire, wire.call('session.open')['session_id'], 'Hello', access='chat_only')
+        recall(wire, False)
+    profile.write_text(original)
+    with service(binary, root, server, 128000) as wire:
+        wire.call('memory.user.forget', operation_id='d' * 32, confirm=True)
+        recall(wire, True)
+        assert wire.call('memory.social.disable', confirm=True)['social_memory_disabled']
+    with service(binary, root, server, 128000) as wire:
+        assert wire.call('memory.social.disable', confirm=True)['social_memory_disabled']
+        calls = chat(server, wire, wire.call('session.open')['session_id'], 'Hello', access='chat_only')
+        assert not calls[0].get('tools') and quote not in json.dumps(calls, ensure_ascii=False)
+        assert latest(wire, None)['user_text'] == quote
+    print('Social memory attribution, restart, isolation and erasure passed')
+
+
 def check_output_scope(binary, root, server):
     workspace = root / 'workspace'
     workspace.mkdir()
@@ -203,7 +256,7 @@ def check_saved_tool_reply(binary, root, server, fixture=None):
         assert latest(wire, None) == entry
         for session in (None, wire.call('session.open')['session_id']):
             calls = chat(server, wire, session, '星河计划的编号是什么？')
-            assert len(calls) == 1 and not calls[0].get('tools')
+            assert len(calls) == 1 and social_tools(calls[0])
             messages = json.dumps(calls[0]['messages'], ensure_ascii=False)
             if fixture:
                 assert approved in messages and pending not in messages
@@ -246,7 +299,7 @@ def check_saved_tool_reply(binary, root, server, fixture=None):
         assert record['tool_calls'] == 1 and original not in json.dumps(record)
         if fixture:
             calls = chat(server, wire, None, '星河计划的编号是什么？')
-            assert len(calls) == 1 and not calls[0].get('tools')
+            assert len(calls) == 1 and social_tools(calls[0])
             assert approved in json.dumps(calls) and pending not in json.dumps(calls)
     if fixture:
         subprocess.run([fixture, '--verify', state, profile_id], check=True)
@@ -398,7 +451,7 @@ def run(binary, root, server):
         original_turn = latest(wire, session)['turn_id']
         assert wire.call('session.chat.receipt', message_id=message)['turn_id'] == original_turn
         wire.call('session.chat.cancel', expected_error='invalid_state')
-        assert not initial[-1].get('tools')
+        assert social_tools(initial[-1])
         follow = chat(server, wire, session, 'What was my project code?', access='read_only')
         assert marker in json.dumps(follow[-1]['messages'])
         for access in modes:
@@ -406,7 +459,7 @@ def run(binary, root, server):
             calls = chat(server, wire, wire.call('session.open')['session_id'], text, access=access)
             assert len(calls) == 1 and text in json.dumps(calls[0]['messages'], ensure_ascii=False)
             tools[access] = calls[0].get('tools', [])
-        assert not tools['chat_only']
+        assert social_tools({'tools': tools['chat_only']})
     with service(binary, root, server, 32000) as wire:
         assert wire.call('session.chat.history')['session_id'] == default_id
         assert wire.call('session.chat.receipt', message_id=message)['turn_id'] == original_turn
@@ -470,6 +523,8 @@ if __name__ == '__main__':
         binary = Path(sys.argv[1]).resolve(strict=True)
         if len(sys.argv) == 4 and sys.argv[2] == '--tool-preferences':
             check_saved_tool_reply(binary, Path(tmp), server, Path(sys.argv[3]).resolve(strict=True))
+            with tempfile.TemporaryDirectory() as social:
+                check_social_memory(binary, Path(social), server)
         elif sys.argv[2:] == ['--tool-history']:
             check_tool_history(binary, server)
         else:

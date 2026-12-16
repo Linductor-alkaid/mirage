@@ -840,8 +840,12 @@ DialogCompletion ModelLayer::complete_turn(
         trace_session = mira::SessionId::generate();
     if (turn_context.session.is_nil())
         turn_context.session = mira::SessionId::generate();
-    detail::DialogEventTraceScope trace(*impl_->gateway, impl_->trace_runtime, trace_session,
-                                        turn_context, user_text);
+    // The journal already owns the stable task id. Trace sequence numbers restart each turn.
+    const auto stream = learning && !product_session_id.empty()
+                            ? mira::SessionId{turn_context.task.value}
+                            : trace_session;
+    detail::DialogEventTraceScope trace(*impl_->gateway, impl_->trace_runtime, stream, turn_context,
+                                        user_text);
     detail::ConversationCapture capture(std::move(process));
     detail::CaptureScope capture_scope(*impl_->observed, capture, std::move(activity));
     const bool desktop_allowed = access != DesktopAccess::Denied;
@@ -888,7 +892,7 @@ DialogCompletion ModelLayer::complete_turn(
         verification.project(capture.parts);
         completion.timings = capture.timings;
         completion.parts = std::move(capture.parts);
-        completion.event_trace = trace.trace->snapshot();
+        completion.event_trace = trace.trace->snapshot(trace_session);
         completion.settlement_event_id = trace.trace->settlement_event_id();
         if (const auto input = trace.trace->verified_input_id(); learning && !input.empty()) {
             if (auto binding =
@@ -1825,10 +1829,6 @@ DialogCompletion ModelLayer::complete_turn(
     }
     // The serialized turn owns both the recall service and the gateway sink.
     std::unique_ptr<mira::MemoryAgentService> memory;
-    struct ResetUseSink {
-        mira::ModelGateway &gateway;
-        ~ResetUseSink() { gateway.set_memory_use_sink({}); }
-    } reset_use_sink{*impl_->gateway};
     if (learning) {
         auto recalled = learning->recall_preferences(impl_->executor, turn, turn_context);
         if (!recalled) {
@@ -1839,13 +1839,18 @@ DialogCompletion ModelLayer::complete_turn(
         }
         memory = std::move(recalled.value());
         turn.memory = memory.get();
-        if (memory)
-            impl_->gateway->set_memory_use_sink([&](const auto &use) {
-                auto saved = learning->record_preference_use(use, turn_context);
-                if (!saved)
-                    std::cerr << "mirage-service: preference usage unavailable\n";
-                return saved;
-            });
+        if (memory) {
+            if (!product_session_id.empty())
+                learning->bind_social(turn);
+            turn.record_memory_use = [&](const auto &use) {
+                return learning->record_preference_use(use, turn_context);
+            };
+            turn.diagnostic_sink = [](std::string value) {
+                if (value.find("failed") != std::string::npos ||
+                    value.find("buffer is full") != std::string::npos)
+                    std::cerr << "mirage-service: conversation memory settlement unavailable\n";
+            };
+        }
     }
     auto result = mira::ManagedConversation::execute_turn(*impl_->gateway, std::move(turn),
                                                           user_text, turn_context);

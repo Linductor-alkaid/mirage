@@ -103,7 +103,15 @@ class Provider final : public mira::IModelProvider {
             failure.safe_message = "scripted unrecoverable provider failure";
             return failure;
         }
-        last_tools.store(static_cast<int>(request.tools.size()));
+        const std::string_view expected[] = {
+            "retain_social_preference",   "retain_social_relationship", "recall_social_preference",
+            "recall_social_relationship", "recall_social_neighbors",    "recall_shared_mentors"};
+        only_social_tools.store(request.tools.size() == std::size(expected) &&
+                                std::ranges::all_of(expected, [&](auto name) {
+                                    return std::ranges::any_of(
+                                        request.tools,
+                                        [&](const auto &tool) { return tool.wire_name == name; });
+                                }));
         last_output_tokens.store(request.generation.max_output_tokens.value_or(0));
         saw_high.store(request.generation.reasoning_effort == mira::ReasoningEffort::High);
         saw_adaptive.store(request.generation.thinking == mira::ThinkingMode::Adaptive);
@@ -211,7 +219,8 @@ class Provider final : public mira::IModelProvider {
     kairo::comm::LatestMailbox<std::string> wire{"test-model-wire"};
     mira::ModelProfile profile_;
     mira::TransportTrace trace_;
-    std::atomic_int calls{0}, last_tools{0};
+    std::atomic_int calls{0};
+    std::atomic_bool only_social_tools{false};
     std::atomic<std::uint64_t> last_output_tokens{0};
     std::atomic_bool saw_high{false}, old_reply{false}, last_caller_cancelled{false};
     std::atomic_bool report_usage{true};
@@ -1171,13 +1180,13 @@ int main(int argc, char **argv) {
                            2s)
                      .ok);
     turn = wait_turn(client, session);
-    MIRAGE_CHECK(turn && turn->status == "ok" && provider->last_tools.load() == 0 &&
+    MIRAGE_CHECK(turn && turn->status == "ok" && provider->only_social_tools.load() &&
                  provider->saw_high.load());
     // DEC-080: the service enforces dialog mode even against agent=true.
     MIRAGE_CHECK(
         client.call(ipc::SessionChatRequest{session, "纯对话权限验证", "chat_only"}, 2s).ok);
     turn = wait_turn(client, session);
-    MIRAGE_CHECK(turn && turn->status == "ok" && provider->last_tools.load() == 0 &&
+    MIRAGE_CHECK(turn && turn->status == "ok" && provider->only_social_tools.load() &&
                  !provider->saw_image.load());
     auto duplicates = settings;
     duplicates.models.back().display_name = duplicates.models.front().display_name;
@@ -1730,7 +1739,7 @@ int main(int argc, char **argv) {
     // The fixture input is fixed and the pinned estimator is deterministic,
     // so the bound is stable.
     MIRAGE_CHECK(default_dialog && default_dialog->status == "ok" &&
-                 provider->saw_adaptive.load() && provider->last_tools.load() == 0 &&
+                 provider->saw_adaptive.load() && provider->only_social_tools.load() &&
                  provider->last_output_tokens.load() == 23072 &&
                  provider->profile_.capabilities.limits.max_output_tokens == 23072 &&
                  default_dialog->reply_text == "Mira 已完成通用工具调用。" &&

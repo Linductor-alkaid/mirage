@@ -9,7 +9,7 @@ import time
 from http.server import HTTPServer
 from pathlib import Path
 
-from unified_conversation_acceptance import Model, chat, latest, service
+from unified_conversation_acceptance import Model, chat, latest, service, social_tools
 
 fixtures = Path(__file__).resolve().parents[2] / 'third_party/mira/tests/m40'
 sys.path.insert(0, str(fixtures))
@@ -160,7 +160,7 @@ def exercise(binary, root, endpoint, marker, *signing_tools):
                 note = 'Recorded tool calls: 1. Loop outcome: Answered.'
                 messages = json.dumps(call['messages'])
                 assert messages.count(note) == int(sid == owner), messages
-                assert not call.get('tools') and 'call_remote_read' not in messages
+                assert social_tools(call) and 'call_remote_read' not in messages
                 assert record['settlement_event_id'] not in messages
 
         for crash, route in [(False, '/blocked'), (True, '/crash')]:

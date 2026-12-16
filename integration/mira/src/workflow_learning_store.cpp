@@ -3,6 +3,7 @@
 #include <mira/json.hpp>
 #include <mira/memory_consolidation.hpp>
 #include <mira/model_gateway.hpp>
+#include <mira/sqlite_social_directory.hpp>
 #include <mirage/integration/workflow_learning_store.hpp>
 #include <mutex>
 
@@ -77,6 +78,9 @@ class WorkflowLearningStore::Impl final {
     std::shared_ptr<const LocalAgentIdentity> identity;
     std::optional<mira::MemoryScope> tasks;
     std::shared_ptr<mira::SqliteMemoryStore> store;
+    std::unique_ptr<mira::SqliteSocialDirectory> directory;
+    bool disabled = false;
+    mira::ManagedSocialBinding social() const { return {*directory, *store, "mirage", {}}; }
     std::mutex preference_mutex;
     std::weak_ptr<LearningView> readers;
 };
@@ -137,6 +141,21 @@ WorkflowLearningStore::open(kairo::Executor &executor, const std::filesystem::pa
                                   mira::memory_user_scope(impl->identity->principal).subject_id,
                               std::nullopt};
     impl->store = std::move(opened.value());
+    if (impl->identity) {
+        auto social = mira::SqliteSocialDirectory::open(
+            executor, {.path = directory / "social.sqlite"}, impl->store);
+        if (!social) {
+            error = "social directory open failed";
+            return {};
+        }
+        impl->directory = std::move(social.value());
+        auto disabled = impl->social().recover_local_erasure(impl->identity->principal);
+        if (!disabled) {
+            error = "social directory recovery failed";
+            return {};
+        }
+        impl->disabled = disabled.value();
+    }
     return std::unique_ptr<WorkflowLearningStore>(new WorkflowLearningStore(std::move(impl)));
 }
 std::shared_ptr<WorkflowLearningMemory> WorkflowLearningStore::binding() const {
@@ -328,6 +347,28 @@ WorkflowLearningStore::tool_experience(const std::string &session_id, const std:
     return mira::ConversationToolExperience{outcome, static_cast<std::uint64_t>(count)};
 }
 
+void WorkflowLearningStore::bind_social(mira::ManagedTurnExecution &turn) const {
+    const std::lock_guard lock(impl_->preference_mutex);
+    if (impl_->directory && !impl_->disabled && !impl_->readers.expired()) {
+        turn.social.emplace(impl_->social());
+        turn.social_principal = impl_->identity->principal;
+    }
+}
+
+mira::Result<void> WorkflowLearningStore::disable_social_memory() {
+    const std::lock_guard lock(impl_->preference_mutex);
+    if (!impl_->directory)
+        return closed();
+    if (!impl_->readers.expired()) {
+        auto error = closed();
+        error.code = mira::ErrorCode::InvalidState;
+        error.safe_message = "a conversation still holds social memory";
+        return error;
+    }
+    impl_->disabled = true;
+    return impl_->social().erase_local_profile(impl_->identity->principal);
+}
+
 mira::Result<mira::MemoryScopeErasureReceipt>
 WorkflowLearningStore::forget_user_memory(mira::OperationId operation) {
     if (!impl_->store || !impl_->identity)
@@ -420,6 +461,11 @@ bool WorkflowLearningStore::close(std::string &error) {
     error.clear();
     if (!impl_->store)
         return true;
+    if (impl_->directory && !impl_->directory->close()) {
+        error = "social directory drain failed";
+        return false;
+    }
+    impl_->directory.reset();
     const auto result = impl_->store->close();
     if (!result) {
         error = "workflow learning storage drain failed";

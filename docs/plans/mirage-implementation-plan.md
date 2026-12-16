@@ -1,5 +1,7 @@
 # Mirage 实施总计划
 
+2026-12-16，[M15-29k34](m15-supervised-rpa-experience.md) 已联验当前发言者的画像工具、跨历史召回、档案隔离与本地清除。
+
 2026-10-23：[M7-23](m7-yolo-integration.md) 本机构建补充已锁定 YOLO 权重，
 native-release 与 DEB 交付完成；Release 120/120、真实推理与包校验通过，
 见[验收记录](../compatibility/yolo-native-package-20261023.md)。既有跨平台收尾状态不变。

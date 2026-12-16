@@ -1263,3 +1263,7 @@ temporal_motion_supported（当前构建/模式允许开启）。三字段要么
 restart_required 同时考虑可用模式下偏好与启动值不同。模式不可用时开启请求
 返回 unavailable，关闭可保存；启动不会因拷贝来的 true 偏好而自动启用不支持的
 模式。显式 CLI 优先。接口仍是 v1，无额外事件/线程/模型调用。
+
+### 永久清除当前本地档案的社交画像
+
+同一操作系统用户可提交 `memory.social.disable`。请求只接受 `v`、`id`、`op` 和布尔 `confirm=true`，禁止指定主体和范围。成功返回 `social_memory_disabled=true`。此操作幂等，永久清除当前独占档案的发言者和关系环境并停止披露对应工具。持有读取快照时返回 `invalid_state`，持久服务关闭或清除未确认时返回 `unavailable`。重启会继续未完成的配对清除。该控制不注册为模型工具，不删除聊天历史、User、Agent 或 Workflow 记录。
