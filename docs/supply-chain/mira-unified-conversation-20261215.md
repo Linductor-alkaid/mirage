@@ -37,3 +37,7 @@ M15-29k9 从 `1f6dd59` 升级至 `61e77f8`。普通收件记录 v2 在稳定交�
 ## 2026-12-16 嵌入式收件顺序
 
 M15-29k10 按 [DEC-161](../decisions/DEC-161-host-tool-catalog.md) 从 `61e77f8` 升级至 `a4943178a18121954a88298a18354b83f14e63d4`。`admit_turn` 沿用 kairo 和服务现有存储，未增加第三方来源、许可、权限或嵌套依赖。离线配置已核对锁文件、gitlink 和嵌套依赖。回退时同步还原服务接线、gitlink 和锁文件。远端构建前须先发布 Mira 修订。验证见 [M15](../plans/m15-supervised-rpa-experience.md)。
+
+## 2026-12-16 嵌入式消息核验
+
+M15-29k13 按 [DEC-161](../decisions/DEC-161-host-tool-catalog.md) 从 `a494317` 升级至 `2666853ddfb4db1ba293fc870a3293cf0d60d15b`。核对 `resolve_turn` 的借用范围和错误处理。沿用原存储与 `Mira::memory_host`，无新增依赖、许可、网络或权限。离线锁和嵌套依赖通过。回退时同步恢复服务接线、gitlink 和锁。远端构建前需发布 Mira 修订。验证见 [M15](../plans/m15-supervised-rpa-experience.md)。

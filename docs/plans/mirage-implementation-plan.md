@@ -14,6 +14,8 @@ native-release 与 DEB 交付完成；Release 120/120、真实推理与包校验
 
 ## 当前状态
 
+2026-12-16，[M15-29k13](m15-supervised-rpa-experience.md) 已用 Mira 核对已授权历史中的消息回执、重投和冲突，复用服务的产品历史。
+
 2026-12-16，[M15-29k12](m15-supervised-rpa-experience.md) 在工具任务启动前取消时结算 Mira 根任务。正常退出保留取消回执，关闭历史不会重建已移除的记录。
 
 2026-12-16，[M15-29k10/k11](m15-supervised-rpa-experience.md) 已接入 Mira 的接纳顺序和根任务 ID。消息保存及回执发布后才允许执行工具。客户端可按消息 ID 查回原轮次，并按轮次 ID 核对工具经验。

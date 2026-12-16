@@ -2753,7 +2753,12 @@ struct RuntimeService::Impl {
                              const std::string &session, const std::string &message,
                              const ipc::SessionChatRequest *retry) {
         ipc::DialogTurnAccepted receipt;
-        bool conflict = false;
+        using Conversation = mira::ManagedConversation;
+        std::optional<Conversation::TurnContent> replay;
+        if (retry)
+            replay = Conversation::TurnContent{retry->text, retry->access, retry->reasoning,
+                                               retry->replace_turn_id};
+        std::optional<mira::ErrorCode> error;
         {
             std::lock_guard sessions_lock(core->sessions.mutex);
             if (!core->sessions.contains(session))
@@ -2763,21 +2768,29 @@ struct RuntimeService::Impl {
             if (log == core->dialogs.sessions.end())
                 return false;
             const auto &turns = log->second.turns;
-            const auto found = std::find_if(turns.rbegin(), turns.rend(), [&](const auto &turn) {
-                return turn.submission.message_id == message;
-            });
-            if (found == turns.rend())
+            const auto resolved =
+                Conversation::resolve_turn(message, replay, turns.size(), [&](std::size_t i) {
+                    const auto &turn = turns[i];
+                    const auto &submission = turn.submission;
+                    return Conversation::RetainedInput{submission.message_id,
+                                                       {turn.user_text, submission.access,
+                                                        submission.reasoning,
+                                                        submission.replaces_turn_id}};
+                });
+            if (!resolved) {
+                error = resolved.error().code;
+            } else if (resolved.value()) {
+                const auto &turn = turns[*resolved.value()];
+                receipt = {turn.turn_id, turn.submission.replaces_turn_id};
+            } else {
                 return false;
-            const auto &submission = found->submission;
-            conflict =
-                retry && (found->user_text != retry->text || submission.access != retry->access ||
-                          submission.reasoning != retry->reasoning ||
-                          submission.replaces_turn_id != retry->replace_turn_id);
-            receipt = {found->turn_id, submission.replaces_turn_id};
+            }
         }
-        if (conflict)
+        if (error == mira::ErrorCode::AlreadyExists)
             fail(connection_id, correlation_id, "invalid_argument",
                  "chat message identity conflict");
+        else if (error)
+            fail(connection_id, correlation_id, "unavailable", "chat receipt lookup failed");
         else
             respond(connection_id, correlation_id, std::move(receipt));
         return true;

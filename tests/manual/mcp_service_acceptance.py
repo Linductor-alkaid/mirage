@@ -139,6 +139,14 @@ def exercise(binary, root, endpoint, marker, *signing_tools):
             marker.unlink()
 
 
+def check_retry(wire, receipt, submission, turn):
+    assert wire.call('session.chat.receipt', **receipt)['turn_id'] == turn
+    for change in (dict(text=submission['text'] + '!'), dict(access='default'),
+                   dict(replace_turn_id=turn)):
+        wire.call('session.chat', **dict(submission, **change), expected_error='invalid_argument')
+    assert wire.call('session.chat', **submission)['turn_id'] == turn
+
+
 def check_inflight(binary, root, model, marker, options, crash, *, default_history=False):
     model.requests = []
     model.tool_sequence = [('remote_read', {})]
@@ -154,10 +162,7 @@ def check_inflight(binary, root, model, marker, options, crash, *, default_histo
             model.handle_request()
         pending = latest(wire, sid)
         assert marker.exists() and pending['status'] == 'pending' and pending['turn_id'] == turn
-        assert wire.call('session.chat.receipt', **receipt)['turn_id'] == turn
-        wire.call('session.chat', **dict(submission, text=submission['text'] + '!'),
-                  expected_error='invalid_argument')
-        assert wire.call('session.chat', **submission)['turn_id'] == turn
+        check_retry(wire, receipt, submission, turn)
         assert latest(wire, sid)['sequence'] == pending['sequence']
         # Leave while the fixture holds the call. Normal shutdown must cancel it.
     restart_options = options if crash or default_history else ()
@@ -171,10 +176,7 @@ def check_inflight(binary, root, model, marker, options, crash, *, default_histo
             record = wire.call('workflow.learning.experience', turn_id=turn)['agent_experience']
             assert record['outcome'] == 'cancelled', record
             assert record['turn_id'] == record['task_id'] == turn != receipt['message_id'], record
-        assert wire.call('session.chat.receipt', **receipt)['turn_id'] == turn
-        wire.call('session.chat', **dict(submission, text=submission['text'] + '!'),
-                  expected_error='invalid_argument')
-        assert wire.call('session.chat', **submission)['turn_id'] == turn
+        check_retry(wire, receipt, submission, turn)
         assert latest(wire, sid) == interrupted and interrupted['sequence'] == pending['sequence']
         calls = chat(model, wire, sid, submission['text'], access='read_only')
         assert len(calls) == 1 and latest(wire, sid)['sequence'] > interrupted['sequence']

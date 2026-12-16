@@ -86,7 +86,7 @@
 | `session.list` | 无（M5-04 落地） | `{"sessions":[SessionSummary...]}`（§6.4，含主会话，可为空数组） | — |
 | `session.open` | 无（M5-04 落地） | `{"session_id"}`（§6.4） | `unavailable`（产品历史容量饱和，§6.4） |
 | `session.close` | `session_id`（string，非空，M5-06 落地，DEC-026 挂账②） | `{"session_id","state"}`（§6.4，state 为关闭后会话状态名） | `invalid_state`（主会话不可关闭）、`not_found`（未知会话）、`pinned_runtime`（透传） |
-| `session.chat.receipt` | `session_id`（可选）、`message_id` | 同下，仅查询 | `not_found`（查无保留的回执） |
+| `session.chat.receipt` | `session_id`（可选）、`message_id` | 同下，仅查询 | `not_found`（查无保留的回执）、`unavailable`（无法核实回执） |
 | `session.chat` | `session_id`（可选 string，非空）、`message_id`（32 位小写十六进制）、`text`（string，非空）、`access`（可选，缺省 `chat_only`）、`reasoning`（可选） | `{"turn_id"}`（§6.7） | `unavailable`（模型层未配置）、`not_found`（未知会话）、`invalid_state`（该会话已有在途对话轮）、`invalid_argument`（参数无效） |
 | `session.chat.cancel` | `session_id`（可选 string，非空） | `{"turn_id"}`（已请求取消，§6.7） | `invalid_state`（无在途对话轮） |
 | `session.chat.history` | `session_id`（可选 string，非空）、`limit`（可选正整数；M5-06 落地，DEC-027） | `{"session_id","turns":[...],"truncated"}`（§6.7） | `not_found`（未知会话） |
@@ -448,6 +448,8 @@ owner 的嵌入仍兼容注册表投影。五秒预算覆盖权限、采集与�
 启用持久化后，非空默认历史带有 `default_history: true`。重启时恢复唯一标记的历史和保留的回执。没有标记时创建空白默认历史，旧历史仍按各自 ID 访问。存在多个标记时服务拒绝启动。重投必须使用原来的产品历史，回执范围随最近 200 轮的保留、替换和删除而变化。
 
 按 [DEC-161](../decisions/DEC-161-host-tool-catalog.md)，`message_id` 标识一次主动发送，独立于每帧 `id`。同一会话内重投保留的消息时，原文、`access`、`reasoning`、`replace_turn_id` 与首次一致才返回原回执，冲突返回 `invalid_argument`。超时用 `session.chat.receipt` 按会话和消息 ID 查询。查询不会派发任务，历史已淘汰或替换时也不会重新创建轮次。
+
+服务先选择已授权的产品历史。Mira `resolve_turn` 在同一串行入口核对回执和重投。没有消息 ID 的旧轮次只供阅读。匹配到多个记录或读取失败时返回 `unavailable`，禁止派发。只有未命中的新提交继续接纳。
 
 Mira `admit_turn` 先让服务登记可取消任务，再按部署配置保存消息与回执，随后发布 `pending` 并将接纳响应交给 IPC。完成这些步骤后才允许执行模型与工具。客户断开连接后仍可按原身份查询。持久化确认未写入时恢复原历史和序号。文件已替换但目录同步失败时返回 `unavailable`，本轮按失败结算并保留回执供核对。停用持久化时去重只在进程内有效。排队取消由串行入口结算，运行中取消由任务协作结算。服务正常退出时，尚未启动的轮次按取消写回保留的历史。已关闭的历史不重建。未执行的任务没有工具经验。
 
