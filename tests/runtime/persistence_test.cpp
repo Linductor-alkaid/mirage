@@ -823,6 +823,8 @@ void scenario_session_state_round_trip() {
     ok_turn.sequence = 1;
     ok_turn.recorded_at_ms = 1700000001000;
     ok_turn.settlement_event_id = "aaaabbbbccccddddeeeeffff00001111";
+    ok_turn.speaker_source =
+        mirage::conversation::SpeakerSource{std::string(32, 'a'), std::string(64, 'c')};
     session.chat_turns.push_back(ok_turn);
     persistence::PersistedChatTurn failed_turn;
     failed_turn.turn_id = "8c9e66794742f64b6f4b1c9d2e0f1a3b";
@@ -875,6 +877,22 @@ void scenario_session_state_round_trip() {
         MIRAGE_CHECK(!persistence::decode_session_state(persistence::encode_session_state(bad)).ok);
         MIRAGE_CHECK(back.chat_turns[0].settlement_event_id == ok_turn.settlement_event_id);
         MIRAGE_CHECK(back.chat_turns[1].settlement_event_id.empty());
+        MIRAGE_CHECK(back.chat_turns[0].speaker_source == ok_turn.speaker_source);
+        MIRAGE_CHECK(!back.chat_turns[1].speaker_source);
+        for (const auto &id :
+             {ok_turn.settlement_event_id, std::string(32, '0'), std::string("invalid")}) {
+            bad = state;
+            bad.sessions.front().chat_turns.front().speaker_source->input_event_id = id;
+            MIRAGE_CHECK(
+                !persistence::decode_session_state(persistence::encode_session_state(bad)).ok);
+        }
+        bad = state;
+        bad.sessions.front().chat_turns.front().speaker_source->binding = std::string(64, 'Z');
+        MIRAGE_CHECK(!persistence::decode_session_state(persistence::encode_session_state(bad)).ok);
+        bad = state;
+        bad.sessions.front().chat_turns.back().settlement_event_id = std::string(32, 'b');
+        bad.sessions.front().chat_turns.back().speaker_source = ok_turn.speaker_source;
+        MIRAGE_CHECK(!persistence::decode_session_state(persistence::encode_session_state(bad)).ok);
         bad = state;
         for (const auto &id : {ok_turn.settlement_event_id, std::string(32, '0'),
                                std::string(32, 'Z'), std::string("invalid")}) {
@@ -887,6 +905,8 @@ void scenario_session_state_round_trip() {
             R"({"version":1,"events":[],"session_id":"5a4b3c2d1e0f4938576a5b4c3d2e1f0a","settlement_event_id":"11112222333344445555666677778888"})";
         MIRAGE_CHECK(!persistence::decode_session_state(persistence::encode_session_state(bad)).ok);
         bad.sessions.front().chat_turns.front().settlement_event_id.clear();
+        MIRAGE_CHECK(!persistence::decode_session_state(persistence::encode_session_state(bad)).ok);
+        bad.sessions.front().chat_turns.front().speaker_source.reset();
         auto legacy = persistence::decode_session_state(persistence::encode_session_state(bad));
         MIRAGE_CHECK(legacy.ok &&
                      legacy.state.sessions.front().chat_turns.front().settlement_event_id.empty());

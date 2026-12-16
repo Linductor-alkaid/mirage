@@ -12,6 +12,11 @@ struct Submission {
     std::string message_id, access, reasoning, replaces_turn_id;
     friend bool operator==(const Submission &, const Submission &) = default;
 };
+// Private journal evidence. Only the owning turn retains the message body.
+struct SpeakerSource {
+    std::string input_event_id, binding;
+    friend bool operator==(const SpeakerSource &, const SpeakerSource &) = default;
+};
 std::string generate_id();
 bool valid_message_id(std::string_view value);
 bool valid_access(std::string_view value);

@@ -153,7 +153,15 @@ def journal_source(root, session, turn):
     path = root / 'STATE_HOME' / 'mirage' / 'sessions' / (session + '.json')
     entries = json.loads(path.read_text())['sessions'][0]['chat_turns']
     record, = [entry for entry in entries if entry['turn_id'] == turn]
-    return record.get('settlement_event_id')
+    settlement = record.get('settlement_event_id')
+    if settlement:
+        speaker = record['speaker_source']
+        assert len(speaker['input_event_id']) == 32 and speaker['input_event_id'] != settlement
+        assert len(speaker['binding']) == 64
+    else:
+        # An in-flight submission or an interrupted process cannot prove settlement.
+        assert 'speaker_source' not in record
+    return settlement
 
 
 def check_retry(wire, receipt, submission, turn):

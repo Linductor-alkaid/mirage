@@ -38,6 +38,12 @@ class WorkflowLearningStore final {
                                                                     const std::string &event_id,
                                                                     const std::string &user_text,
                                                                     std::string &safe_error) const;
+    /// Bind a verified input event to this local profile and the exact settled turn.
+    std::optional<std::string> speaker_binding(const std::string &session_id,
+                                               const std::string &turn_id,
+                                               const std::string &input_id,
+                                               const std::string &settlement_id,
+                                               const std::string &user_text) const;
     /// Borrow the turn trace solely for read-only recall. No memory control operations.
     mira::Result<std::unique_ptr<mira::MemoryAgentService>>
     recall_preferences(kairo::Executor &, const mira::ManagedTurnExecution &,

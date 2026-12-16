@@ -23,7 +23,14 @@ class DialogEventTrace final : public mira::IEventStore {
     std::size_t rejected_ = 0;
     std::string settlement_event_id_;
 
-    static mira::AppendRequest project(const mira::AppendRequest &request) {
+    mira::TaskId task_;
+    std::int64_t epoch_;
+    mira::Sha256Digest expected_text_;
+    std::string input_id_;
+    bool seen_input_ = false;
+    bool ambiguous_ = false;
+
+    mira::AppendRequest project(const mira::AppendRequest &request) {
         mira::AppendRequest safe = request;
         safe.required = mira::Durability::Buffered;
         if (request.payload.type == "MiragePerceptionOffered" ||
@@ -31,6 +38,11 @@ class DialogEventTrace final : public mira::IEventStore {
             request.payload.type == "MiragePerceptionConsumed")
             return safe; // Constructed locally from cursors, counters and typed IDs.
 
+        const bool input = request.payload.type == "UserMessageInjected";
+        if (input) {
+            ambiguous_ |= seen_input_ || !settlement_event_id_.empty();
+            seen_input_ = true;
+        }
         Json::Object metadata;
         if (const auto parsed = mira::parse_json(request.payload.data)) {
             const auto copy_ids = [&](const Json &from, auto keys) {
@@ -45,6 +57,18 @@ class DialogEventTrace final : public mira::IEventStore {
             copy_ids(parsed.value(), std::initializer_list<std::string_view>{
                                          "request_id", "operation_id", "profile_id"});
             if (const auto *detail = parsed.value().find("detail")) {
+                if (input && !ambiguous_ && request.runtime_id == runtime_ &&
+                    request.session_id == session_ && request.task_id == task_ &&
+                    request.payload.classification == mira::EventClass::State &&
+                    !request.event_id.is_nil()) {
+                    const auto *task = parsed.value().find("task_id");
+                    const auto *epoch = parsed.value().find("task_epoch");
+                    const auto *text = detail->find("text");
+                    if (task && task->as_string() && *task->as_string() == task_.to_string() &&
+                        epoch && epoch->as_integer() == epoch_ && text && text->as_string() &&
+                        mira::digest_string(*text->as_string()) == expected_text_)
+                        input_id_ = request.event_id.to_string();
+                }
                 copy_ids(*detail, std::initializer_list<std::string_view>{"model_request"});
                 if (request.payload.type == "ConversationInputRead") {
                     copy_ids(*detail, std::initializer_list<std::string_view>{"request_id"});
@@ -66,15 +90,30 @@ class DialogEventTrace final : public mira::IEventStore {
     }
 
   public:
-    DialogEventTrace(mira::RuntimeId runtime, mira::SessionId session)
-        : runtime_(runtime), session_(session) {}
+    DialogEventTrace(mira::RuntimeId runtime, mira::SessionId session,
+                     const mira::OperationContext &context, std::string_view text)
+        : runtime_(runtime), session_(session), task_(context.task),
+          epoch_(static_cast<std::int64_t>(context.task_epoch)),
+          expected_text_(mira::digest_string(text)) {}
+
+    std::string verified_input_id() const {
+        return ambiguous_ || settlement_event_id_.empty() ? std::string{} : input_id_;
+    }
 
     mira::Result<mira::AppendReceipt> append(const mira::AppendRequest &request) override {
         auto result = store_.append(project(request));
-        if (!result)
+        if (!result) {
             ++rejected_;
-        else if (request.payload.type == "ConversationSettled")
+            if (request.payload.type == "UserMessageInjected" ||
+                request.payload.type == "ConversationSettled")
+                ambiguous_ = true;
+        } else if (request.payload.type == "ConversationSettled") {
+            ambiguous_ |= !settlement_event_id_.empty() || request.runtime_id != runtime_ ||
+                          request.session_id != session_ || request.task_id != task_ ||
+                          request.payload.classification != mira::EventClass::State ||
+                          request.event_id.is_nil();
             settlement_event_id_ = request.event_id.to_string();
+        }
         return result;
     }
 
@@ -82,8 +121,13 @@ class DialogEventTrace final : public mira::IEventStore {
     append_batch(std::span<const mira::AppendRequest> requests) override {
         std::vector<mira::AppendRequest> safe;
         safe.reserve(requests.size());
-        for (const auto &request : requests)
+        for (const auto &request : requests) {
+            // ConversationLoop commits both state events individually.
+            if (request.payload.type == "UserMessageInjected" ||
+                request.payload.type == "ConversationSettled")
+                ambiguous_ = true;
             safe.push_back(project(request));
+        }
         auto result = store_.append_batch(safe);
         if (!result)
             rejected_ += requests.size();
@@ -154,8 +198,10 @@ struct DialogEventTraceScope {
     mira::SessionId session;
 
     DialogEventTraceScope(mira::ModelGateway &gateway_, mira::RuntimeId runtime_,
-                          mira::SessionId session_)
-        : gateway(gateway_), trace(std::make_shared<DialogEventTrace>(runtime_, session_)),
+                          mira::SessionId session_, const mira::OperationContext &context,
+                          std::string_view text)
+        : gateway(gateway_),
+          trace(std::make_shared<DialogEventTrace>(runtime_, session_, context, text)),
           runtime(runtime_), session(session_) {
         gateway.set_event_store(trace, runtime, session);
     }

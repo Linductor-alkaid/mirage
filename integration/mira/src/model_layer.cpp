@@ -841,7 +841,8 @@ DialogCompletion ModelLayer::complete_turn(
         trace_session = mira::SessionId::generate();
     if (turn_context.session.is_nil())
         turn_context.session = mira::SessionId::generate();
-    detail::DialogEventTraceScope trace(*impl_->gateway, impl_->trace_runtime, trace_session);
+    detail::DialogEventTraceScope trace(*impl_->gateway, impl_->trace_runtime, trace_session,
+                                        turn_context, user_text);
     detail::ConversationCapture capture(std::move(process));
     detail::CaptureScope capture_scope(*impl_->observed, capture, std::move(activity));
     const bool desktop_allowed = access != DesktopAccess::Denied;
@@ -890,6 +891,12 @@ DialogCompletion ModelLayer::complete_turn(
         completion.parts = std::move(capture.parts);
         completion.event_trace = trace.trace->snapshot();
         completion.settlement_event_id = trace.trace->settlement_event_id();
+        if (const auto input = trace.trace->verified_input_id(); learning && !input.empty()) {
+            if (auto binding =
+                    learning->speaker_binding(product_session_id, turn_context.task.to_string(),
+                                              input, completion.settlement_event_id, user_text))
+                completion.speaker_source = conversation::SpeakerSource{input, *binding};
+        }
         if (completion.ok && !completion.cancelled)
             completion.application_experience = verification.verified_application_step();
         // DEC-085: the classified tool failures ride the completion for the
@@ -1802,6 +1809,11 @@ DialogCompletion ModelLayer::complete_turn(
             const auto match = std::ranges::find(settled_history, source.to_string(),
                                                  &DialogHistoryTurn::settlement_event_id);
             if (match == settled_history.end() || match->turn_id.empty())
+                return std::nullopt;
+            if (const auto &speaker = match->speaker_source;
+                speaker && learning->speaker_binding(
+                               product_session_id, match->turn_id, speaker->input_event_id,
+                               match->settlement_event_id, match->user_text) != speaker->binding)
                 return std::nullopt;
             std::string error;
             auto evidence =

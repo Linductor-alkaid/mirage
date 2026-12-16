@@ -48,6 +48,7 @@ struct PersistedChatTurn {
     std::uint64_t process_sequence = 0;
     conversation::Timings timings = {};
     conversation::Submission submission = {};
+    std::optional<conversation::SpeakerSource> speaker_source{};
     std::string settlement_event_id{}; // Survives optional diagnostic trimming.
     std::string event_trace;           ///< Optional local model/perception metadata envelope.
 };

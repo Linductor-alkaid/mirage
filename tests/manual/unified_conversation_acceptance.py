@@ -181,6 +181,11 @@ def check_saved_tool_reply(binary, root, server, fixture=None):
     assert approved not in json.dumps(saved) and pending not in json.dumps(saved)
     source = prior['settlement_event_id']
     assert source and source == prior['event_trace']['settlement_event_id']
+    speaker = prior['speaker_source']
+    assert set(speaker) == {'input_event_id', 'binding'}
+    assert len(speaker['input_event_id']) == 32 and speaker['input_event_id'] != source
+    assert len(speaker['binding']) == 64
+    assert all(value not in json.dumps(prior['event_trace']) for value in speaker.values())
     assert prior['recorded_at_ms'] > 0
     prior['recorded_at_ms'] = 1700000000000
     path.write_text(json.dumps(saved))
@@ -202,6 +207,19 @@ def check_saved_tool_reply(binary, root, server, fixture=None):
             assert proof not in messages and filler not in messages and source not in messages
     restored = json.loads(path.read_text())['sessions'][0]['chat_turns'][0]
     assert restored['settlement_event_id'] == source and restored['recorded_at_ms'] == 1700000000000
+    assert restored['speaker_source'] == speaker
+    assert all(value not in json.dumps(server.requests) for value in speaker.values())
+    if not fixture:
+        # Keep the learning record, settlement, original text and profile identical.
+        # Substituting only the input ID must suppress the tool projection.
+        valid = path.read_text()
+        changed = json.loads(valid)
+        changed['sessions'][0]['chat_turns'][0]['speaker_source']['input_event_id'] = '2' * 32
+        path.write_text(json.dumps(changed))
+        with service(binary, root, server, 128000) as wire:
+            messages = json.dumps(chat(server, wire, None, '星河计划的编号是什么？')[-1]['messages'])
+            assert marker in messages and 'Recorded tool calls:' not in messages
+        path.write_text(valid)
     profile = path.parents[1] / 'local-profile.v1'
     original = profile.read_text()
     assert len(original) == 32 and original not in json.dumps(server.requests)
@@ -308,6 +326,7 @@ def check_receipt_retention(binary, root, server, *, use_default=False):
         record, = [r for r in records if r['turn_id'] == prior['turn_id']]
         assert 'event_trace' not in record and record['settlement_event_id'] == source
         assert record['recorded_at_ms'] == prior['recorded_at_ms'] > 0
+        assert record['speaker_source'] == prior['speaker_source']
 
     check_trimmed()
     with service(binary, root, server, 128000) as wire:
@@ -322,6 +341,7 @@ def check_receipt_retention(binary, root, server, *, use_default=False):
         history_id = sid or wire.call('session.chat.history', limit=1)['session_id']
         assert wire.call('session.delete', session_id=history_id)['deleted']
         receipt(wire, 201, 'not_found')
+    assert not path.exists() or 'speaker_source' not in path.read_text()
     print('Default' if use_default else 'Explicit',
           'history eviction, Chinese recall after restart and deletion passed')
 

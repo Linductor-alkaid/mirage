@@ -36,6 +36,7 @@ struct DialogHistoryTurn {
     std::int64_t recorded_at_ms = 0;
     std::string settlement_event_id{};
     std::string turn_id{};
+    std::optional<conversation::SpeakerSource> speaker_source{};
 };
 
 enum class DesktopAccess { Denied, ReadOnly, Full };
@@ -171,6 +172,7 @@ struct DialogCompletion {
     /// Bounded local diagnostics. No prompt, OCR text, or image bytes.
     std::string event_trace;
     std::string settlement_event_id;
+    std::optional<conversation::SpeakerSource> speaker_source{};
     std::optional<AgentApplicationExperience> application_experience;
 };
 

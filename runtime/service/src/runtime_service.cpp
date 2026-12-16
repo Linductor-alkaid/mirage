@@ -152,7 +152,8 @@ snapshot_dialog_history(const std::shared_ptr<detail::ServiceCore> &core,
         if (turn.status != "pending")
             history.push_back({turn.sequence, turn.user_text,
                                turn.status == "ok" ? std::optional{turn.reply_text} : std::nullopt,
-                               turn.recorded_at_ms, turn.settlement_event_id, turn.turn_id});
+                               turn.recorded_at_ms, turn.settlement_event_id, turn.turn_id,
+                               turn.speaker_source});
     }
     return history;
 }
@@ -241,6 +242,7 @@ void settle_dialog_turn(const std::shared_ptr<detail::ServiceCore> &core,
     }
     terminal.recorded_at_ms = wall_now_ms();
     terminal.settlement_event_id = completion.settlement_event_id;
+    terminal.speaker_source = completion.speaker_source;
     terminal.event_trace = completion.event_trace;
     const auto saved = persist_session_state(core, {}, false, true, session_id, &terminal);
     if (!saved.ok) {
@@ -593,6 +595,7 @@ persistence::SaveResult persist_session_state(const std::shared_ptr<ServiceCore>
                     turn.parts = record.parts;
                     turn.timings = record.timings;
                     turn.settlement_event_id = record.settlement_event_id;
+                    turn.speaker_source = record.speaker_source;
                     turn.event_trace = record.event_trace;
                     turn.process_sequence = record.process_sequence;
                     turn.error = record.error;
@@ -4608,6 +4611,7 @@ RuntimeService::start(std::shared_ptr<mirage::integration::DesktopEnvironmentBin
                         record.parts = turn.parts;
                         record.timings = turn.timings;
                         record.settlement_event_id = turn.settlement_event_id;
+                        record.speaker_source = turn.speaker_source;
                         record.event_trace = turn.event_trace;
                         record.process_sequence = turn.process_sequence;
                         record.error = turn.error;

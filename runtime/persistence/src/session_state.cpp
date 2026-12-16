@@ -99,6 +99,12 @@ static std::string encode_session_state_with_trace_budget(const SessionState &st
             }
             if (!turn.settlement_event_id.empty())
                 put(turn_object, "settlement_event_id", JsonValue{turn.settlement_event_id});
+            if (turn.speaker_source) {
+                auto source = make_object();
+                put(source, "input_event_id", JsonValue{turn.speaker_source->input_event_id});
+                put(source, "binding", JsonValue{turn.speaker_source->binding});
+                put(turn_object, "speaker_source", std::move(source));
+            }
             put(turn_object, "status", JsonValue{turn.status});
             put(turn_object, "user_text", JsonValue{turn.user_text});
             if (turn.status == "ok") {
@@ -338,17 +344,18 @@ SessionStateDecode decode_session_state(std::string_view body) {
                                std::to_string(kMaxSessionStateTurnsPerSession) + " entries";
                 return result;
             }
-            std::unordered_set<std::string> message_ids, settlements;
+            std::unordered_set<std::string> message_ids, event_ids;
             for (const JsonValue &entry : *turns) {
                 if (!entry.is_object() ||
-                    has_unknown_member(entry, {"turn_id", "status", "user_text", "reply_text",
-                                               "error", "sequence", "recorded_at_ms", "parts",
-                                               "process_sequence", "timings", "event_trace",
-                                               "submission", "settlement_event_id"})) {
+                    has_unknown_member(entry,
+                                       {"turn_id", "status", "user_text", "reply_text", "error",
+                                        "sequence", "recorded_at_ms", "parts", "process_sequence",
+                                        "timings", "event_trace", "submission",
+                                        "settlement_event_id", "speaker_source"})) {
                     result.error = "chat turns must carry only 'turn_id', 'status', 'user_text', "
                                    "'reply_text', 'error', 'sequence', 'recorded_at_ms', 'parts' "
                                    "'process_sequence', 'timings', 'event_trace', 'submission' and "
-                                   "'settlement_event_id'";
+                                   "'settlement_event_id' or 'speaker_source'";
                     return result;
                 }
                 PersistedChatTurn turn;
@@ -377,11 +384,27 @@ SessionStateDecode decode_session_state(std::string_view body) {
                     const auto *id = field->as_string();
                     if (!id || !conversation::valid_message_id(*id) ||
                         id->find_first_not_of('0') == std::string::npos ||
-                        !settlements.insert(*id).second) {
+                        !event_ids.insert(*id).second) {
                         result.error = "invalid or duplicate chat settlement";
                         return result;
                     }
                     turn.settlement_event_id = *id;
+                }
+                if (const auto *field = member(entry, "speaker_source")) {
+                    const auto *input = member(*field, "input_event_id");
+                    const auto *digest = member(*field, "binding");
+                    const auto *id = input ? input->as_string() : nullptr;
+                    const auto *binding = digest ? digest->as_string() : nullptr;
+                    if (turn.settlement_event_id.empty() || !field->is_object() ||
+                        has_unknown_member(*field, {"input_event_id", "binding"}) || !id ||
+                        !conversation::valid_message_id(*id) ||
+                        id->find_first_not_of('0') == std::string::npos ||
+                        !event_ids.insert(*id).second || !binding || binding->size() != 64 ||
+                        binding->find_first_not_of("0123456789abcdef") != std::string::npos) {
+                        result.error = "invalid or duplicate chat speaker source";
+                        return result;
+                    }
+                    turn.speaker_source = conversation::SpeakerSource{*id, *binding};
                 }
                 if (const auto *field = member(entry, "event_trace")) {
                     // Legacy diagnostic-only IDs are not authoritative journal references.

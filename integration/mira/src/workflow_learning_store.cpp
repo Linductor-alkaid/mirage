@@ -237,6 +237,20 @@ std::optional<mira::JsonValue> WorkflowLearningStore::read_task(const std::strin
     return std::move(metadata).value();
 }
 
+std::optional<std::string> WorkflowLearningStore::speaker_binding(
+    const std::string &session_id, const std::string &turn_id, const std::string &input_id,
+    const std::string &settlement_id, const std::string &user_text) const {
+    if (!impl_->identity || !impl_->store || session_id.empty() || turn_id.empty() ||
+        input_id.empty() || settlement_id.empty() || input_id == settlement_id)
+        return std::nullopt;
+    const auto scope = mira::memory_user_scope(impl_->identity->principal);
+    return mira::digest_string(
+               mira::to_json_string(mira::JsonValue::Array{
+                   "mirage.speaker.v1", scope.subject_id, session_id, turn_id, input_id,
+                   settlement_id, mira::digest_string(user_text).to_string()}))
+        .to_string();
+}
+
 std::optional<mira::ConversationToolExperience>
 WorkflowLearningStore::tool_experience(const std::string &session_id, const std::string &turn_id,
                                        const std::string &event_id, const std::string &user_text,
