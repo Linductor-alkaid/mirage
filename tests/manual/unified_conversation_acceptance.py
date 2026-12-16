@@ -162,18 +162,19 @@ def check_default_history(binary, root, server):
     print('Legacy history isolation, in-flight cancellation and conflicting defaults passed')
 
 
-def check_receipt_retention(binary, root, server):
+def check_receipt_retention(binary, root, server, *, use_default=False):
     # Use the product retention policy and real persistence, without editing state files.
     turns = {}
 
     def receipt(wire, number, error=None):
-        result = wire.call('session.chat.receipt', session_id=sid, message_id=f'{number:032x}',
-                           expected_error=error)
+        address = {} if use_default else {'session_id': sid}
+        result = wire.call('session.chat.receipt', message_id=f'{number:032x}',
+                           expected_error=error, **address)
         if error is None:
             assert result['turn_id'] == turns[number]
 
     with service(binary, root, server, 128000) as wire:
-        sid = wire.call('session.open')['session_id']
+        sid = None if use_default else wire.call('session.open')['session_id']
         for number in range(1, 202):
             text = {1: '火星任务记录 evicted-marker', 4: '火星任务记录 retained-marker',
                     5: '木星观测计划 unrelated-marker'}.get(number, 'Query')
@@ -194,9 +195,11 @@ def check_receipt_retention(binary, root, server):
         rendered = json.dumps(history, ensure_ascii=False)
         assert 'retained-marker' in rendered
         assert 'evicted-marker' not in rendered and 'unrelated-marker' not in rendered
-        assert wire.call('session.delete', session_id=sid)['deleted']
+        history_id = sid or wire.call('session.chat.history', limit=1)['session_id']
+        assert wire.call('session.delete', session_id=history_id)['deleted']
         receipt(wire, 201, 'not_found')
-    print('Receipt eviction, Chinese recall after restart and deletion passed')
+    print('Default' if use_default else 'Explicit',
+          'history eviction, Chinese recall after restart and deletion passed')
 
 
 def run(binary, root, server):
@@ -273,6 +276,8 @@ def run(binary, root, server):
     with tempfile.TemporaryDirectory() as temporary:
         check_default_history(binary, Path(temporary), server)
     check_receipt_retention(binary, root, server)
+    with tempfile.TemporaryDirectory() as temporary:
+        check_receipt_retention(binary, Path(temporary), server, use_default=True)
     print('Unified conversation acceptance passed')
 
 

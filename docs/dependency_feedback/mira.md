@@ -1276,7 +1276,7 @@ Mirage 维护者在 PR 合并与 pin 同步后，按以下边界验收产品消�
 | 消费点 | 复用与验收 |
 | --- | --- |
 | [ModelLayer](../../integration/mira/src/model_layer.cpp) | 原生角色历史替换同一历史的文本前置；保持桌面工具群组、缓存和会话隔离。Runtime Service 获得长期记忆 owner 后用已排空工作释放替代累积绑定。 |
-| [恢复模型适配](../../integration/mira/src/workflow_recovery_model.cpp)和[恢复控制](../../runtime/service/src/workflow_recovery_control.cpp) | 按 attempt handle 结算；复验 provider 异常、连续恢复和关停后收掉多轮回执限制及重合异常防护。产品仍裁决恢复权限和触发条件。 |
+| [恢复模型适配](../../integration/mira/src/model_layer.cpp)和[恢复控制](../../runtime/service/src/workflow_recovery_control.cpp) | 按 attempt handle 结算；复验 provider 异常、连续恢复和关停后收掉多轮回执限制及重合异常防护。产品仍裁决恢复权限和触发条件。 |
 | [桌面 PNG](../../integration/mira/src/desktop_png.cpp) | 核对 Linux/Windows 构建与打包依赖和三方言供图后，用共享编码器替换 DEFLATE/PNG 实现。产品保留帧选择、裁剪、脱敏与工件写入。 |
 | [普通任务经验](../../integration/mira/src/agent_task_experience.cpp) | 有获准实参和真实验证事件的会话接 Mira 轨迹入口与编译器。缺证据的历史继续报不可提取，产品保留审阅。 |
 | [视觉记忆写入](../../integration/mira/src/visual_memory_write.cpp) | 接入独占目录和事件日志的字节准入，复验重开时提交状态。跨存储引用保护、回收及完整归档继续由 M31 跟踪。 |

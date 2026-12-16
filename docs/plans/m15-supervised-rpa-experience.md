@@ -1012,3 +1012,5 @@ M15-29k 继续跟踪受管持久收件、记忆、承诺与关闭。生产仍由
 `mcp_launcher_acceptance.py --tray` 省略历史 ID，在同一轮调用获准的 `remote_read`、`desktop_vision_content` 和 `desktop_window_list`，纯聊天未调用工具。`unified_desktop_acceptance.py` 三档权限和窗口激活通过。`unified_conversation_acceptance.py` 使用真实服务与回环模型，复验各档 19 页、旧历史隔离、在途取消、双默认标记拒绝、201 轮回执淘汰、重启、重投与删除。原生窗口仍可创建产品历史以分隔展示和授权。生产收件、记忆与承诺调度仍由 M15-29k 跟踪。本步未改前端，未复跑 Release。Mirage 维护者在目标设备、授权桌面及测试账户就绪后补验 Windows、真实发送与第三方云服务。
 
 2026-12-16，M15-29k7。Mira `6b21d7a` 在 `execute_turn` 选择当前授权日志的问答。删除宿主最近 40 轮截取、中文投影及供应器。Linux Debug 私有 X11 与 D-Bus 下局部 5/5 通过。`runtime_service_test` 验证插入 50 轮后中英文召回、角色、内容门禁、紧预算和其他日志隔离。真实服务与回环模型在 201 轮后重启，正确区分第 4 轮、第 1 轮已淘汰记录和第 5 轮其他话题。三档权限的长输入各 19 页完整。离线依赖锁、格式和公共头边界检查通过。全量另记。
+
+2026-12-16，M15-29k7 联验。Linux Debug 隔离全量 144/144 通过。`unified_conversation_acceptance.py` 分别覆盖指定历史和默认入口，各完成 201 轮后重启，核对早期中文召回、回执淘汰与删除。默认入口的提交、追问、历史和回执查询均省略 ID，仅删除时读取产品历史 ID。`mcp_launcher_acceptance.py --tray` 通过。桌面脚本首次未找到 Openbox，加入隔离环境中的可执行目录后，`unified_desktop_acceptance.py` 三档授权与激活通过。修复反馈台账的旧模型适配链接，变更文档链接和 IPC 示例通过。限 Linux 隔离桌面和回环模型。Windows、授权真实桌面与云模型由 Mirage 维护者在对应平台和测试账号就绪后补验。
