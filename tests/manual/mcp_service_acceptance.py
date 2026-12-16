@@ -125,49 +125,46 @@ def exercise(binary, root, endpoint, marker, *signing_tools):
                     assert len(calls) == 2 and len(results) == 1, results
                     assert json.loads(results[0]['content']) == {'status': 'ok', 'result': {'remote': True}}, results
 
-        write(endpoint=endpoint + '/blocked')
-        with service(binary, root, model, 128000, '--mcp-config', path) as wire:
-            model.tool_sequence = [('remote_read', {})]
-            sid = wire.call('session.open')['session_id']
-            turn = wire.call('session.chat', session_id=sid, text='Wait for status',
-                             access='read_only')['turn_id']
-            deadline = time.monotonic() + 5
-            while not marker.exists() and time.monotonic() < deadline:
-                model.handle_request()
-            assert marker.exists(), 'tool not dispatched before shutdown'
-            # Leave the context with a request still in flight. The server
-            # requires socket cancellation before it will process DELETE.
-        with service(binary, root, model, 128000) as wire:
+        for crash, route in [(False, '/blocked'), (True, '/crash')]:
+            write(endpoint=endpoint + route)
+            check_inflight(binary, root, model, marker, ('--mcp-config', path), crash)
+            marker.unlink()
+
+
+def check_inflight(binary, root, model, marker, options, crash, *, default_history=False):
+    model.requests = []
+    model.tool_sequence = [('remote_read', {})]
+    with service(binary, root, model, 128000, *options, crash=crash) as wire:
+        sid = None if default_history else wire.call('session.open')['session_id']
+        receipt = dict(message_id=('4' if crash else '5') * 32)
+        if sid:
+            receipt['session_id'] = sid
+        submission = dict(**receipt, text='Interrupted status check', access='read_only')
+        turn = wire.call('session.chat', **submission)['turn_id']
+        deadline = time.monotonic() + 5
+        while not marker.exists() and time.monotonic() < deadline:
+            model.handle_request()
+        pending = latest(wire, sid)
+        assert marker.exists() and pending['status'] == 'pending' and pending['turn_id'] == turn
+        assert wire.call('session.chat.receipt', **receipt)['turn_id'] == turn
+        assert wire.call('session.chat', **submission)['turn_id'] == turn
+        assert latest(wire, sid)['sequence'] == pending['sequence']
+        # Leave while the fixture holds the call. Normal shutdown must cancel it.
+    restart_options = options if crash or default_history else ()
+    with service(binary, root, model, 128000, *restart_options) as wire:
+        interrupted = latest(wire, sid)
+        assert interrupted['turn_id'] == turn and interrupted['status'] == 'failed', interrupted
+        assert interrupted['user_text'] == submission['text']
+        if crash:
+            assert 'verify' in interrupted['error'] and not interrupted.get('parts'), interrupted
+        else:
             record = wire.call('workflow.learning.experience', turn_id=turn)['agent_experience']
             assert record['outcome'] == 'cancelled', record
-
-        marker.unlink()
-        write(endpoint=endpoint + '/crash')
-        with service(binary, root, model, 128000, '--mcp-config', path, crash=True) as wire:
-            model.tool_sequence = [('remote_read', {})]
-            sid = wire.call('session.open')['session_id']
-            submission = dict(session_id=sid, text='Interrupted status check', access='read_only',
-                              message_id='4' * 32)
-            receipt = dict(session_id=sid, message_id=submission['message_id'])
-            turn = wire.call('session.chat', **submission)['turn_id']
-            deadline = time.monotonic() + 5
-            while not marker.exists() and time.monotonic() < deadline:
-                model.handle_request()
-            pending = latest(wire, sid)
-            assert marker.exists() and pending['status'] == 'pending'
-            assert wire.call('session.chat.receipt', **receipt)['turn_id'] == turn
-            assert wire.call('session.chat', **submission)['turn_id'] == turn
-            assert latest(wire, sid)['sequence'] == pending['sequence']
-        with service(binary, root, model, 128000, '--mcp-config', path) as wire:
-            interrupted = latest(wire, sid)
-            assert interrupted['turn_id'] == turn and interrupted['status'] == 'failed', interrupted
-            assert interrupted['user_text'] == 'Interrupted status check'
-            assert 'verify' in interrupted['error'] and not interrupted.get('parts'), interrupted
-            assert wire.call('session.chat.receipt', **receipt)['turn_id'] == turn
-            assert wire.call('session.chat', **submission)['turn_id'] == turn
-            assert latest(wire, sid) == interrupted and interrupted['sequence'] == pending['sequence']
-            calls = chat(model, wire, sid, submission['text'], access='read_only')
-            assert len(calls) == 1 and latest(wire, sid)['sequence'] > interrupted['sequence']
+        assert wire.call('session.chat.receipt', **receipt)['turn_id'] == turn
+        assert wire.call('session.chat', **submission)['turn_id'] == turn
+        assert latest(wire, sid) == interrupted and interrupted['sequence'] == pending['sequence']
+        calls = chat(model, wire, sid, submission['text'], access='read_only')
+        assert len(calls) == 1 and latest(wire, sid)['sequence'] > interrupted['sequence']
 
 
 if __name__ == '__main__':

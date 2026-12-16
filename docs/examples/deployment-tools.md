@@ -125,14 +125,16 @@ config.model.deployment_tools = std::move(binding);
 Linux 启用 OpenSSL 验签且可用 Python 3.11 及以上版本时可运行以下联验。
 
 ```bash
-cmake --build build/debug --target mirage-service deployment_tools_test
+cmake --build build/debug --target mirage mirage-service deployment_tools_test
 python3 -B tests/manual/unified_conversation_acceptance.py build/debug/apps/mirage-service
-ctest --test-dir build/debug -R '^(deployment_tools_test|mcp_service_acceptance|mcp_launcher_acceptance|mcp_offline_approval)$' --output-on-failure
+ctest --test-dir build/debug -R '^(deployment_tools_test|mcp_service_acceptance|mcp_launcher_acceptance|mcp_stdio_launcher_acceptance|mcp_stdio_recovery_acceptance|mcp_offline_approval)$' --output-on-failure
 ```
 
 [集成测试](../../tests/integration/deployment_tools_test.cpp)使用生产 ModelLayer、脚本模型、模拟桌面和独立回环 HTTP 服务。服务端核对初始化、两页列举、一次调用和一次会话删除。测试使用已签名的固定清单，无需配置真实账户。
 
 [服务进程测试](../../tests/manual/mcp_service_acceptance.py)使用私有目录、回环模型和独立 MCP 服务。测试恢复一个真实产品会话，验证指定会话可见性、跨会话隔离、返回值、配置错误及撤销。阻塞调用分别验证正常关停和进程被强制终止。正常关停后通过 `workflow.learning.experience` 查验取消记录。异常退出后通过 `session.chat.history` 查验中断的轮次，并核对 MCP 服务没有收到重复调用。
+
+[stdio 恢复测试](../../tests/manual/mcp_stdio_recovery_acceptance.py)使用默认输入入口，在工具等待中和服务重启后重投同一消息，核对原回执及服务进程收到的调用次数。正常关闭时由宿主回收程序。宿主被强制终止后，测试程序收到标准输入 EOF 自行退出。部署本地程序时请确认它能在 EOF 后停止，尤其是在执行耗时操作时。强制退出后，宿主无法保证仍在运行的程序已经停止或操作已经撤销。
 
 有 OpenSSL 3 或更高版本命令行工具以及 `mira_mcp_digest` 构建目标时，`mcp_offline_approval` 还会生成临时 Ed25519 密钥，签署离线摘要并复跑同一组服务进程测试。私钥仅经管道传递，不写入文件或命令行。
 
