@@ -29,3 +29,7 @@ M15-29l 按 [DEC-161](../decisions/DEC-161-host-tool-catalog.md) 从 `6b21d7a` �
 ## 2026-12-16 MCP HTTP 通知与回复续传
 
 M15-29m 按 [DEC-161](../decisions/DEC-161-host-tool-catalog.md) 从 `9ef1e9b` 切换到 `1f6dd59`。同一端点增加清单监听及断流续取 GET，沿用原有网络授权与依赖，未新增凭据、第三方来源或许可。离线锁和嵌套依赖验证通过。回退需同步恢复 gitlink、锁文件、网络 worker 配置及启动器夹具。远端构建前须先发布 Mira 修订。验证见 [M15](../plans/m15-supervised-rpa-experience.md)。
+
+## 2026-12-16 受管收件正文校验
+
+M15-29k9 从 `1f6dd59` 升级至 `61e77f8`。普通收件记录 v2 在稳定交付身份之外校验正文摘要。旧记录缺少正文证据，仅按原地址查询。未增加第三方来源、许可、授权、网络行为或嵌套依赖。离线锁和嵌套依赖验证通过。旧版无法读取 v2，回退前需保护收件数据并同步还原 gitlink 和锁文件。远端构建前须先发布 Mira 修订。验证见 [M15](../plans/m15-supervised-rpa-experience.md)。

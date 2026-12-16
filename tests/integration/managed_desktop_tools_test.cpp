@@ -253,6 +253,10 @@ void exercise(kairo::Executor &executor, std::size_t slots) {
     if (!first)
         std::fprintf(stderr, "receive failed: %s\n", first.error().safe_message.c_str());
     MIRAGE_CHECK(first && !first.value().duplicate);
+    message.text = "Read a different file";
+    const auto conflict = receive();
+    MIRAGE_CHECK(!conflict && conflict.error().code == ErrorCode::AlreadyExists);
+    message.text = "Read note.txt";
     auto replay = receive();
     MIRAGE_CHECK(replay && replay.value().duplicate);
     MIRAGE_CHECK(trial.requests == (discovery ? 6 : 2) && trial.saw_content);

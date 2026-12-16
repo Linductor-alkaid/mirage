@@ -147,6 +147,8 @@ def check_inflight(binary, root, model, marker, options, crash, *, default_histo
         pending = latest(wire, sid)
         assert marker.exists() and pending['status'] == 'pending' and pending['turn_id'] == turn
         assert wire.call('session.chat.receipt', **receipt)['turn_id'] == turn
+        wire.call('session.chat', **dict(submission, text=submission['text'] + '!'),
+                  expected_error='invalid_argument')
         assert wire.call('session.chat', **submission)['turn_id'] == turn
         assert latest(wire, sid)['sequence'] == pending['sequence']
         # Leave while the fixture holds the call. Normal shutdown must cancel it.
@@ -161,6 +163,8 @@ def check_inflight(binary, root, model, marker, options, crash, *, default_histo
             record = wire.call('workflow.learning.experience', turn_id=turn)['agent_experience']
             assert record['outcome'] == 'cancelled', record
         assert wire.call('session.chat.receipt', **receipt)['turn_id'] == turn
+        wire.call('session.chat', **dict(submission, text=submission['text'] + '!'),
+                  expected_error='invalid_argument')
         assert wire.call('session.chat', **submission)['turn_id'] == turn
         assert latest(wire, sid) == interrupted and interrupted['sequence'] == pending['sequence']
         calls = chat(model, wire, sid, submission['text'], access='read_only')
