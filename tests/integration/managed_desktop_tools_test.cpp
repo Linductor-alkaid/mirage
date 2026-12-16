@@ -13,6 +13,7 @@
 #include <kairo/comm.hpp>
 #include <kairo/executor.hpp>
 #include <mira/managed_conversation.hpp>
+#include <mira/sqlite_goal_store.hpp>
 
 #include <algorithm>
 #include <atomic>
@@ -33,7 +34,7 @@ struct Trial {
     Hash window_digest{};
     bool stable_identity = false;
     std::atomic_bool read_allowed{true};
-    bool due = false;
+    bool due = false, recalled_fulfillment = false, no_pending = false;
     std::atomic_int follow_up_requests{0}, follow_ups{0};
     kairo::comm::PhaseGate delivered{"managed-follow-up"};
     OperationId follow_up_id{};
@@ -87,6 +88,16 @@ class Reader final : public IModelProvider {
             throw std::runtime_error("unexpected managed tool exposure");
         for (const auto &input : request.input)
             for (const auto &part : input.content) {
+                if (trial_.due && round == 4) {
+                    if (const auto *text = std::get_if<TextPart>(&part)) {
+                        trial_.recalled_fulfillment |=
+                            text->text.find(R"("status":"fulfilled")") != std::string::npos &&
+                            text->text.find("fulfilled_unix_seconds") != std::string::npos;
+                        trial_.no_pending |=
+                            text->text.find("pending goals=0, active recurring plans=0") !=
+                            std::string::npos;
+                    }
+                }
                 if (!trial_.discovery && round == 5) {
                     if (const auto *text = std::get_if<TextPart>(&part)) {
                         trial_.recalled_episode |=
@@ -283,9 +294,10 @@ void exercise(kairo::Executor &executor, std::size_t slots, bool due = false) {
                                         route.destination != "local" || reply.text != "done")
                                         return ReplyDelivery::NotSent;
                                     if (reply.kind == ConversationOutputKind::FollowUp) {
-                                        ++trial.follow_ups;
-                                        trial.follow_up_id = reply.delivery_id;
-                                        (void)trial.delivered.advance_to(1);
+                                        const auto count = ++trial.follow_ups;
+                                        if (count == 1)
+                                            trial.follow_up_id = reply.delivery_id;
+                                        (void)trial.delivered.advance_to(count);
                                     } else {
                                         ++trial.replies;
                                         if (due)
@@ -339,14 +351,55 @@ void exercise(kairo::Executor &executor, std::size_t slots, bool due = false) {
                      first.value().delegation->obligation && !first.value().delegation->recurring);
         if (due) {
             MIRAGE_CHECK(trial.delivered.wait_for(1, std::chrono::seconds{10}));
+            if (!first || !first.value().delegation || !first.value().delegation->obligation)
+                return;
+            // Allow reconciliation across several one-second scans and detect any redelivery.
+            MIRAGE_CHECK(!trial.delivered.wait_for(2, std::chrono::seconds{3}));
             const auto finished = opened.value()->close();
             MIRAGE_CHECK(finished && finished.value().started == 1 &&
-                         finished.value().failures == 0);
+                         finished.value().fulfilled == 1 && finished.value().failures == 0);
+            // The goal store has a single owner. Inspect it only after close.
+            const GoalKey key{{principal.tenant_id, principal.user_id},
+                              *first.value().delegation->obligation};
+            auto reader = SqliteGoalStore::open_authorized(
+                executor, {.path = state.root() / "goals.db"}, [&](const GoalStoreAccess &access) {
+                    return access.resource == GoalStoreResource::Goal &&
+                           access.operation == GoalStoreOperation::Read &&
+                           access.owner == key.owner && access.id == key.id;
+                });
+            MIRAGE_CHECK(reader);
+            if (!reader)
+                return;
+            const auto record = reader.value()->read(key);
+            MIRAGE_CHECK(
+                record && record.value() && record.value()->state == GoalState::Fulfilled &&
+                record.value()->resolution && !record.value()->resolution->evidence.is_nil());
+            MIRAGE_CHECK(reader.value()->close());
+            reader.value().reset();
             MIRAGE_CHECK(first && !trial.follow_up_id.is_nil() &&
                          trial.follow_up_id != first.value().delivery_id);
             MIRAGE_CHECK(trial.follow_up_requests == 2 && trial.follow_ups == 1 &&
                          trial.replies == 1);
             MIRAGE_CHECK(trial.owners.size() == 1 && trial.reads == 1 && !trial.read_allowed);
+            auto restarted = ManagedConversation::open(config, channel);
+            if (!restarted)
+                std::fprintf(stderr, "restart failed: %s\n",
+                             restarted.error().safe_message.c_str());
+            MIRAGE_CHECK(restarted);
+            if (!restarted)
+                return;
+            const auto duplicate = restarted.value()->receive(original, make_control_context());
+            MIRAGE_CHECK(duplicate && duplicate.value().duplicate &&
+                         duplicate.value().delivery_id == first.value().delivery_id &&
+                         duplicate.value().delegation == first.value().delegation);
+            message.text = "Did you deliver the promised follow-up?";
+            const auto status = restarted.value()->receive(message, make_control_context());
+            MIRAGE_CHECK(status && !status.value().memory_error && trial.recalled_fulfillment &&
+                         trial.no_pending);
+            const auto stopped = restarted.value()->close();
+            MIRAGE_CHECK(stopped && stopped.value().started == 0 && stopped.value().failures == 0);
+            MIRAGE_CHECK(trial.follow_ups == 1 && trial.follow_up_requests == 2 &&
+                         trial.requests == 4 && trial.replies == 2 && trial.reads == 1);
             return;
         }
         trial.read_allowed = false;
