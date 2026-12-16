@@ -98,6 +98,24 @@ class ConversationCapture {
         conversation::bound_parts(parts);
     }
     void response(const mira::ModelRequest &request, const mira::ModelResponse &response) {
+        // Mira-owned tools bypass host handlers. Use canonical results from the
+        // next request only for still-pending rows. Never echo recalled data.
+        for (const auto &item : request.input)
+            for (const auto &content : item.content) {
+                const auto *result = std::get_if<mira::ToolResultPart>(&content);
+                if (!result)
+                    continue;
+                const auto entry = calls_.find(result->provider_call_id.value);
+                if (entry == calls_.end() || entry->second.second != result->tool_id)
+                    continue;
+                const auto row =
+                    std::ranges::find(parts, entry->second.first, &conversation::Part::id);
+                if (row != parts.end() && row->status == "pending") {
+                    row->status = result->failed ? "failed" : "complete";
+                    row->output = result->failed ? "工具调用失败" : "工具调用完成";
+                }
+            }
+        calls_.clear();
         const auto prefix = request.request_id.to_string() + ".";
         // A retried request replaces its display attempt, retaining stable row identities.
         std::erase_if(parts, [&](const auto &part) { return part.id.starts_with(prefix); });
@@ -124,6 +142,7 @@ class ConversationCapture {
                 part.kind = "tool";
                 part.status = "pending";
                 part.name = call->provider_name;
+                calls_.emplace(call->provider_call_id.value, std::pair{id, call->tool_id});
                 if ((call->provider_name == "desktop.input.type_text" ||
                      call->provider_name == "desktop.session.type_text")) {
                     // Typed payloads remain in the canonical model exchange;
@@ -248,6 +267,7 @@ class ConversationCapture {
     }
 
   private:
+    std::map<std::string, std::pair<std::string, mira::ToolId>> calls_;
     DialogProcessSink sink_;
 };
 

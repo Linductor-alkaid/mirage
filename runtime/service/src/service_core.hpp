@@ -122,6 +122,9 @@ struct ServiceCore {
     std::unique_ptr<mirage::runtime::persistence::SessionStateStore> session_state_store;
     // Default product history, independent of the runtime environment binding.
     std::string primary_history;
+    std::shared_ptr<mira::IEnvironment> dispatch_environment;
+    mira::ConversationRoute follow_up_route;
+    std::unique_ptr<mira::ManagedConversation> follow_ups;
     /// Raw journal append inputs (DEC-021 hydration surface): shadow the
     /// journal's appends with the raw inputs so the persisted document can
     /// reproduce the projected view exactly (append_outcome composes its

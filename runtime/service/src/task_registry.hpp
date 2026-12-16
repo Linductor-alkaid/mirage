@@ -7,11 +7,13 @@
 // these internal headers and their translation units.
 
 #include "pet_text_feed.hpp"
+#include <algorithm>
 #include <chrono>
 #include <cstddef>
 #include <map>
 #include <mutex>
 #include <string>
+#include <utility>
 #include <vector>
 
 #include <mirage/desktop/cancellation.hpp>
@@ -218,6 +220,15 @@ struct SessionDialogLog {
     /// turn's id); a second session.chat is refused invalid_state.
     std::string in_flight_turn_id;
     std::size_t max_turns = 200;
+    const DialogTurnRecord *active_turn() const {
+        if (in_flight_turn_id.empty())
+            return nullptr;
+        auto it = std::ranges::find(turns, in_flight_turn_id, &DialogTurnRecord::turn_id);
+        return it == turns.end() ? nullptr : &*it;
+    }
+    DialogTurnRecord *active_turn() {
+        return const_cast<DialogTurnRecord *>(std::as_const(*this).active_turn());
+    }
 };
 
 /// Dialog registry (DEC-027/101): nonzero `capacity` opts into a session

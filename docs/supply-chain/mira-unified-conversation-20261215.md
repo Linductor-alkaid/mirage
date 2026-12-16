@@ -81,3 +81,7 @@ M15-29k34 按 [DEC-161](../decisions/DEC-161-host-tool-catalog.md) 从 `1cbcbd7`
 ## 2026-12-16 受管工具投影
 
 M15-29k35 按 [DEC-161](../decisions/DEC-161-host-tool-catalog.md) 从 `1ea2261` 升级至 `11b8558`，使用轮次工具的只读视图准备平台提示和压缩预算。无新权限、依赖及许可。回退时同步恢复宿主、锁与 gitlink，远端构建前须发布 Mira 修订。
+
+## 2026-12-16 默认历史承诺调度
+
+M15-29k36 按 [DEC-161](../decisions/DEC-161-host-tool-catalog.md) 从 `11b8558` 升级至 `3209d0b`。新增到期调度使用现有模型端点、独立 provider 和同一个 Executor，私有目录存放目标、检查点和投递事件。专用路由仅增加 `mira.interaction.input` 接纳权限，未扩展桌面、文件、进程和 MCP 权限。无新增外部依赖或许可。回退须同步恢复宿主、锁及 gitlink，保留已接纳目标供核对。远端构建前须先发布 Mira 修订。

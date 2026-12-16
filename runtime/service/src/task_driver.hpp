@@ -62,7 +62,8 @@ persistence::SaveResult persist_session_state(const std::shared_ptr<ServiceCore>
                                               bool keep_identity = false,
                                               bool caller_holds_state_lock = false,
                                               const std::string &only_session = {},
-                                              const DialogTurnRecord *terminal = nullptr);
+                                              const DialogTurnRecord *terminal = nullptr,
+                                              const DialogTurnRecord *append = nullptr);
 
 /// Driver-thread entry for the DEC-021 session event set (session.updated /
 /// session.message / session.turn / session.output): the same serial-domain

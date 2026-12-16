@@ -814,12 +814,25 @@ void ModelLayer::shutdown() {
     impl_->running = false;
 }
 
+std::shared_ptr<mira::IModelProvider> ModelLayer::follow_up_provider() const {
+    if (!impl_ || !impl_->transport || !impl_->running)
+        return {};
+    auto provider =
+        std::make_shared<mira::OpenAiCompatibleProvider>(impl_->profile, impl_->transport, nullptr);
+    auto observed = std::make_shared<detail::ObservedProvider>(std::move(provider));
+    if (impl_->config.context_window_tokens)
+        observed->context_window = impl_->config.context_window_tokens;
+    observed->usage_observer = impl_->config.usage_observer;
+    return observed;
+}
+
 DialogCompletion ModelLayer::complete_turn(
     DesktopAccess access, const std::string &user_text, const mira::OperationContext &context,
     const std::string &reasoning, DialogPreviewSink preview, DialogProcessSink process,
     const mirage::desktop::CancelToken &cancel, DialogModelActivitySink activity,
     DialogThinkingPreviewSink thinking_preview, const std::string &product_session_id,
-    std::span<const DialogHistoryTurn> settled_history, const WorkflowLearningStore *learning) {
+    std::span<const DialogHistoryTurn> settled_history, const WorkflowLearningStore *learning,
+    const mira::ManagedFollowUpBinding *follow_up) {
     DialogCompletion completion;
     if (!impl_ || (!reasoning.empty() && !accepts_reasoning(impl_->config, reasoning))) {
         completion.failed = true;
@@ -1707,6 +1720,8 @@ DialogCompletion ModelLayer::complete_turn(
         };
     mira::ManagedTurnExecution turn{
         spec, config, trace.trace, trace.runtime, trace.session, std::move(registry), supply_input};
+    if (follow_up)
+        turn.follow_up.emplace(*follow_up);
     // DEC-088 capability 1: the persistent desktop source owns the
     // cross-dialog-turn reuse count; the pinned loop renders the note from
     // the third consecutive identical capture.

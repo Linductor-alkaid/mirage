@@ -20,6 +20,8 @@ class Executor;
 
 namespace mira {
 class IModelProvider;
+struct PendingFollowUp;
+struct ManagedFollowUpBinding;
 struct ModelProfile;
 struct OperationContext;
 } // namespace mira
@@ -138,6 +140,7 @@ struct ToolFailure {
 /// counters are uint64 (M9-03): a Continuous desktop task has no
 /// accumulated step or tool cutoff, so the counts never saturate.
 struct DialogCompletion {
+    std::shared_ptr<const mira::PendingFollowUp> pending_follow_up{};
     bool ok = false;
     bool failed = false;
     bool cancelled = false;
@@ -255,6 +258,9 @@ class ModelLayer {
     bool reserve_workflow_recovery();
     void release_workflow_recovery();
 
+    /// Independent text provider using this layer's transport. Drain before shutdown.
+    std::shared_ptr<mira::IModelProvider> follow_up_provider() const;
+
     /// All messages use Mira ConversationLoop. Access limits desktop tools only.
     /// supports_images enables display discovery and authorized capture;
     /// completion reports supply drops/degradations as failures.
@@ -268,7 +274,8 @@ class ModelLayer {
         DialogProcessSink process = {}, const mirage::desktop::CancelToken &cancel = {},
         DialogModelActivitySink activity = {}, DialogThinkingPreviewSink thinking_preview = {},
         const std::string &product_session_id = {}, std::span<const DialogHistoryTurn> history = {},
-        const WorkflowLearningStore *learning = nullptr);
+        const WorkflowLearningStore *learning = nullptr,
+        const mira::ManagedFollowUpBinding *follow_up = nullptr);
 
     /// Ordered teardown: waits out any in-flight dialog completion (bounded
     /// by the profile transport deadlines), then settles the transport's

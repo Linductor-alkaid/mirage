@@ -21,7 +21,7 @@ class Model(BaseHTTPRequestHandler):
         self.server.requests.append(body)
         base = dict(id='fixture', model='fixture', created=123)
         reading = 'Next excerpt\n' in str(body['messages'][-1]['content'])
-        message = dict(role='assistant', content='private notes' if reading else 'answer')
+        message = dict(role='assistant', content='private notes' if reading else getattr(self.server, 'answer', 'answer'))
         finish = 'stop'
         if getattr(self.server, 'tool_sequence', None):
             name, arguments = self.server.tool_sequence.pop(0)
@@ -44,6 +44,8 @@ class Model(BaseHTTPRequestHandler):
             choice = dict(index=0, message=message, finish_reason=finish)
             data = json.dumps(dict(base, object='chat.completion', choices=[choice])).encode()
             media = 'application/json'
+        if getattr(self.server, 'before_reply', None):
+            self.server.before_reply(body)
         self.send_response(200)
         self.send_header('Content-Type', media)
         self.send_header('Content-Length', str(len(data)))
@@ -137,11 +139,102 @@ def check_presented_tools(request):
     assert end and sorted(shown.split()) == sorted(names), (shown[:512], names)
 
 
-def social_tools(request):
+def social_tools(request, primary=False):
     names = {tool['function']['name'] for tool in request.get('tools', [])}
+    if primary:
+        assert 'decide_follow_up' in names, names
+        names.remove('decide_follow_up')
     return names == {'retain_social_preference', 'retain_social_relationship',
                      'recall_social_preference', 'recall_social_relationship',
                      'recall_social_neighbors', 'recall_shared_mentors'}
+
+
+def check_follow_up(binary, root, server):
+    import sqlite3
+    state = root / 'STATE_HOME' / 'mirage'
+    quote = 'I will remind you in two seconds.'
+    args = dict(choice='accept', quote=quote, after_seconds=2, interval_seconds=0)
+    submission = dict(message_id='f' * 32, text='Remind me', access='chat_only')
+
+    # The running service holds an exclusive SQLite lease. Inspect only after close.
+    def decisions():
+        db, = state.glob('follow-ups-*/goals.db')
+        with contextlib.closing(sqlite3.connect(db.as_uri() + '?mode=ro', uri=True)) as conn:
+            return conn.execute('SELECT count(*) FROM delegation_decisions').fetchone()[0]
+
+    with service(binary, root, server, 128000) as wire:
+        def break_save(request):
+            check_presented_tools(request)
+            assert social_tools(request, primary=True), request.get('tools')
+            (state / 'sessions').rename(state / 'held')
+            (state / 'sessions').touch()
+            return args
+        server.answer = quote
+        server.requests = []
+        server.tool_sequence = [('decide_follow_up', break_save)]
+        failed = wire.call('session.chat', text='Fail saving reply', access='chat_only')['turn_id']
+        deadline = time.monotonic() + 10
+        while latest(wire, None)['status'] == 'pending' and time.monotonic() < deadline:
+            server.handle_request()
+        entry = latest(wire, None)
+        assert entry['turn_id'] == failed and entry['status'] == 'failed' and len(server.requests) == 2, entry
+        (state / 'sessions').unlink()
+        (state / 'held').rename(state / 'sessions')
+    assert decisions() == 0
+    with service(binary, root, server, 128000) as wire:
+        server.tool_sequence = [('decide_follow_up', args)]
+        calls = chat(server, wire, None, expected_reply=quote, **submission)
+        assert len(calls) == 2
+        recorded = latest(wire, None)
+        initial = recorded['turn_id']
+        assert recorded['parts'][0]['status'] == 'complete', recorded
+    assert decisions() == 1
+    with service(binary, root, server, 128000) as wire:
+        assert wire.call('session.chat', **submission)['turn_id'] == initial
+        server.requests = []
+        server.answer = 'Time to rest'
+        server.tool_sequence = [('deliver_follow_up', dict(message=server.answer))]
+        # Admit another user turn before releasing the due task's final response.
+        # Hold its model HTTP request until the assistant-only entry is visible.
+        active = []
+        def overlap(request):
+            if len(server.requests) == 2:
+                active.append(wire.call('session.chat', text='Still here?', access='chat_only')['turn_id'])
+        server.before_reply = overlap
+        deadline = time.monotonic() + 12
+        while len(server.requests) < 2 and time.monotonic() < deadline:
+            server.handle_request()
+        server.before_reply = None
+        assert len(server.requests) == 2 and len(active) == 1
+        for request in server.requests:
+            assert [tool['function']['name'] for tool in request['tools']] == ['deliver_follow_up']
+        while latest(wire, None)['turn_id'] == active[0] and time.monotonic() < deadline:
+            time.sleep(.025)
+        delivered = latest(wire, None)
+        assert delivered['turn_id'] != initial and delivered['user_text'] == ''
+        assert delivered['reply_text'] == server.answer, delivered
+        server.answer = 'I am here'
+        while time.monotonic() < deadline:
+            server.handle_request()
+            foreground, last = wire.call('session.chat.history', limit=2)['turns']
+            if foreground['status'] != 'pending':
+                break
+        assert foreground['turn_id'] == active[0] and foreground['status'] == 'ok', foreground
+        assert foreground['reply_text'] == server.answer and last == delivered
+        assert foreground['sequence'] + 1 == last['sequence'] and len(server.requests) == 3
+    assert decisions() == 1
+    with service(binary, root, server, 128000) as wire:
+        restored = wire.call('session.chat.history', limit=2)
+        assert restored['context_usage'] == foreground.pop('context_usage')
+        assert restored['context_usage_sequence'] == foreground['sequence']
+        assert restored['turns'] == [foreground, delivered], restored
+        server.answer = 'answer'
+        calls = chat(server, wire, None, 'What did you deliver?', access='chat_only')
+        assert 'fulfilled' in json.dumps(calls[0]['messages'])
+        other = wire.call('session.open')['session_id']
+        calls = chat(server, wire, other, 'What did you deliver?', access='chat_only')
+        assert quote not in json.dumps(calls) and social_tools(calls[0])
+    print('Follow-up failed save, restart, replay, fulfillment and history isolation passed')
 
 
 def check_social_memory(binary, root, server):
@@ -149,7 +242,7 @@ def check_social_memory(binary, root, server):
     field = dict(field='preferred_reply_style')
     with service(binary, root, server, 128000) as wire:
         def retain(body):
-            assert social_tools(body)
+            assert social_tools(body, primary=True)
             wire.call('memory.social.disable', confirm=True, expected_error='invalid_state')
             return dict(**field, quote=quote)
         server.tool_sequence = [('retain_social_preference', retain)]
@@ -269,7 +362,7 @@ def check_saved_tool_reply(binary, root, server, fixture=None):
         assert latest(wire, None) == entry
         for session in (None, wire.call('session.open')['session_id']):
             calls = chat(server, wire, session, '星河计划的编号是什么？')
-            assert len(calls) == 1 and social_tools(calls[0])
+            assert len(calls) == 1 and social_tools(calls[0], primary=session is None)
             messages = json.dumps(calls[0]['messages'], ensure_ascii=False)
             if fixture:
                 assert approved in messages and pending not in messages
@@ -312,7 +405,7 @@ def check_saved_tool_reply(binary, root, server, fixture=None):
         assert record['tool_calls'] == 1 and original not in json.dumps(record)
         if fixture:
             calls = chat(server, wire, None, '星河计划的编号是什么？')
-            assert len(calls) == 1 and social_tools(calls[0])
+            assert len(calls) == 1 and social_tools(calls[0], primary=True)
             assert approved in json.dumps(calls) and pending not in json.dumps(calls)
     if fixture:
         subprocess.run([fixture, '--verify', state, profile_id], check=True)
@@ -464,7 +557,7 @@ def run(binary, root, server):
         original_turn = latest(wire, session)['turn_id']
         assert wire.call('session.chat.receipt', message_id=message)['turn_id'] == original_turn
         wire.call('session.chat.cancel', expected_error='invalid_state')
-        assert social_tools(initial[-1])
+        assert social_tools(initial[-1], primary=True)
         follow = chat(server, wire, session, 'What was my project code?', access='read_only')
         assert marker in json.dumps(follow[-1]['messages'])
         for access in modes:
@@ -541,6 +634,8 @@ if __name__ == '__main__':
             check_saved_tool_reply(binary, Path(tmp), server, Path(sys.argv[3]).resolve(strict=True))
             with tempfile.TemporaryDirectory() as social:
                 check_social_memory(binary, Path(social), server)
+        elif sys.argv[2:] == ['--follow-up']:
+            check_follow_up(binary, Path(tmp), server)
         elif sys.argv[2:] == ['--tool-history']:
             check_tool_history(binary, server)
         else:
