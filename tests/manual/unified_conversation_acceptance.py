@@ -189,7 +189,24 @@ def check_saved_tool_reply(binary, root, server):
             assert proof not in messages and filler not in messages and source not in messages
     restored = json.loads(path.read_text())['sessions'][0]['chat_turns'][0]
     assert restored['settlement_event_id'] == source and restored['recorded_at_ms'] == 1700000000000
-    print('Tool reply survived abrupt exit, retry and scoped recall without tools')
+    profile = path.parents[1] / 'local-profile.v1'
+    original = profile.read_text()
+    assert len(original) == 32 and original not in json.dumps(server.requests)
+    # Keep the same learning DB and authorized history, change only the profile.
+    profile.write_text('1' * 32)
+    with service(binary, root, server, 128000) as wire:
+        wire.call('workflow.learning.experience', turn_id=prior['turn_id'], expected_error='not_found')
+        messages = json.dumps(chat(server, wire, None, '星河计划的编号是什么？')[-1]['messages'])
+        assert marker in messages and 'Recorded tool calls:' not in messages
+    profile.write_text('bad')
+    with service(binary, root, server, 128000, startup_error='local profile unavailable'):
+        pass
+    assert profile.read_text() == 'bad'
+    profile.write_text(original)
+    with service(binary, root, server, 128000) as wire:
+        record = wire.call('workflow.learning.experience', turn_id=prior['turn_id'])['agent_experience']
+        assert record['tool_calls'] == 1 and original not in json.dumps(record)
+    print('Tool reply survived abrupt exit, retry, scoped recall and local profile isolation')
 
 
 def check_default_history(binary, root, server):

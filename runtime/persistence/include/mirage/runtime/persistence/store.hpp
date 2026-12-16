@@ -60,13 +60,16 @@ class LocalStateStore {
                     std::size_t max_file_bytes);
 
     LoadResult load() const;
-    SaveResult save(std::string_view body) const;
+    SaveResult save(std::string_view body) const { return publish(body, true); }
+    /// Publish only if the path is still absent. Never replaces another writer's file.
+    SaveResult create(std::string_view body) const { return publish(body, false); }
 
     /// Full path of the managed document (diagnostics and tests).
     std::filesystem::path file_path() const;
     std::size_t max_file_bytes() const { return max_file_bytes_; }
 
   private:
+    SaveResult publish(std::string_view body, bool replace) const;
     std::filesystem::path directory_;
     std::string file_name_;
     std::size_t max_file_bytes_;

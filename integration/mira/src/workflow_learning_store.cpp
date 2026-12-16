@@ -13,7 +13,7 @@ mira::Error closed() {
     e.safe_message = "workflow learning store is closed";
     return e;
 }
-mira::MemoryScope agent_task_scope() {
+mira::MemoryScope legacy_task_scope() {
     return {mira::MemoryScopeKind::Agent, "mirage.agent.tasks.local-user.v1", std::nullopt};
 }
 constexpr std::string_view agent_task_kind = "mirage.agent.task.v1";
@@ -21,6 +21,7 @@ constexpr std::string_view agent_task_kind = "mirage.agent.task.v1";
 } // namespace
 class WorkflowLearningStore::Impl final : public mira::IMemory {
   public:
+    std::optional<mira::MemoryScope> tasks;
     std::unique_ptr<mira::SqliteMemoryStore> store;
     mira::Result<mira::MemoryQueryResult> query(const mira::MemoryQuery &q) const override {
         return store ? store->query(q) : mira::Result<mira::MemoryQueryResult>{closed()};
@@ -47,7 +48,12 @@ WorkflowLearningStore::~WorkflowLearningStore() {
 }
 std::unique_ptr<WorkflowLearningStore>
 WorkflowLearningStore::open(kairo::Executor &executor, const std::filesystem::path &directory,
-                            std::uint64_t max_bytes, std::string &error) {
+                            std::uint64_t max_bytes, std::string &error,
+                            std::string agent_subject) {
+    if (!agent_subject.empty() && !mira::digest_from_hex(agent_subject)) {
+        error = "invalid Agent experience subject";
+        return {};
+    }
     error.clear();
     if (directory.empty() || !directory.is_absolute() || max_bytes < 1024 * 1024) {
         error = "invalid workflow learning directory or capacity";
@@ -82,6 +88,9 @@ WorkflowLearningStore::open(kairo::Executor &executor, const std::filesystem::pa
         return {};
     }
     auto impl = std::make_shared<Impl>();
+    if (!agent_subject.empty())
+        impl->tasks = mira::MemoryScope{mira::MemoryScopeKind::Agent,
+                                        "mirage.agent.tasks.v2/" + agent_subject, std::nullopt};
     impl->store = std::move(opened.value());
     return std::unique_ptr<WorkflowLearningStore>(new WorkflowLearningStore(std::move(impl)));
 }
@@ -127,7 +136,11 @@ bool WorkflowLearningStore::record_agent_task(const AgentTaskExperience &task, s
         metadata.set("candidate_id", task.candidate_id);
     mira::MemoryRecord record;
     record.id = *id;
-    record.scope = agent_task_scope();
+    if (!impl_->tasks) {
+        error = "Agent experience subject is missing";
+        return false;
+    }
+    record.scope = *impl_->tasks;
     record.kind = mira::MemoryKind::Episode;
     record.statement = mira::canonical_json_string(metadata);
     record.provenance = {*event_id};
@@ -167,13 +180,26 @@ bool WorkflowLearningStore::record_agent_task(const AgentTaskExperience &task, s
 
 std::optional<mira::JsonValue> WorkflowLearningStore::find_agent_task(const std::string &turn_id,
                                                                       std::string &error) const {
+    return read_task(turn_id, error, false);
+}
+
+std::optional<mira::JsonValue> WorkflowLearningStore::read_task(const std::string &turn_id,
+                                                                std::string &error,
+                                                                bool allow_legacy) const {
     error.clear();
     const auto id = mira::MemoryId::parse(turn_id);
     if (!id || id->is_nil()) {
         error = "invalid Agent experience identity";
         return std::nullopt;
     }
-    const auto found = impl_->get(*id, agent_task_scope());
+    if (!impl_->tasks) {
+        error = "Agent experience subject is missing";
+        return std::nullopt;
+    }
+    auto found = impl_->get(*id, *impl_->tasks);
+    // Legacy records may only feed the verified journal join below, never bare IPC lookup.
+    if (allow_legacy && found && !found.value())
+        found = impl_->get(*id, legacy_task_scope());
     if (!found) {
         error = "Agent experience storage read failed";
         return std::nullopt;
@@ -207,7 +233,7 @@ std::optional<mira::ConversationToolExperience>
 WorkflowLearningStore::tool_experience(const std::string &session_id, const std::string &turn_id,
                                        const std::string &event_id, const std::string &user_text,
                                        std::string &error) const {
-    const auto json = find_agent_task(turn_id, error);
+    const auto json = read_task(turn_id, error, true);
     if (!json)
         return std::nullopt;
     const auto matches = [&](const char *key, const std::string &value) {

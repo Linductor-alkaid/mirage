@@ -106,7 +106,7 @@ std::filesystem::path LocalStateStore::file_path() const { return directory_ / f
 
 LoadResult LocalStateStore::load() const { return read_capped(file_path(), max_file_bytes_); }
 
-SaveResult LocalStateStore::save(std::string_view body) const {
+SaveResult LocalStateStore::publish(std::string_view body, bool replace) const {
     SaveResult result;
     if (body.size() > max_file_bytes_) {
         // Refuse before touching disk: an over-budget document is a caller
@@ -158,13 +158,17 @@ SaveResult LocalStateStore::save(std::string_view body) const {
         result.error = io_error("cannot close temp file", temp, errno_value);
         return result;
     }
-    if (::rename(temp.c_str(), target.c_str()) != 0) {
+    const int published =
+        replace ? ::rename(temp.c_str(), target.c_str()) : ::link(temp.c_str(), target.c_str());
+    if (published != 0) {
         const int errno_value = errno;
         ::unlink(temp.c_str());
         result.error = io_error("cannot publish file", target, errno_value);
         return result;
     }
-    // Make the rename itself durable so a crash right after cannot lose
+    if (!replace && ::unlink(temp.c_str()) != 0)
+        return {false, io_error("cannot remove publication link", temp, errno), true};
+    // Make the publication durable so a crash right after cannot lose
     // the snapshot silently.
     const int dir_fd = ::open(directory_.c_str(), O_RDONLY | O_DIRECTORY);
     if (dir_fd < 0)

@@ -126,6 +126,8 @@ config.model.deployment_tools = std::move(binding);
 {"v":1,"id":32,"op":"session.chat.receipt","message_id":"1234567890abcdef1234567890abcdef"}
 ```
 
+备份或迁移会话状态时，请一同保存 `sessions/` 同级的 `local-profile.v1` 及学习库。删除该文件会在下次启动时创建新档案，原档案的工具经验将无法查询。文件格式损坏时服务拒绝启动，请从备份恢复。旧版未绑定档案的经验只能在追问时经历史来源核对后使用。
+
 回执只表示服务曾接纳输入。用返回的 `turn_id` 在 `session.chat.history` 核对结果。新轮次可用同一 ID 对照 `workflow.learning.experience` 中的 `agent_experience.task_id`。同一会话保留最近 200 轮。在此范围内重投原请求将取回原回执，更改正文、权限、推理选项或替换目标会被拒绝。主动发送相同正文并使用新 ID 会启动新一轮。
 
 写入失败时，客户端也可能收到 `unavailable`。请先按原 `message_id` 查询。服务在替换文件后无法确认目录同步时会保留失败回执，本轮不会调用模型或工具。可按 `turn_id` 查看失败原因。若目录始终无法同步，重启后能否找回这条记录取决于存储状态。

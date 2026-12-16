@@ -1201,6 +1201,23 @@ void scenario_vision_settings() {
 
 int main() {
     {
+        TempDir dir;
+        persistence::SessionStateStore sessions(dir.root());
+        const auto profile = sessions.local_profile();
+        MIRAGE_CHECK(profile && profile->size() == 32);
+        persistence::LocalStateStore file(dir.root(), "local-profile.v1", 64);
+        MIRAGE_CHECK(!file.create(std::string(32, 'f')).ok);
+        MIRAGE_CHECK(persistence::SessionStateStore(dir.root()).local_profile() == profile);
+        for (const auto &bad :
+             {std::string(32, '0'), std::string(32, 'G'), std::string(33, 'a'), std::string{}}) {
+            MIRAGE_CHECK(file.save(bad).ok);
+            MIRAGE_CHECK(!sessions.local_profile() && file.load().body == bad);
+        }
+        std::filesystem::remove(file.file_path());
+        std::filesystem::create_directory(file.file_path());
+        MIRAGE_CHECK(!sessions.local_profile());
+    }
+    {
         for (const auto *mode : {"default", "read_only", "chat_only"}) {
             persistence::AppPreferences prefs;
             prefs.default_access = mode;

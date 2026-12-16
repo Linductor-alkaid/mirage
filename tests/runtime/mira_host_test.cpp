@@ -105,7 +105,17 @@ void scenario_start_contract_free_binding_fails_closed() {
 void scenario_start_submit_complete_shutdown() {
     MiraHost host;
     const auto binding = std::make_shared<SimulatorBinding>();
-    const HostOutcome started = host.start(binding);
+    MIRAGE_CHECK(!host.start(binding, std::string(32, '0')).ok);
+    MIRAGE_CHECK(!host.start(binding, "bad").ok && host.agent_subject().empty());
+    const auto profile = std::string(32, 'a');
+    const HostOutcome started = host.start(binding, profile);
+    MIRAGE_CHECK(host.agent_subject().size() == 64);
+    {
+        MiraHost another;
+        MIRAGE_CHECK(another.start(std::make_shared<SimulatorBinding>(), profile).ok);
+        MIRAGE_CHECK(host.agent_subject() == another.agent_subject());
+        MIRAGE_CHECK(host.primary_session().id != another.primary_session().id);
+    }
     MIRAGE_CHECK(started.ok);
     MIRAGE_CHECK(host.status() == HostStatus::Running);
 

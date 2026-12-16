@@ -90,7 +90,7 @@ std::filesystem::path LocalStateStore::file_path() const { return directory_ / f
 
 LoadResult LocalStateStore::load() const { return read_capped(file_path(), max_file_bytes_); }
 
-SaveResult LocalStateStore::save(std::string_view body) const {
+SaveResult LocalStateStore::publish(std::string_view body, bool replace) const {
     SaveResult result;
     if (body.size() > max_file_bytes_) {
         // Refuse before touching disk: an over-budget document is a caller
@@ -158,12 +158,12 @@ SaveResult LocalStateStore::save(std::string_view body) const {
         result.error = io_error("cannot close temp file", temp, error);
         return result;
     }
-    // MoveFileEx with REPLACE_EXISTING | WRITE_THROUGH publishes atomically
+    // MoveFileEx with WRITE_THROUGH publishes atomically
     // and makes the rename itself durable (the POSIX rename + directory
     // fsync pair; a per-directory flush does not exist on Windows — the
     // recorded platform difference).
     if (!::MoveFileExW(temp.c_str(), target.c_str(),
-                       MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH)) {
+                       (replace ? MOVEFILE_REPLACE_EXISTING : 0) | MOVEFILE_WRITE_THROUGH)) {
         const DWORD error = ::GetLastError();
         ::DeleteFileW(temp.c_str());
         result.error = io_error("cannot publish file", target, error);

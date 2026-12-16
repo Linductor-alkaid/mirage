@@ -96,6 +96,25 @@ SessionStateDecode load_one(const LocalStateStore &store, const std::string &id,
 SessionStateStore::SessionStateStore(std::filesystem::path directory)
     : directory_(std::move(directory)) {}
 
+std::optional<std::string> SessionStateStore::local_profile() const {
+    LocalStateStore profile(directory_, "local-profile.v1", 32);
+    auto loaded = load_regular(profile);
+    if (loaded.status == LoadStatus::Absent) {
+        const auto id = conversation::generate_id();
+        const auto published = profile.create(id);
+        if (published.ok)
+            return id;
+        if (published.durability_uncertain)
+            return std::nullopt;
+        // Another process may have won the create-only publication.
+        loaded = load_regular(profile);
+    }
+    if (loaded.status != LoadStatus::Loaded || !valid_id(loaded.body) ||
+        loaded.body.find_first_not_of('0') == std::string::npos)
+        return std::nullopt;
+    return loaded.body;
+}
+
 SessionStateDecode SessionStateStore::load() const {
     const auto legacy = legacy_store(directory_).load();
     if (legacy.status == LoadStatus::Loaded && !is_marker(legacy.body))

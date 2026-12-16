@@ -299,7 +299,10 @@ class MiraHost {
     /// derived type also implements the pinned environment contract; a
     /// binding that does not fails start() closed (invalid_argument).
     /// Fails on any non-Stopped state.
-    HostOutcome start(std::shared_ptr<mirage::integration::DesktopEnvironmentBinding> binding);
+    HostOutcome start(std::shared_ptr<mirage::integration::DesktopEnvironmentBinding> binding,
+                      const std::string &local_profile = {});
+    /// Opaque partition confirmed by the bound Runtime, never supplied by an IPC client.
+    std::string agent_subject() const;
 
     /// Admits a task with the given goal. Requires Running.
     TaskSubmissionResult submit_task(const std::string &goal);

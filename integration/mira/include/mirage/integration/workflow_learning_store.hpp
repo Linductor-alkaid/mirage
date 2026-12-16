@@ -17,10 +17,10 @@ namespace mirage::integration {
 /// the SQLite connection and worker do not survive close().
 class WorkflowLearningStore final {
   public:
-    static std::unique_ptr<WorkflowLearningStore> open(kairo::Executor &,
-                                                       const std::filesystem::path &directory,
-                                                       std::uint64_t max_bytes,
-                                                       std::string &safe_error);
+    /// Without a Runtime subject only the independent Workflow binding is available.
+    static std::unique_ptr<WorkflowLearningStore>
+    open(kairo::Executor &, const std::filesystem::path &directory, std::uint64_t max_bytes,
+         std::string &safe_error, std::string agent_subject = {});
     ~WorkflowLearningStore();
     std::shared_ptr<WorkflowLearningMemory> binding() const;
     mira::Result<mira::SqliteMemoryCapacitySnapshot> capacity_snapshot() const;
@@ -35,6 +35,8 @@ class WorkflowLearningStore final {
     bool close(std::string &safe_error);
 
   private:
+    std::optional<mira::JsonValue> read_task(const std::string &turn_id, std::string &error,
+                                             bool allow_legacy) const;
     class Impl;
     explicit WorkflowLearningStore(std::shared_ptr<Impl>);
     std::shared_ptr<Impl> impl_;

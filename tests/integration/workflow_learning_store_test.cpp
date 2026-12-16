@@ -87,12 +87,20 @@ void agent_experience_keeps_its_turn_identity() {
     experience.outcome = "completed";
     experience.tool_calls = 2;
 
+    MIRAGE_CHECK(!store->record_agent_task(experience, error) && !error.empty());
+    MIRAGE_CHECK(store->close(error));
+    const auto subject = std::string(64, 'a');
+    store =
+        i::WorkflowLearningStore::open(executor.value, directory.path, 1ULL << 20, error, subject);
+    if (!store)
+        throw std::runtime_error("Agent subject fixture failed");
     MIRAGE_CHECK(store->record_agent_task(experience, error));
     const auto initial = store->find_agent_task(experience.turn_id, error);
     MIRAGE_CHECK(initial && error.empty());
     MIRAGE_CHECK(store->record_agent_task(experience, error));
     MIRAGE_CHECK(store->close(error));
-    store = i::WorkflowLearningStore::open(executor.value, directory.path, 1ULL << 20, error);
+    store =
+        i::WorkflowLearningStore::open(executor.value, directory.path, 1ULL << 20, error, subject);
     if (!store)
         throw std::runtime_error("Agent experience reopen failed");
     MIRAGE_CHECK(store->record_agent_task(experience, error));
@@ -125,6 +133,40 @@ void agent_experience_keeps_its_turn_identity() {
     const auto interrupted = recall(experience);
     MIRAGE_CHECK(interrupted && interrupted->outcome == mira::ConversationOutcome::Cancelled);
     MIRAGE_CHECK(error.empty());
+    MIRAGE_CHECK(store->close(error));
+    const auto reopen = [&](std::string partition) {
+        store = i::WorkflowLearningStore::open(executor.value, directory.path, 1ULL << 20, error,
+                                               partition);
+        if (!store)
+            throw std::runtime_error("Agent subject reopen failed");
+    };
+
+    reopen(std::string(64, 'b'));
+    MIRAGE_CHECK(!recall(experience) && error.empty());
+    MIRAGE_CHECK(!store->find_agent_task(experience.turn_id, error) && error.empty());
+    MIRAGE_CHECK(store->close(error));
+    reopen(subject);
+    MIRAGE_CHECK(recall(experience));
+    // Seed the prior on-disk encoding directly. New writers cannot target it.
+    auto json = store->find_agent_task(experience.turn_id, error).value();
+    experience.task_id = experience.turn_id = mira::TaskId::generate().to_string();
+    json.set("turn_id", experience.turn_id);
+    json.set("task_id", experience.task_id);
+    mira::MemoryMutation legacy;
+    legacy.id = mira::MutationId::generate();
+    legacy.scope = {mira::MemoryScopeKind::Agent, "mirage.agent.tasks.local-user.v1", std::nullopt};
+    legacy.evidence = {*mira::EventId::parse(experience.event_id)};
+    auto &record = legacy.proposed;
+    record.id = *mira::MemoryId::parse(experience.turn_id);
+    record.scope = legacy.scope;
+    record.kind = mira::MemoryKind::Episode;
+    record.statement = mira::canonical_json_string(json);
+    record.provenance = legacy.evidence;
+    record.verification = mira::MemoryVerification::Observed;
+    record.confidence = 1.0F;
+    MIRAGE_CHECK(store->binding()->memory->apply(legacy));
+    MIRAGE_CHECK(!store->find_agent_task(experience.turn_id, error) && error.empty());
+    MIRAGE_CHECK(recall(experience) && !recall(experience, "other task"));
     MIRAGE_CHECK(store->close(error));
 }
 

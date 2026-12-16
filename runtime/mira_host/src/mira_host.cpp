@@ -1,6 +1,7 @@
 #include <mirage/runtime/mira_host.hpp>
 
 #include <mira/core_contracts.hpp>
+#include <mira/memory_agent.hpp>
 #include <mira/runtime.hpp>
 #include <mira/tool_skill.hpp>
 #include <mira/version.hpp>
@@ -182,6 +183,7 @@ struct MiraHost::Impl {
     mira::MiraRuntime runtime;
     std::atomic<HostStatus> status{HostStatus::Stopped};
     mira::SessionId session_id;
+    std::string agent_subject;
     // Shared with the workflow runtime.
     std::shared_ptr<mira::IEnvironment> environment;
     bool runtime_initialized = false;
@@ -229,8 +231,8 @@ MiraHost::~MiraHost() {
 
 HostStatus MiraHost::status() const { return impl_->status.load(); }
 
-HostOutcome
-MiraHost::start(std::shared_ptr<mirage::integration::DesktopEnvironmentBinding> binding) {
+HostOutcome MiraHost::start(std::shared_ptr<mirage::integration::DesktopEnvironmentBinding> binding,
+                            const std::string &local_profile) {
     const HostStatus current = impl_->status.load();
     if (current != HostStatus::Stopped) {
         return failed(
@@ -251,14 +253,42 @@ MiraHost::start(std::shared_ptr<mirage::integration::DesktopEnvironmentBinding> 
                                      "' does not implement the pinned environment contract"));
     }
 
+    const auto profile =
+        local_profile.empty() ? mira::Id128::generate().to_string() : local_profile;
+    const auto parsed = mira::Id128::parse(profile);
+    if (!parsed || parsed->is_nil() || parsed->to_string() != profile)
+        return failed(host_error("invalid_argument", "invalid local profile"));
+    const auto derive = [&](std::string role) {
+        const auto hash = mira::digest_string("mirage.local.v1/" + role + "/" + profile);
+        mira::Id128::Bytes bytes{};
+        std::copy_n(hash.bytes.begin(), bytes.size(), bytes.begin());
+        return mira::Id128{bytes};
+    };
+    mira::PrincipalContext principal;
+    principal.tenant_id = mira::TenantId{derive("tenant")};
+    principal.user_id = mira::UserId{derive("user")};
+    principal.host_id = mira::HostInstanceId{derive("host")};
+    principal.identity_version = 1;
     impl_->status.store(HostStatus::Starting);
 
-    const auto binding_id = impl_->runtime.initialize(environment, impl_->config.command_wait);
+    const auto binding_id =
+        impl_->runtime.initialize(environment, impl_->config.command_wait, principal);
     if (!binding_id) {
         impl_->status.store(HostStatus::Failed);
         return failed(pinned_error(binding_id.error()));
     }
     impl_->runtime_initialized = true;
+    const auto bound = impl_->runtime.session_snapshot(binding_id.value());
+    if (!bound || bound.value().principal.tenant_id != principal.tenant_id ||
+        bound.value().principal.user_id != principal.user_id ||
+        bound.value().principal.host_id != principal.host_id ||
+        bound.value().principal.identity_version != principal.identity_version ||
+        !bound.value().principal.grants.empty()) {
+        impl_->release_pinned_runtime();
+        impl_->status.store(HostStatus::Failed);
+        return failed(host_error("pinned_runtime", "local profile binding failed"));
+    }
+    impl_->agent_subject = mira::memory_user_scope(bound.value().principal).subject_id;
     impl_->session_id = binding_id.value();
     impl_->environment = environment;
     impl_->status.store(HostStatus::Running);
@@ -302,6 +332,10 @@ TaskSubmissionResult MiraHost::submit_task(const std::string &goal) {
     }
     return TaskSubmissionResult{
         true, TaskIdentity{submission.value().id.to_string()}, {}, primary_session()};
+}
+
+std::string MiraHost::agent_subject() const {
+    return status() == HostStatus::Running ? impl_->agent_subject : std::string{};
 }
 
 SessionIdentity MiraHost::primary_session() const {

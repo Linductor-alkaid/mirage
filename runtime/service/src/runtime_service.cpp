@@ -4636,7 +4636,12 @@ RuntimeService::start(std::shared_ptr<mirage::integration::DesktopEnvironmentBin
             return integration::PerceptionConnection{};
         });
     }
-    const HostOutcome hosted = impl_->core->host.start(binding);
+    const auto profile = impl_->core->session_state_store
+                             ? impl_->core->session_state_store->local_profile()
+                             : std::optional<std::string>{std::string{}};
+    const HostOutcome hosted =
+        profile ? impl_->core->host.start(binding, *profile)
+                : HostOutcome{false, {"unavailable", "local profile unavailable"}};
     if (!hosted.ok) {
         impl_->publish_host_status(HostStatus::Failed);
         if (impl_->core->model_layer) {
@@ -4697,7 +4702,8 @@ RuntimeService::start(std::shared_ptr<mirage::integration::DesktopEnvironmentBin
                                    : impl_->config.workflow_learning_directory;
         std::string error;
         impl_->core->workflow_learning = mirage::integration::WorkflowLearningStore::open(
-            impl_->core->executor, directory, impl_->config.workflow_learning_max_bytes, error);
+            impl_->core->executor, directory, impl_->config.workflow_learning_max_bytes, error,
+            impl_->core->host.agent_subject());
         if (!impl_->core->workflow_learning) {
             impl_->core->host.shutdown();
             if (impl_->core->model_layer)

@@ -99,6 +99,8 @@ SessionStateDecode decode_session_state(std::string_view body);
 class SessionStateStore {
   public:
     explicit SessionStateStore(std::filesystem::path directory);
+    /// Private single-user profile. Independent of history creation and deletion.
+    std::optional<std::string> local_profile() const;
     SessionStateDecode load() const;
     SaveResult save(const SessionState &state) const;
     /// Commit one admission without touching other sessions or inferring deletions.
