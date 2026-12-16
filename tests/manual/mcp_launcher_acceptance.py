@@ -155,7 +155,7 @@ def exercise(cli, root, endpoint, mode):
                     if mode == 'tray':
                         assert 'desktop_window_list' in names, names
                 chat_calls = chat(model, wire, owner, 'Hello', access='chat_only')
-                assert chat_calls and all(social_tools(call) for call in chat_calls)
+                assert chat_calls and all(social_tools(call, primary=owner is None) for call in chat_calls)
             assert str(executable) not in settings.read_text()
             assert 'mcp-config' not in settings.read_text() and signature not in settings.read_text()
     finally:

@@ -11,6 +11,11 @@ from pathlib import Path
 from native_conversation_acceptance import Wire, stop
 
 
+SOCIAL_TOOLS = {'retain_social_preference', 'retain_social_relationship',
+                'recall_social_preference', 'recall_social_relationship',
+                'recall_social_neighbors', 'recall_shared_mentors'}
+
+
 class Model(BaseHTTPRequestHandler):
     def log_message(self, *args):
         pass
@@ -141,12 +146,7 @@ def check_presented_tools(request):
 
 def social_tools(request, primary=False):
     names = {tool['function']['name'] for tool in request.get('tools', [])}
-    if primary:
-        assert 'decide_follow_up' in names, names
-        names.remove('decide_follow_up')
-    return names == {'retain_social_preference', 'retain_social_relationship',
-                     'recall_social_preference', 'recall_social_relationship',
-                     'recall_social_neighbors', 'recall_shared_mentors'}
+    return names == (SOCIAL_TOOLS | {'decide_follow_up'} if primary else SOCIAL_TOOLS)
 
 
 def check_follow_up(binary, root, server):

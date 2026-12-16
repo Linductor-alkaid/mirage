@@ -14,7 +14,7 @@ from http.server import HTTPServer
 from pathlib import Path
 
 from native_desktop_launch import start_watcher
-from unified_conversation_acceptance import Model, chat, service, stop
+from unified_conversation_acceptance import SOCIAL_TOOLS, Model, chat, service, stop
 
 
 TITLE = 'm40-proof-window'
@@ -56,8 +56,10 @@ def check_access(server, wire, window_id):
         assert len(calls) == (1 if access == 'chat_only' else 4)
         for request in calls:
             names = {tool['function']['name'] for tool in request.get('tools', [])}
+            assert SOCIAL_TOOLS <= names and 'decide_follow_up' not in names, names
+            names -= SOCIAL_TOOLS
             if access == 'chat_only':
-                assert not names
+                assert not names, names
                 continue
             assert observations <= names
             if access == 'read_only':

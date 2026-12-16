@@ -1117,3 +1117,13 @@ M15-29k 继续跟踪受管持久收件、记忆、承诺与关闭。生产仍由
 2026-12-16，M15-29k36 初验。Linux Debug 离线锁核对通过。独立服务回环模型验证失败保存后目标库为空、重投回执、重启到期、前台轮次与主动投递交错、上下文用量和履约召回。完整统一会话脚本通过。首次到期实测发现档案身份没有任务接纳授权，已在专用路由补齐并复验。继续验证空档案和全量回归。
 
 2026-12-16，M15-29k36。`8f7e616` 在私有 X11 桌面通过工具、MCP、审批、IPC 和存储专项 18/18。随后将首次调度延后到默认消息成功保存后，避免空档案启动留下孤立目录。重启仍会立即恢复已有的持久历史。`tool_follow_up_acceptance` 和 `tool_preferences_acceptance` 2/2 通过，已核对首次空启动退出后没有调度目录。
+
+2026-12-16，M15-29k36 桌面联验。以 `4229a71` 和 Mira `3209d0b` 为基准，在 Linux x86_64、GCC 13.3、Debug 及回环模型下更新并执行以下脚本。每次使用临时用户目录、Xvfb 和独立 D-Bus 会话。桌面脚本使用 Openbox 和合成窗口。
+
+```bash
+python3 -B tests/manual/unified_desktop_acceptance.py build/debug/apps/tray/mirage-tray
+python3 -B tests/manual/mcp_launcher_acceptance.py build/debug/apps/mirage --tray
+python3 -B tests/manual/mcp_launcher_acceptance.py build/debug/apps/mirage --tray --stdio
+```
+
+三次均通过。指定的其他历史在三档授权下均有六个社交工具，均无 `decide_follow_up`。只读桌面工具符合白名单，默认权限下切换焦点并验证了目标窗口。托盘默认入口在 HTTP 与 stdio 部署下均能调用已审核 MCP 工具，切换到 `chat_only` 后只保留社交工具和 `decide_follow_up`。
