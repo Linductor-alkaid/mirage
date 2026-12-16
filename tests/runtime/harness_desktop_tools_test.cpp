@@ -86,7 +86,7 @@ class Script final : public mira::IModelProvider {
     /// gateway supervisor nor the loop recovery path retries it and the
     /// pinned Continuous loop settles Failed with "model call failed: ...".
     std::size_t provider_error_after = 0;
-    std::string provider_error_message = "scripted unrecoverable provider failure";
+    bool stream_violation = false;
     mira::Result<mira::ModelResponse> infer(const mira::ModelRequest &request,
                                             const mira::OperationContext &,
                                             const mira::ProviderInferOptions &) override {
@@ -95,7 +95,10 @@ class Script final : public mira::IModelProvider {
             mira::Error error;
             error.code = mira::ErrorCode::Internal;
             error.retryable = false;
-            error.safe_message = provider_error_message;
+            if (stream_violation)
+                return mira::make_model_error(mira::ModelDomainCode::StreamLifecycleViolation,
+                                              "invalid Messages SSE lifecycle or budget");
+            error.safe_message = "scripted unrecoverable provider failure";
             return error;
         }
         mira::ModelResponse response;
@@ -326,11 +329,8 @@ class SseScript final : public mira::IModelProvider {
                                             const mira::ProviderInferOptions &options) override {
         stream_flags.push_back(options.stream);
         if (stream_flags.size() == 1) {
-            mira::Error error;
-            error.code = mira::ErrorCode::PlatformError;
-            error.domain = "mira.model";
-            error.safe_message = "provider stream broke: invalid Messages SSE lifecycle";
-            return error;
+            return mira::make_model_error(mira::ModelDomainCode::StreamLifecycleViolation,
+                                          "provider stream broke: invalid Messages SSE lifecycle");
         }
         mira::ModelResponse response;
         response.request_id = request.request_id;
@@ -879,7 +879,7 @@ void recoverable_argument_scenario(bool stream_error) {
             {"desktop.input.key", R"({"window_id":"w1","key":"shift"})"}};
         if (stream_error) {
             script->provider_error_after = 5;
-            script->provider_error_message = "invalid Messages SSE lifecycle or budget";
+            script->stream_violation = true;
         }
         return script;
     });
@@ -1238,6 +1238,7 @@ void dialog_sse_scenario(bool preview) {
     MIRAGE_CHECK(script && !script->stream_flags.empty());
     if (preview) {
         MIRAGE_CHECK(result.ok && result.reply_text == "recovered answer");
+        MIRAGE_CHECK(result.model_steps == 2 && result.tool_calls == 0);
         MIRAGE_CHECK(script->stream_flags.size() == 2);
         MIRAGE_CHECK(script->stream_flags[0] && !script->stream_flags[1]);
     } else {

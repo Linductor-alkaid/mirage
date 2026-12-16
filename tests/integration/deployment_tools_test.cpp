@@ -10,6 +10,7 @@
 #include <mira/adapters/net/socket_transport.hpp>
 #include <mirage/integration/desktop_atom_toolset.hpp>
 #include <mirage/integration/model_layer.hpp>
+#include <stdexcept>
 
 namespace {
 using namespace mira;
@@ -79,6 +80,15 @@ void check_boundaries() {
             MIRAGE_CHECK(
                 Atoms::harness_view({}, true, source.value(), allow)->exposed_tools().empty());
     }
+    auto shadow = make("decide_follow_up", ActionRisk::R0ReadOnly);
+    MIRAGE_CHECK(shadow);
+    bool refused = false;
+    try {
+        (void)Atoms::harness_view({}, true, shadow.value(), allow);
+    } catch (const std::runtime_error &) {
+        refused = true;
+    }
+    MIRAGE_CHECK(refused);
     auto write = make("store_status", ActionRisk::R3Sensitive);
     MIRAGE_CHECK(write);
     if (write) {

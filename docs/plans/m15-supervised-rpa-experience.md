@@ -95,6 +95,8 @@ Linux Debug 私有桌面全量 144/144，格式、公共头检查通过。真实
 
 2026-12-16，M15-29j 锁定 Mira `1c48e1d`，离线配置核对 Mira、kairo、Mirador、mbedtls、googletest 和 EUI 锁定通过。[升级审计](../supply-chain/mira-unified-conversation-20261215.md)记录接口差异。
 
+2026-12-16，M15-29j 生产 `ModelLayer` 通过 `ManagedConversation::execute_turn` 运行已接纳任务，目录交给 `project_tools` 合并。隔离 X11 下 `deployment_tools_test`、`managed_desktop_tools_test`、`harness_desktop_tools_test` 及两项环境夹具 5/5 通过。验证受管保留名、只读授权、观察隔离和回执。流式降级计入两个模型步骤，已派发五次工具后遇到协议错误时共六次模型请求，按键只执行一次。
+
 ## M15-28 感知归属迁移
 
 按 [DEC-160](../decisions/DEC-160-agent-perception.md) 分步消费 Mira M39。

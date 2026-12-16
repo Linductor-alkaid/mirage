@@ -1,4 +1,5 @@
 #include "pet_exclusion.hpp"
+#include <mira/managed_conversation.hpp>
 #include <mirage/integration/desktop_atom_toolset.hpp>
 
 #include "desktop_action_verification.hpp"
@@ -1711,55 +1712,46 @@ DesktopAtomToolset::harness_catalog(const DesktopToolContext &desktop,
 std::shared_ptr<mira::BuiltinToolRegistry> DesktopAtomToolset::harness_view(
     const std::shared_ptr<const mira::ToolCatalog> &catalog, bool full_access,
     std::shared_ptr<const mira::ToolCatalog> deployment, mira::ToolGrant grant) {
-    auto combined = catalog;
-    if (deployment) {
-        if (!grant || deployment->contains("wait"))
-            throw std::runtime_error("invalid deployment tools");
-        if (catalog) {
-            auto merged = deployment->combine(*catalog);
-            if (!merged)
-                throw std::runtime_error("conflicting deployment tools");
-            combined = std::move(merged).value();
-        } else {
-            combined = deployment;
-        }
-    }
-    if (!combined)
+    if (deployment && (!grant || deployment->contains("wait")))
+        throw std::runtime_error("invalid deployment tools");
+    if (!catalog && !deployment)
         return std::make_shared<mira::BuiltinToolRegistry>();
-    auto view = combined->view({}, [full_access, deployment, grant = std::move(grant)](
-                                       std::string_view module, const mira::ModuleToolSpec &member,
-                                       const mira::JsonValue *arguments) {
-        if (deployment && deployment->contains(member.name)) {
-            const auto &name = member.name;
-            if (module.starts_with("mirage.") || name.starts_with("desktop.") ||
-                name.starts_with("desktop_") || name.starts_with("desktop-") || name == "read" ||
-                name == "write" || name == "edit" || name == "exec")
+    auto view = mira::ManagedConversation::project_tools(
+        catalog, deployment, {},
+        [full_access, deployment, grant = std::move(grant)](std::string_view module,
+                                                            const mira::ModuleToolSpec &member,
+                                                            const mira::JsonValue *arguments) {
+            if (deployment && deployment->contains(member.name)) {
+                const auto &name = member.name;
+                if (module.starts_with("mirage.") || name.starts_with("desktop.") ||
+                    name.starts_with("desktop_") || name.starts_with("desktop-") ||
+                    name == "read" || name == "write" || name == "edit" || name == "exec")
+                    return false;
+                return (full_access || member.side_effect == mira::ActionRisk::R0ReadOnly) &&
+                       grant(module, member, arguments);
+            }
+            if (module != "mirage.basic" && module != "mirage.desktop")
                 return false;
-            return (full_access || member.side_effect == mira::ActionRisk::R0ReadOnly) &&
-                   grant(module, member, arguments);
-        }
-        if (module != "mirage.basic" && module != "mirage.desktop")
-            return false;
-        if (full_access)
-            return true;
-        if (member.side_effect != mira::ActionRisk::R0ReadOnly)
-            return false;
-        const auto &name = member.name;
-        if (module == "mirage.basic")
-            return name == "read";
-        // A full catalog may also offer consent for pointer and keyboard sharing.
-        if (name == "desktop.screen.capture" && arguments && arguments->find("interaction"))
-            return false;
-        return name == "desktop.input.state" || name == "desktop.window.list" ||
-               name == "desktop.window.front" || name == "desktop.application.list" ||
-               name == "desktop.accessibility.semantic_snapshot" ||
-               name == "desktop.screen.list_displays" || name == "desktop.screen.capture" ||
-               name == "desktop.vision.ocr" || name == "desktop.vision.state" ||
-               name == "desktop.vision.content" || name == "desktop.vision.mark" ||
-               name == "desktop.vision.wait" || name == "desktop.vision.focus" ||
-               name == "desktop.vision.event_frame" || name == "desktop.vision.annotate" ||
-               name == "desktop.vision.storyboard";
-    });
+            if (full_access)
+                return true;
+            if (member.side_effect != mira::ActionRisk::R0ReadOnly)
+                return false;
+            const auto &name = member.name;
+            if (module == "mirage.basic")
+                return name == "read";
+            // A full catalog may also offer consent for pointer and keyboard sharing.
+            if (name == "desktop.screen.capture" && arguments && arguments->find("interaction"))
+                return false;
+            return name == "desktop.input.state" || name == "desktop.window.list" ||
+                   name == "desktop.window.front" || name == "desktop.application.list" ||
+                   name == "desktop.accessibility.semantic_snapshot" ||
+                   name == "desktop.screen.list_displays" || name == "desktop.screen.capture" ||
+                   name == "desktop.vision.ocr" || name == "desktop.vision.state" ||
+                   name == "desktop.vision.content" || name == "desktop.vision.mark" ||
+                   name == "desktop.vision.wait" || name == "desktop.vision.focus" ||
+                   name == "desktop.vision.event_frame" || name == "desktop.vision.annotate" ||
+                   name == "desktop.vision.storyboard";
+        });
     if (!view)
         throw std::runtime_error("desktop tool projection failed: " + view.error().safe_message);
     return std::move(view).value();

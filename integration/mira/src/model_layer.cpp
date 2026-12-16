@@ -4,9 +4,9 @@
 #include <mirage/integration/workflow_recovery_model.hpp>
 
 #include <mira/adapters/net/socket_transport.hpp>
-#include <mira/conversation_loop.hpp>
 #include <mira/environment.hpp>
 #include <mira/event_store.hpp>
+#include <mira/managed_conversation.hpp>
 #include <mira/model_gateway.hpp>
 #include <mira/model_profile.hpp>
 #include <mira/model_provider.hpp>
@@ -867,7 +867,7 @@ DialogCompletion ModelLayer::complete_turn(
     const auto screen_capability = turn_desktop.environment
                                        ? turn_desktop.environment->screen_capability()
                                        : mirage::desktop::ScreenCapability::Unavailable;
-    bool tools_attempted = false, desktop_task_used = false;
+    bool desktop_task_used = false;
     std::unique_ptr<detail::DesktopImageTurn> image_turn;
     auto finish = [&] {
         const auto input_error = controlled_input.finish();
@@ -898,16 +898,15 @@ DialogCompletion ModelLayer::complete_turn(
     };
     const DesktopAtomToolset::Decorator decorate = [&capture, &verification, &controlled_input,
                                                     &tracker = impl_->failure_tracker, session_key,
-                                                    screen_capability, &tools_attempted,
-                                                    &image_turn, &desktop_task_used,
+                                                    screen_capability, &image_turn,
+                                                    &desktop_task_used,
                                                     &desktop_context = turn_desktop,
                                                     cancel](const std::string &name,
                                                             mira::BuiltinToolHandler handler) {
         return [name, handler = std::move(handler), &capture, &verification, &controlled_input,
-                &tracker, session_key, screen_capability, &tools_attempted, &image_turn,
-                &desktop_task_used, &desktop_context,
+                &tracker, session_key, screen_capability, &image_turn, &desktop_task_used,
+                &desktop_context,
                 cancel](const auto &arguments, const auto &ctx) -> mira::Result<mira::JsonValue> {
-            tools_attempted = true;
             const bool release = name == "desktop.input_session.release" ||
                                  name == "desktop.window_switch.release" ||
                                  name == "desktop.input_session.observe" ||
@@ -1036,10 +1035,7 @@ DialogCompletion ModelLayer::complete_turn(
     try {
         registry = DesktopAtomToolset::harness_view(
             catalog, tools_allowed, external ? external->catalog : nullptr,
-            [external, product_session_id, &tools_attempted](auto module, const auto &tool,
-                                                             const auto *args) {
-                if (args)
-                    tools_attempted = true;
+            [external, product_session_id](auto module, const auto &tool, const auto *args) {
                 return external && external->authorize(product_session_id, module, tool, args);
             });
     } catch (const std::exception &) {
@@ -1724,97 +1720,63 @@ DialogCompletion ModelLayer::complete_turn(
             std::min(config.max_output_tokens_per_turn,
                      std::max<std::uint64_t>(funded, kMinAdmissibleOutputTokens));
     }
-    const bool stream_requested = static_cast<bool>(preview) || static_cast<bool>(thinking_preview);
-    auto invoke_loop = [&](const bool stream) -> mira::Result<mira::ConversationLoopResult> {
-        mira::ConversationLoopConfig loop_config = config;
-        loop_config.inference.stream = stream;
-        if (stream && preview)
-            loop_config.inference.preview_sink = [&preview](const auto &id, const auto &value) {
-                preview(id.to_string(), value.text, value.truncated);
-            };
-        if (stream && thinking_preview)
-            loop_config.inference.thinking_preview_sink = [&thinking_preview](const auto &id,
-                                                                              const auto &value) {
-                thinking_preview(id.to_string(), value.text, value.truncated);
-            };
-        mira::ConversationLoop loop(*impl_->gateway, loop_config);
-        if (auto queued = loop.enqueue_user_message(user_text); !queued)
-            return queued.error();
-        loop.set_event_store(trace.trace, trace.runtime, trace.session);
-        loop.set_tool_registry(registry);
-        loop.set_model_input_supplier(supply_input);
-        // DEC-088 capability 1: the persistent desktop source owns the
-        // cross-dialog-turn reuse count; the pinned loop renders the note from
-        // the third consecutive identical capture.
-        if (impl_->config.supply_input_reuse_identity) {
-            loop.set_model_input_identity([&image_turn](const mira::AgentLoopSpec &identity_spec) {
-                return image_turn ? image_turn->input_reuse_identity(identity_spec)
-                                  : std::optional<mira::InputReuseMeta>{};
-            });
-        }
-        // M9-03: Continuous mode commits the transformed replay, so the host
-        // owns a bounded retained history and the loop's max_history_items /
-        // max_history_bytes stay structural backstops instead of
-        // run-terminating counts. With a declared window, Mira's Layer 0
-        // compact decisions (DEC-088 desktop watermarks) apply and the
-        // structural clamp follows; without one, the clamp alone keeps a
-        // bounded local retention (the analysis-sanctioned fallback) — an
-        // item/byte bound, not token compaction, and no window knowledge is
-        // claimed. Seam failures still degrade inside the loop to the raw
-        // replay. The compaction request reserves the per-call wire output
-        // (the same bound the DEC-087 preflight shrinks).
-        if (impl_->config.context_window_tokens != 0) {
-            auto counter = std::make_shared<mira::ConservativeTokenCounter>();
-            auto manager = std::make_shared<mira::StandardContextManager>(std::move(counter));
-            detail::DesktopContextBuilder builder(
-                std::move(manager), {impl_->config.context_window_tokens,
-                                     config.max_output_tokens_per_turn + tool_allowance});
-            const detail::DesktopContextBuilder::RequestKeys keys{
-                spec.task_id, spec.session_id, spec.task_epoch, impl_->profile->id};
-            loop.set_history_transformer(
-                [builder = std::move(builder), keys, bytes = config.max_history_bytes](
-                    const auto &history) -> mira::Result<std::vector<mira::ModelInputItem>> {
-                    auto replay = builder.transform(history, keys);
-                    if (!replay) {
-                        return replay;
-                    }
-                    return detail::retain_recent_groups(replay.value(), kRetainedHistoryItems,
-                                                        bytes);
-                });
-        } else {
-            loop.set_history_transformer([bytes = config.max_history_bytes](const auto &history) {
-                return mira::Result<std::vector<mira::ModelInputItem>>(
-                    detail::retain_recent_groups(history, kRetainedHistoryItems, bytes));
-            });
-        }
-        try {
-            return loop.run(spec, turn_context);
-        } catch (...) {
-            mira::Error error;
-            error.code = mira::ErrorCode::PlatformError;
-            error.domain = "mirage.harness";
-            error.safe_message = "harness execution failed";
-            return error;
-        }
-    };
+    config.inference.stream = static_cast<bool>(preview) || static_cast<bool>(thinking_preview);
+    if (preview)
+        config.inference.preview_sink = [&preview](const auto &id, const auto &value) {
+            preview(id.to_string(), value.text, value.truncated);
+        };
+    if (thinking_preview)
+        config.inference.thinking_preview_sink = [&thinking_preview](const auto &id,
+                                                                     const auto &value) {
+            thinking_preview(id.to_string(), value.text, value.truncated);
+        };
+    mira::ManagedTurnExecution turn{
+        spec, config, trace.trace, trace.runtime, trace.session, std::move(registry), supply_input};
+    // DEC-088 capability 1: the persistent desktop source owns the
+    // cross-dialog-turn reuse count; the pinned loop renders the note from
+    // the third consecutive identical capture.
+    if (impl_->config.supply_input_reuse_identity) {
+        turn.identity = [&image_turn](const mira::AgentLoopSpec &identity_spec) {
+            return image_turn ? image_turn->input_reuse_identity(identity_spec)
+                              : std::optional<mira::InputReuseMeta>{};
+        };
+    }
+    // M9-03: Continuous mode commits the transformed replay, so the host
+    // owns a bounded retained history and the loop's max_history_items /
+    // max_history_bytes stay structural backstops instead of
+    // run-terminating counts. With a declared window, Mira's Layer 0
+    // compact decisions (DEC-088 desktop watermarks) apply and the
+    // structural clamp follows; without one, the clamp alone keeps a
+    // bounded local retention (the analysis-sanctioned fallback) — an
+    // item/byte bound, not token compaction, and no window knowledge is
+    // claimed. Seam failures still degrade inside the loop to the raw
+    // replay. The compaction request reserves the per-call wire output
+    // (the same bound the DEC-087 preflight shrinks).
+    if (impl_->config.context_window_tokens != 0) {
+        auto counter = std::make_shared<mira::ConservativeTokenCounter>();
+        auto manager = std::make_shared<mira::StandardContextManager>(std::move(counter));
+        detail::DesktopContextBuilder builder(std::move(manager),
+                                              {impl_->config.context_window_tokens,
+                                               config.max_output_tokens_per_turn + tool_allowance});
+        const detail::DesktopContextBuilder::RequestKeys keys{spec.task_id, spec.session_id,
+                                                              spec.task_epoch, impl_->profile->id};
+        turn.history = [builder = std::move(builder), keys, bytes = config.max_history_bytes](
+                           const auto &history) -> mira::Result<std::vector<mira::ModelInputItem>> {
+            auto replay = builder.transform(history, keys);
+            if (!replay) {
+                return replay;
+            }
+            return detail::retain_recent_groups(replay.value(), kRetainedHistoryItems, bytes);
+        };
+    } else {
+        turn.history = [bytes = config.max_history_bytes](const auto &history) {
+            return mira::Result<std::vector<mira::ModelInputItem>>(
+                detail::retain_recent_groups(history, kRetainedHistoryItems, bytes));
+        };
+    }
     detail::DialogRecallScope recall(*impl_->gateway, spec.task_id, std::move(recalled));
-    auto result = invoke_loop(stream_requested);
-    // DEC-085: a stream-lifecycle protocol violation failed the model call
-    // itself. The pinned loop surfaces model-call failures as a Failed
-    // outcome value (safe_summary carries the reason), not as an Error
-    // return — so both shapes must be checked. When it happened before any
-    // tool executed (no dispatched side effects), retry the turn once with
-    // streaming disabled: the pinned parser state is per-request, so a clean
-    // non-streaming call is the bounded recovery path instead of surfacing
-    // the raw violation.
-    const bool stream_violation_failure =
-        !result ? result.error().safe_message.find("invalid Messages SSE lifecycle") !=
-                      std::string::npos
-                : result.value().outcome == mira::ConversationOutcome::Failed &&
-                      result.value().safe_summary.find("invalid Messages SSE lifecycle") !=
-                          std::string::npos;
-    if (stream_requested && !tools_attempted && stream_violation_failure)
-        result = invoke_loop(false);
+    auto result = mira::ManagedConversation::execute_turn(*impl_->gateway, std::move(turn),
+                                                          user_text, turn_context);
     auto annotate = [&](std::string &message) {
         if (!desktop_allowed)
             return;

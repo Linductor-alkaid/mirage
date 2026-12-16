@@ -386,7 +386,7 @@ class Script final : public mira::IModelProvider {
             }
         }
         if (mode_ == "protocol" && step >= 4)
-            return mira::make_model_error(mira::ModelDomainCode::ProtocolViolation,
+            return mira::make_model_error(mira::ModelDomainCode::StreamLifecycleViolation,
                                           "invalid Messages SSE lifecycle or budget");
         mira::ModelResponse response;
         response.request_id = request.request_id;
