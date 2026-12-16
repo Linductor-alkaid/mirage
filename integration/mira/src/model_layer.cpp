@@ -1576,14 +1576,11 @@ DialogCompletion ModelLayer::complete_turn(
                 "prefer "
                 "desktop.accessibility.semantic_snapshot with max_depth and subtree=@eN drill-down "
                 "over screenshots.\n";
-        // DEC-081: current registry facts outrank examples and prior tool history.
-        spec.goal += "\nAvailable tools for THIS turn (closed set):";
         bool shared_click_available = false;
         bool keyboard_available = false;
         bool ime_fill_available = false;
         bool typing_available = false;
         for (const auto &tool : registry->exposed_tools()) {
-            spec.goal += " " + detail::model_tool_name(tool.wire_name);
             shared_click_available |= tool.wire_name == "desktop.session.click";
             ime_fill_available |= tool.wire_name == "desktop.input.fill";
             typing_available |= tool.wire_name == "desktop.session.type_text" ||
@@ -1591,7 +1588,6 @@ DialogCompletion ModelLayer::complete_turn(
             keyboard_available |=
                 tool.wire_name == "desktop.input.key" || tool.wire_name == "desktop.session.key";
         }
-        spec.goal += ". Never call a name absent from this list, even if earlier turns used it.\n";
         if (typing_available)
             spec.goal +=
                 "Text entry tasks should first use the currently exposed typing route. Prefer one "
@@ -1696,43 +1692,8 @@ DialogCompletion ModelLayer::complete_turn(
             "this task cannot send another message: Enter is refused and its send button is Stop. "
             "Never click Stop as if it were Send. Use a separate idle conversation only when "
             "that matches the user's requested target; otherwise explain this limitation.\n";
-        detail::alias_host_tool_names(spec.goal, registry->exposed_tools());
     } else {
         spec.goal = "Respond to the user. Desktop access is disabled.\n";
-    }
-    spec.goal += "Current user request:\n";
-    // New-pin admission counts the whole pinned input — this turn's goal
-    // text is its dominant fixed member — plus the full exposed toolset
-    // inside `window − reserved output − pinned margin`. With a declared
-    // window the per-call bound therefore leaves the measured prefix, a
-    // replay allowance until the compaction watermark, the compaction-band
-    // budget floor, and the toolset free; the compaction request below
-    // reserves the same toolset allowance for watermark-shaped history.
-    // Undeclared windows lean on the pinned 128000 default, which funds
-    // baseline, prefix and toolset together.
-    std::uint64_t tool_allowance = 0;
-    if (impl_->config.context_window_tokens != 0) {
-        // The funded input budget must hold the measured prefix, the
-        // post-compaction replay pinned near the 0.45 checkpoint band of the
-        // transformer's own budget (which itself funds the toolset), supply
-        // evidence and assembly overheads, and the full exposed toolset —
-        // worst shape: budget ≥ ~1.82 × (prefix + supply) + ~2.64 × toolset.
-        const auto prefix_tokens = (spec.goal.size() + 3) / 4 + 24;
-        for (const auto &tool : registry->exposed_tools()) {
-            if (const auto estimate =
-                    impl_->admission_counter->estimate_tool(tool, impl_->profile->id))
-                tool_allowance += estimate.value().upper_bound;
-        }
-        const auto required_budget = std::max<std::uint64_t>(
-            kAdmissionBudgetFloorTokens,
-            ((prefix_tokens + kAdmissionSupplyOverheadTokens) * 1820 + 999) / 1000 +
-                (tool_allowance * 2640 + 999) / 1000);
-        const auto window = impl_->config.context_window_tokens;
-        const auto required = kAdmissionMarginTokens + kAdmissionSlackTokens + required_budget;
-        const auto funded = window > required ? window - required : 0;
-        config.max_output_tokens_per_turn =
-            std::min(config.max_output_tokens_per_turn,
-                     std::max<std::uint64_t>(funded, kMinAdmissibleOutputTokens));
     }
     config.inference.stream = static_cast<bool>(preview) || static_cast<bool>(thinking_preview);
     if (preview)
@@ -1755,39 +1716,86 @@ DialogCompletion ModelLayer::complete_turn(
                               : std::optional<mira::InputReuseMeta>{};
         };
     }
-    // M9-03: Continuous mode commits the transformed replay, so the host
-    // owns a bounded retained history and the loop's max_history_items /
-    // max_history_bytes stay structural backstops instead of
-    // run-terminating counts. With a declared window, Mira's Layer 0
-    // compact decisions (DEC-088 desktop watermarks) apply and the
-    // structural clamp follows; without one, the clamp alone keeps a
-    // bounded local retention (the analysis-sanctioned fallback) — an
-    // item/byte bound, not token compaction, and no window knowledge is
-    // claimed. Seam failures still degrade inside the loop to the raw
-    // replay. The compaction request reserves the per-call wire output
-    // (the same bound the DEC-087 preflight shrinks).
-    if (impl_->config.context_window_tokens != 0) {
-        auto counter = std::make_shared<mira::ConservativeTokenCounter>();
-        auto manager = std::make_shared<mira::StandardContextManager>(std::move(counter));
-        detail::DesktopContextBuilder builder(std::move(manager),
-                                              {impl_->config.context_window_tokens,
-                                               config.max_output_tokens_per_turn + tool_allowance});
-        const detail::DesktopContextBuilder::RequestKeys keys{spec.task_id, spec.session_id,
-                                                              spec.task_epoch, impl_->profile->id};
-        turn.history = [builder = std::move(builder), keys, bytes = config.max_history_bytes](
-                           const auto &history) -> mira::Result<std::vector<mira::ModelInputItem>> {
-            auto replay = builder.transform(history, keys);
-            if (!replay) {
-                return replay;
+    turn.prepare_presentation = [&](mira::ManagedTurnPresentation view) -> mira::Result<void> {
+        // DEC-081 / DEC-161: Mira has now added the authenticated per-turn tools.
+        detail::alias_host_tool_names(view.goal, view.tools);
+        if (!view.tools.empty()) {
+            view.goal += "\nAvailable tools for THIS turn (closed set):";
+            for (const auto &tool : view.tools)
+                view.goal += " " + detail::model_tool_name(tool.wire_name);
+            view.goal += ". Never call a name absent from the current request's tool schemas. "
+                         "When discovery controls are exposed, use them to load tools first.\n";
+        }
+        view.goal += "Current user request:\n";
+        // New-pin admission counts the whole pinned input — this turn's goal
+        // text is its dominant fixed member — plus the full exposed toolset
+        // inside `window − reserved output − pinned margin`. With a declared
+        // window the per-call bound therefore leaves the measured prefix, a
+        // replay allowance until the compaction watermark, the compaction-band
+        // budget floor, and the toolset free; the compaction request below
+        // reserves the same toolset allowance for watermark-shaped history.
+        // Undeclared windows lean on the pinned 128000 default, which funds
+        // baseline, prefix and toolset together.
+        std::uint64_t tool_allowance = 0;
+        if (impl_->config.context_window_tokens != 0) {
+            // The funded input budget must hold the measured prefix, the
+            // post-compaction replay pinned near the 0.45 checkpoint band of the
+            // transformer's own budget (which itself funds the toolset), supply
+            // evidence and assembly overheads, and the full exposed toolset —
+            // worst shape: budget ≥ ~1.82 × (prefix + supply) + ~2.64 × toolset.
+            const auto prefix_tokens = (view.goal.size() + 3) / 4 + 24;
+            for (const auto &tool : view.tools) {
+                if (const auto estimate =
+                        impl_->admission_counter->estimate_tool(tool, impl_->profile->id))
+                    tool_allowance += estimate.value().upper_bound;
             }
-            return detail::retain_recent_groups(replay.value(), kRetainedHistoryItems, bytes);
-        };
-    } else {
-        turn.history = [bytes = config.max_history_bytes](const auto &history) {
-            return mira::Result<std::vector<mira::ModelInputItem>>(
-                detail::retain_recent_groups(history, kRetainedHistoryItems, bytes));
-        };
-    }
+            const auto required_budget = std::max<std::uint64_t>(
+                kAdmissionBudgetFloorTokens,
+                ((prefix_tokens + kAdmissionSupplyOverheadTokens) * 1820 + 999) / 1000 +
+                    (tool_allowance * 2640 + 999) / 1000);
+            const auto window = impl_->config.context_window_tokens;
+            const auto required = kAdmissionMarginTokens + kAdmissionSlackTokens + required_budget;
+            const auto funded = window > required ? window - required : 0;
+            view.max_output_tokens =
+                std::min(view.max_output_tokens,
+                         std::max<std::uint64_t>(funded, kMinAdmissibleOutputTokens));
+        }
+        // M9-03: Continuous mode commits the transformed replay, so the host
+        // owns a bounded retained history and the loop's max_history_items /
+        // max_history_bytes stay structural backstops instead of
+        // run-terminating counts. With a declared window, Mira's Layer 0
+        // compact decisions (DEC-088 desktop watermarks) apply and the
+        // structural clamp follows; without one, the clamp alone keeps a
+        // bounded local retention (the analysis-sanctioned fallback) — an
+        // item/byte bound, not token compaction, and no window knowledge is
+        // claimed. Seam failures still degrade inside the loop to the raw
+        // replay. The compaction request reserves the per-call wire output
+        // (the same bound the DEC-087 preflight shrinks).
+        if (impl_->config.context_window_tokens != 0) {
+            auto counter = std::make_shared<mira::ConservativeTokenCounter>();
+            auto manager = std::make_shared<mira::StandardContextManager>(std::move(counter));
+            detail::DesktopContextBuilder builder(
+                std::move(manager),
+                {impl_->config.context_window_tokens, view.max_output_tokens + tool_allowance});
+            const detail::DesktopContextBuilder::RequestKeys keys{
+                spec.task_id, spec.session_id, spec.task_epoch, impl_->profile->id};
+            view.history =
+                [builder = std::move(builder), keys, bytes = config.max_history_bytes](
+                    const auto &history) -> mira::Result<std::vector<mira::ModelInputItem>> {
+                auto replay = builder.transform(history, keys);
+                if (!replay) {
+                    return replay;
+                }
+                return detail::retain_recent_groups(replay.value(), kRetainedHistoryItems, bytes);
+            };
+        } else {
+            view.history = [bytes = config.max_history_bytes](const auto &history) {
+                return mira::Result<std::vector<mira::ModelInputItem>>(
+                    detail::retain_recent_groups(history, kRetainedHistoryItems, bytes));
+            };
+        }
+        return {};
+    };
     std::vector<mira::SettledConversationTurn> journal;
     journal.reserve(settled_history.size());
     for (const auto &entry : settled_history) {

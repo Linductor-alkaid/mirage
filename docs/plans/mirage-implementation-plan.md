@@ -1,5 +1,7 @@
 # Mirage 实施总计划
 
+2026-12-16，[M15-29k35](m15-supervised-rpa-experience.md) 工具提示和上下文预算已接入 Mira 装配后的轮次视图。
+
 2026-12-16，[M15-29k34](m15-supervised-rpa-experience.md) 已联验当前发言者的画像工具、跨历史召回、档案隔离与本地清除。
 
 2026-10-23：[M7-23](m7-yolo-integration.md) 本机构建补充已锁定 YOLO 权重，

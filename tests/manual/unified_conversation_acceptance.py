@@ -125,6 +125,18 @@ def chat(server, wire, session, text, *, expected_reply='answer', **fields):
     raise TimeoutError('chat settlement')
 
 
+def check_presented_tools(request):
+    marker = 'Available tools for THIS turn (closed set):'
+    names = {tool['function']['name'] for tool in request.get('tools', [])}
+    prompt = json.dumps(request['messages'], ensure_ascii=False)
+    if not names:
+        assert marker not in prompt
+        return
+    assert marker in prompt
+    shown, end, _ = prompt.split(marker, 1)[1].partition('. Never call a name absent')
+    assert end and sorted(shown.split()) == sorted(names), (shown[:512], names)
+
+
 def social_tools(request):
     names = {tool['function']['name'] for tool in request.get('tools', [])}
     return names == {'retain_social_preference', 'retain_social_relationship',
@@ -173,6 +185,7 @@ def check_social_memory(binary, root, server):
     with service(binary, root, server, 128000) as wire:
         assert wire.call('memory.social.disable', confirm=True)['social_memory_disabled']
         calls = chat(server, wire, wire.call('session.open')['session_id'], 'Hello', access='chat_only')
+        check_presented_tools(calls[0])
         assert not calls[0].get('tools') and quote not in json.dumps(calls, ensure_ascii=False)
         assert latest(wire, None)['user_text'] == quote
     print('Social memory attribution, restart, isolation and erasure passed')
@@ -458,6 +471,7 @@ def run(binary, root, server):
             text = 'x' * 70000 + '末尾'
             calls = chat(server, wire, wire.call('session.open')['session_id'], text, access=access)
             assert len(calls) == 1 and text in json.dumps(calls[0]['messages'], ensure_ascii=False)
+            check_presented_tools(calls[0])
             tools[access] = calls[0].get('tools', [])
         assert social_tools({'tools': tools['chat_only']})
     with service(binary, root, server, 32000) as wire:
@@ -477,6 +491,7 @@ def run(binary, root, server):
             pages = [r['messages'][-1]['content'].split('Next excerpt\n', 1)[1] for r in calls[:-1]]
             assert ''.join(pages) == original
             assert 'private notes' in json.dumps(calls[-1]['messages'])
+            check_presented_tools(calls[-1])
             assert calls[-1].get('tools', []) == tools[access]
             print(access, len(pages), 'pages, intact')
     with service(binary, root, server, 128000) as wire:
@@ -499,6 +514,7 @@ def run(binary, root, server):
             calls = chat(server, wire, sid, 'Check workspace access', access=access)
             for request in calls:
                 names = {tool['function']['name'] for tool in request.get('tools', [])}
+                check_presented_tools(request)
                 assert names & basic == expected, (access, names)
             if access == 'default':
                 assert len(calls) == 2 and not (workspace / 'denied.txt').exists()
