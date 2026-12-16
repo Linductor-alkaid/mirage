@@ -175,7 +175,9 @@ def check_receipt_retention(binary, root, server):
     with service(binary, root, server, 128000) as wire:
         sid = wire.call('session.open')['session_id']
         for number in range(1, 202):
-            calls = chat(server, wire, sid, 'Query', message_id=f'{number:032x}')
+            text = {1: '火星任务记录 evicted-marker', 4: '火星任务记录 retained-marker',
+                    5: '木星观测计划 unrelated-marker'}.get(number, 'Query')
+            calls = chat(server, wire, sid, text, message_id=f'{number:032x}')
             assert len(calls) == 1
             if number in (1, 2, 201):
                 turns[number] = latest(wire, sid)['turn_id']
@@ -188,9 +190,13 @@ def check_receipt_retention(binary, root, server):
         receipt(wire, 1, 'not_found')
         receipt(wire, 2)
         receipt(wire, 201)
+        history = chat(server, wire, sid, '再查火星任务')[-1]['messages']
+        rendered = json.dumps(history, ensure_ascii=False)
+        assert 'retained-marker' in rendered
+        assert 'evicted-marker' not in rendered and 'unrelated-marker' not in rendered
         assert wire.call('session.delete', session_id=sid)['deleted']
         receipt(wire, 201, 'not_found')
-    print('Receipt eviction, restart and deletion passed')
+    print('Receipt eviction, Chinese recall after restart and deletion passed')
 
 
 def run(binary, root, server):

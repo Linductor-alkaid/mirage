@@ -1872,6 +1872,8 @@ void scenario_mira_dialog_memory() {
     add_turn(first, "quartzkey status", "weakly-matching-marker");
     add_turn(first, "火星任务的发射窗口", "cn-mars-only");
     add_turn(first, "木星观测的最佳时段", "cn-jupiter-only");
+    for (int i = 0; i < 50; ++i)
+        add_turn(first, "another topic", "distant-filler");
     add_turn(first, "recent-marker", "last-visible-result");
     const auto session = first.id;
     saved.sessions.push_back(std::move(first));

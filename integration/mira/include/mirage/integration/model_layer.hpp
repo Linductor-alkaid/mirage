@@ -28,7 +28,6 @@ namespace mirage::integration {
 struct WorkflowRecoveryModel;
 struct DeploymentTools;
 
-inline constexpr std::size_t dialog_memory_turns = 40;
 struct DialogHistoryTurn {
     std::uint64_t sequence = 0;
     std::string user_text;

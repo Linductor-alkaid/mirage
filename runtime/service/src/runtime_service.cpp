@@ -144,14 +144,13 @@ snapshot_dialog_history(const std::shared_ptr<detail::ServiceCore> &core,
         return {};
     const auto &turns = found->second.turns;
     std::vector<integration::DialogHistoryTurn> history;
-    history.reserve(std::min(turns.size(), integration::dialog_memory_turns));
-    for (auto it = turns.rbegin();
-         it != turns.rend() && history.size() < integration::dialog_memory_turns; ++it) {
-        if (it->status != "pending")
-            history.push_back({it->sequence, it->user_text,
-                               it->status == "ok" ? std::optional{it->reply_text} : std::nullopt});
+    history.reserve(turns.size());
+    for (const auto &turn : turns) {
+        if (turn.status != "pending")
+            history.push_back(
+                {turn.sequence, turn.user_text,
+                 turn.status == "ok" ? std::optional{turn.reply_text} : std::nullopt});
     }
-    std::reverse(history.begin(), history.end());
     return history;
 }
 

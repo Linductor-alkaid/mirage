@@ -23,7 +23,6 @@
 #include "desktop_image_supply.hpp"
 #include "desktop_ocr_tool.hpp"
 #include "dialog_event_trace.hpp"
-#include "dialog_history.hpp"
 #include "ime_pinyin_planner.hpp"
 #include "model_layer_env.hpp"
 #include "pet_exclusion.hpp"
@@ -840,9 +839,6 @@ DialogCompletion ModelLayer::complete_turn(
         trace_session = mira::SessionId::generate();
     if (turn_context.session.is_nil())
         turn_context.session = mira::SessionId::generate();
-    auto recalled =
-        detail::select_dialog_history(trace_session, settled_history, user_text,
-                                      impl_->profile->capabilities.limits.max_context_tokens);
     detail::DialogEventTraceScope trace(*impl_->gateway, impl_->trace_runtime, trace_session);
     detail::ConversationCapture capture(std::move(process));
     detail::CaptureScope capture_scope(*impl_->observed, capture, std::move(activity));
@@ -1775,7 +1771,11 @@ DialogCompletion ModelLayer::complete_turn(
                 detail::retain_recent_groups(history, kRetainedHistoryItems, bytes));
         };
     }
-    detail::DialogRecallScope recall(*impl_->gateway, spec.task_id, std::move(recalled));
+    std::vector<mira::SettledConversationTurn> journal;
+    journal.reserve(settled_history.size());
+    for (const auto &entry : settled_history)
+        journal.push_back({entry.sequence, entry.user_text, entry.reply_text});
+    turn.settled_history = journal;
     auto result = mira::ManagedConversation::execute_turn(*impl_->gateway, std::move(turn),
                                                           user_text, turn_context);
     auto annotate = [&](std::string &message) {

@@ -4,7 +4,6 @@
 # between the pinned environment contract and mirage::desktop (DEC-008).
 add_library(mirage_integration_mira STATIC
     src/agent_task_experience.cpp
-    src/dialog_history.cpp
     src/basic_agent_toolset.cpp
     src/desktop_atom_toolset.cpp
     src/ime_text_input.cpp
