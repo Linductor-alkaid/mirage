@@ -70,8 +70,11 @@ bool session_ids(const std::filesystem::path &directory, std::set<std::string> &
     return true;
 }
 
-SessionStateDecode load_one(const LocalStateStore &store, const std::string &id) {
+SessionStateDecode load_one(const LocalStateStore &store, const std::string &id,
+                            bool allow_absent = false) {
     const auto loaded = load_regular(store);
+    if (allow_absent && loaded.status == LoadStatus::Absent)
+        return {true, {}, {}};
     if (loaded.status != LoadStatus::Loaded)
         return {false,
                 {},
@@ -117,6 +120,30 @@ SessionStateDecode SessionStateStore::load() const {
     }
     result.ok = true;
     return result;
+}
+
+SaveResult SessionStateStore::save_session(const PersistedSession &session) const {
+    if (!valid_id(session.id))
+        return {false, "io_error: invalid session identity"};
+    auto legacy = legacy_store(directory_);
+    const auto previous = legacy.load();
+    if (previous.status == LoadStatus::Absent) {
+        if (auto marked = legacy.save(kMarker); !marked.ok)
+            return marked;
+    } else if (previous.status != LoadStatus::Loaded) {
+        return {false, "io_error: cannot read legacy session state"};
+    } else if (!is_marker(previous.body)) {
+        // Finish migration of the original state before committing the new turn.
+        const auto decoded = decode_session_state(previous.body);
+        if (!decoded.ok)
+            return {false, "io_error: invalid legacy session state"};
+        if (auto migrated = save(decoded.state); !migrated.ok)
+            return migrated;
+    }
+    auto store = session_store(directory_, session.id);
+    if (!load_one(store, session.id, true).ok)
+        return {false, "io_error: unreadable session document retained"};
+    return store.save(encode_session_state({kSessionStateSchema, {session}}));
 }
 
 SaveResult SessionStateStore::save(const SessionState &state) const {

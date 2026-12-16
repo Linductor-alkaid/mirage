@@ -821,14 +821,20 @@ int main(int argc, char **argv) {
     const auto save_blocker =
         config.session_state_directory /
         ("session-state.json.tmp." + std::to_string(static_cast<long>(::getpid())));
-    const bool replacement_blocked = reserve_save_blocker(save_blocker);
+    const auto admission_blocker =
+        config.session_state_directory / "sessions" /
+        (session + ".json.tmp." + std::to_string(static_cast<long>(::getpid())));
+    const bool replacement_blocked = reserve_save_blocker(admission_blocker);
     MIRAGE_CHECK(replacement_blocked);
     if (!replacement_blocked)
         return mirage::testing::finish("native_agent_integration_test");
     const auto persist_refused = client.call(
         ipc::SessionChatRequest{session, "不应替换", "read_only", "", replaced->turn_id}, 2s);
     MIRAGE_CHECK(!persist_refused.ok && persist_refused.error.code == "unavailable");
-    MIRAGE_CHECK(std::filesystem::remove(save_blocker));
+    const auto append_refused =
+        client.call(ipc::SessionChatRequest{session, "不应追加", "read_only"}, 2s);
+    MIRAGE_CHECK(!append_refused.ok && append_refused.error.code == "unavailable");
+    MIRAGE_CHECK(std::filesystem::remove(admission_blocker));
     const auto after_failure = client.call(ipc::ChatHistoryRequest{session, 40}, 2s);
     MIRAGE_CHECK(std::get<ipc::DialogHistory>(after_failure.payload).turns.back().turn_id ==
                  replaced->turn_id);
@@ -837,6 +843,19 @@ int main(int argc, char **argv) {
     const auto active_revision = client.call(
         ipc::SessionChatRequest{session, "活动修改", "read_only", "", replaced->turn_id}, 2s);
     MIRAGE_CHECK(active_revision.ok);
+    const auto pending_disk = persistence::SessionStateStore(config.session_state_directory).load();
+    const auto pending_session =
+        std::find_if(pending_disk.state.sessions.begin(), pending_disk.state.sessions.end(),
+                     [&](const auto &stored) { return stored.id == session; });
+    MIRAGE_CHECK(pending_disk.ok && pending_session != pending_disk.state.sessions.end());
+    if (pending_session != pending_disk.state.sessions.end() && active_revision.ok) {
+        const auto &turns = pending_session->chat_turns;
+        MIRAGE_CHECK(turns.size() == 2 &&
+                     turns.back().turn_id ==
+                         std::get<ipc::DialogTurnAccepted>(active_revision.payload).turn_id &&
+                     turns.back().user_text == "活动修改" && turns.back().status == "failed" &&
+                     turns.back().sequence == replaced->sequence + 1 && turns.back().parts.empty());
+    }
     MIRAGE_CHECK(
         !client
              .call(ipc::SessionChatRequest{session, "并发修改", "read_only", "", replaced->turn_id},

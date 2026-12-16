@@ -52,7 +52,7 @@ class Model(BaseHTTPRequestHandler):
 
 
 @contextlib.contextmanager
-def service(binary, root, server, window, *options, desktop_env=None):
+def service(binary, root, server, window, *options, desktop_env=None, crash=False):
     env = dict(HOME=str(root), PATH='/usr/bin:/bin', LANG='C.UTF-8', FIXTURE_TOKEN='synthetic')
     if desktop_env:
         env.update(desktop_env)
@@ -82,9 +82,13 @@ def service(binary, root, server, window, *options, desktop_env=None):
             raise TimeoutError('service startup')
         with contextlib.closing(wire.sock):
             yield wire
+            if crash:
+                process.kill()
+                assert process.wait(timeout=5) == -9
     finally:
         stop([process])
-        assert process.returncode == 0
+        if not crash:
+            assert process.returncode == 0
 
 
 def latest(wire, session):

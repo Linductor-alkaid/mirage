@@ -22,8 +22,9 @@
 - [x] M15-29g 通过 Mira 离线摘要工具和临时签名验证从审批到真实服务的完整流程。
 - [x] M15-29h 升级 Workflow 工具绑定，验证恢复、补丁及原生工具回归。
 - [x] M15-29i 启动器向托盘和后台服务传递 MCP 部署路径，验证实际调用、已运行服务及无效参数。
-- [ ] M15-29j 桌面原子动作、观察和验证接入受管单轮执行，复核授权、协议恢复和观察生命周期。
+- [x] M15-29j 桌面原子动作、观察和验证接入受管单轮执行，复核授权、协议恢复和观察生命周期。
 - [ ] M15-29k 迁移持久会话收发，复核产品会话身份、重启、重投、记忆和关闭。
+  - [x] M15-29k1 在工具派发前保存已接纳输入，验证写入拒绝、意外退出、重启和不重放。
 
 2026-12-15，Linux Debug，Mira `77e9e7a`。`basic_agent_toolset_test`、`desktop_image_supply_test` 和状态隔离夹具共 4/4 通过。
 `mirage.basic` 的四个成员按平台能力构造，模型只能看到会话获准的成员。相同能力下只读与完整访问的 `read` 身份和摘要相同。
@@ -96,6 +97,10 @@ Linux Debug 私有桌面全量 144/144，格式、公共头检查通过。真实
 2026-12-16，M15-29j 锁定 Mira `1c48e1d`，离线配置核对 Mira、kairo、Mirador、mbedtls、googletest 和 EUI 锁定通过。[升级审计](../supply-chain/mira-unified-conversation-20261215.md)记录接口差异。
 
 2026-12-16，M15-29j 生产 `ModelLayer` 通过 `ManagedConversation::execute_turn` 运行已接纳任务，目录交给 `project_tools` 合并。隔离 X11 下 `deployment_tools_test`、`managed_desktop_tools_test`、`harness_desktop_tools_test` 及两项环境夹具 5/5 通过。验证受管保留名、只读授权、观察隔离和回执。流式降级计入两个模型步骤，已派发五次工具后遇到协议错误时共六次模型请求，按键只执行一次。
+
+2026-12-16，M15-29j `8c60c91` Linux Debug 私有桌面全量 144/144 通过，格式和公共头检查通过。三档权限长输入各 19 页逐字还原，重启后能查询原会话。托盘验证窗口激活、焦点和同轮 HTTP MCP、视觉与窗口观察。
+
+2026-12-16，M15-29k1 在旧版 `8c60c91` 强制终止已发出 MCP 调用的服务，重启后 `session.chat.history` 拒绝查询原会话。修复后 `persistence_test`、`native_agent_integration_test`、`mcp_service_acceptance`、`mcp_offline_approval` 及隔离夹具 6/6 通过。临时文件占用时拒绝追加和替换，历史和序号保持不变。强制退出前远端收到一次调用，重启后只重新发现工具，原轮次显示失败且同一会话可继续。完整收发迁移和新 IPC 请求重投去重仍属 M15-29k。
 
 ## M15-28 感知归属迁移
 

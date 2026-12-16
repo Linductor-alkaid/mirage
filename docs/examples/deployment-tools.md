@@ -84,6 +84,8 @@ config.model.deployment_tools = std::move(binding);
 
 流式调用遇到 Messages 协议次序错误时，只有当轮还没有派发工具且恢复预算充足，Mira 才会关闭流式预览并以非流式请求重试一次。该请求仍计入当轮模型步数。已派发工具的会话会报告错误，避免重放桌面输入或远端调用。
 
+启用历史持久化时，服务先保存输入再确认接收。写入失败会拒绝本轮，模型和工具不会启动。服务意外退出后，未完成结算的输入会以原轮次 ID 显示为失败。外部操作的实际结果可能未知，请先核实，再决定是否重试。重启不会自动重放，新提交的请求仍会作为新轮次处理。
+
 ## 收拢与验证
 
 嵌入方关闭时先停止新请求、撤销连接，等待服务和当轮调用退出。释放共享目录后显式结束 MCP 会话，再关闭传输及其外部 Executor。撤销不能回滚已发出的请求。重连需要重新列举并验证清单。
@@ -97,7 +99,7 @@ ctest --test-dir build/debug -R '^(deployment_tools_test|mcp_service_acceptance|
 
 [集成测试](../../tests/integration/deployment_tools_test.cpp)使用生产 ModelLayer、脚本模型、模拟桌面和独立回环 HTTP 服务。服务端核对初始化、两页列举、一次调用和一次会话删除。测试使用已签名的固定清单，无需配置真实账户。
 
-[服务进程测试](../../tests/manual/mcp_service_acceptance.py)使用私有目录、回环模型和独立 MCP 服务。测试恢复一个真实产品会话，验证指定会话可见性、跨会话隔离、返回值、配置错误及撤销。最后一次调用不返回结果，服务退出时取消请求，重启后通过 `workflow.learning.experience` 查验取消记录。
+[服务进程测试](../../tests/manual/mcp_service_acceptance.py)使用私有目录、回环模型和独立 MCP 服务。测试恢复一个真实产品会话，验证指定会话可见性、跨会话隔离、返回值、配置错误及撤销。阻塞调用分别验证正常关停和进程被强制终止。正常关停后通过 `workflow.learning.experience` 查验取消记录。异常退出后通过 `session.chat.history` 查验中断的轮次，并核对 MCP 服务没有收到重复调用。
 
 有 OpenSSL 3 或更高版本命令行工具以及 `mira_mcp_digest` 构建目标时，`mcp_offline_approval` 还会生成临时 Ed25519 密钥，签署离线摘要并复跑同一组服务进程测试。私钥仅经管道传递，不写入文件或命令行。
 

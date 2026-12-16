@@ -966,6 +966,8 @@ void scenario_session_files_count_and_isolation() {
     write_text_file(blocker, "reserved");
     state.sessions.front().journal.front().text = "new text";
     MIRAGE_CHECK(!store.save(state).ok);
+    MIRAGE_CHECK(!store.save_session(state.sessions.front()).ok);
+    MIRAGE_CHECK(store.save_session(state.sessions.back()).ok);
     MIRAGE_CHECK(store.load().state.sessions.front().journal.front().text == "saved message");
     std::filesystem::remove(blocker);
     MIRAGE_CHECK(store.save(state).ok);
@@ -979,6 +981,7 @@ void scenario_session_files_count_and_isolation() {
     // A corrupt session is isolated and retained, including during subsequent saves.
     const auto damaged = dir.root() / "sessions" / (state.sessions.front().id + ".json");
     write_text_file(damaged, "{broken");
+    MIRAGE_CHECK(!store.save_session(state.sessions.front()).ok);
     auto healthy = store.load();
     MIRAGE_CHECK(healthy.ok && !healthy.error.empty() && healthy.state.sessions.size() == 78);
     MIRAGE_CHECK(store.save(healthy.state).ok);
@@ -1001,6 +1004,7 @@ void scenario_session_files_count_and_isolation() {
     auto invalid = healthy.state;
     invalid.sessions.front().id = "../escape";
     MIRAGE_CHECK(!store.save(invalid).ok);
+    MIRAGE_CHECK(!store.save_session(invalid.sessions.front()).ok);
     invalid = healthy.state;
     invalid.sessions.push_back(invalid.sessions.front());
     MIRAGE_CHECK(!store.save(invalid).ok);
@@ -1021,6 +1025,7 @@ void scenario_session_files_migration_retry() {
     write_text_file(blocker, "reserved");
     auto edited = original;
     edited.sessions.front().journal.front().text = "edited during migration";
+    MIRAGE_CHECK(!store.save_session(edited.sessions.front()).ok && legacy.load().body == body);
     MIRAGE_CHECK(!store.save(edited).ok && legacy.load().body == body);
     const auto restarted = persistence::SessionStateStore(dir.root()).load();
     MIRAGE_CHECK(restarted.ok &&

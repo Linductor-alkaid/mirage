@@ -462,7 +462,7 @@ namespace detail {
 /// change of reason and never propagate.
 bool persist_session_state(const std::shared_ptr<ServiceCore> &core,
                            const std::string &omit_session, bool keep_identity,
-                           bool caller_holds_state_lock) {
+                           bool caller_holds_state_lock, const std::string &only_session) {
     if (core->session_state_store == nullptr) {
         return true;
     }
@@ -485,7 +485,8 @@ bool persist_session_state(const std::shared_ptr<ServiceCore> &core,
         std::lock_guard dialogs_lock(core->dialogs.mutex);
         std::lock_guard raw_lock(core->journal_raw_mutex);
         for (const auto &[session_id, created] : core->sessions.created_at_ms) {
-            if (session_id == omit_session && !keep_identity)
+            if ((!only_session.empty() && session_id != only_session) ||
+                (session_id == omit_session && !keep_identity))
                 continue;
             persistence::PersistedSession session;
             session.id = session_id;
@@ -503,21 +504,27 @@ bool persist_session_state(const std::shared_ptr<ServiceCore> &core,
                         log.context_usage->input_tokens, log.context_usage->window_tokens,
                         log.context_usage->model, log.context_usage->estimated};
                 for (const auto &record : dialogs->second.turns) {
-                    if (record.status == "pending") {
-                        continue; // in-flight turns are not persisted
-                    }
                     persistence::PersistedChatTurn turn;
                     turn.turn_id = record.turn_id;
-                    turn.status = record.status;
                     turn.user_text = record.user_text;
+                    turn.sequence = record.sequence;
+                    turn.recorded_at_ms = record.recorded_at_ms;
+                    if (record.status == "pending") {
+                        // DEC-161: recovery is terminal. Never persist live previews or
+                        // reissue an operation whose external effect is unknown.
+                        turn.status = "failed";
+                        turn.error = "Dialog result was not saved. Please verify external actions "
+                                     "before retrying.";
+                        session.chat_turns.push_back(std::move(turn));
+                        continue;
+                    }
+                    turn.status = record.status;
                     turn.reply_text = record.reply_text;
                     turn.parts = record.parts;
                     turn.timings = record.timings;
                     turn.event_trace = record.event_trace;
                     turn.process_sequence = record.process_sequence;
                     turn.error = record.error;
-                    turn.sequence = record.sequence;
-                    turn.recorded_at_ms = record.recorded_at_ms;
                     session.chat_turns.push_back(std::move(turn));
                 }
             }
@@ -526,7 +533,11 @@ bool persist_session_state(const std::shared_ptr<ServiceCore> &core,
                 state.sessions.push_back(std::move(session));
         }
     }
-    const auto saved = core->session_state_store->save(state);
+    if (!only_session.empty() && state.sessions.size() != 1)
+        return false;
+    const auto saved = only_session.empty()
+                           ? core->session_state_store->save(state)
+                           : core->session_state_store->save_session(state.sessions.front());
     if (!saved.ok) {
         std::lock_guard report_lock(report_mutex);
         if (last_error != saved.error) {
@@ -2775,10 +2786,9 @@ struct RuntimeService::Impl {
         std::string host_session_id = request.session_id;
         std::uint64_t sequence = 0;
         std::optional<detail::SessionDialogLog> previous_log;
-        // DEC-039: no persist caller may observe a provisional replacement.
-        std::unique_lock state_lock(core->session_state_mutex, std::defer_lock);
-        if (!request.replace_turn_id.empty())
-            state_lock.lock();
+        std::optional<detail::DialogTurnRecord> evicted;
+        // DEC-039/161: no competing snapshot may observe provisional admission.
+        std::unique_lock state_lock(core->session_state_mutex);
         {
             std::lock_guard lock(core->dialogs.mutex);
             for (const auto &[id, log] : core->dialogs.sessions) {
@@ -2862,8 +2872,10 @@ struct RuntimeService::Impl {
             }
             if (previous_log)
                 log.turns.pop_back();
-            else if (log.turns.size() >= log.max_turns)
+            else if (log.turns.size() >= log.max_turns) {
+                evicted = std::move(log.turns.front());
                 log.turns.erase(log.turns.begin());
+            }
             detail::DialogTurnRecord record;
             record.pet_text_feed = pet_feed;
             record.agent_task_id = agent_task_id;
@@ -2935,7 +2947,7 @@ struct RuntimeService::Impl {
             }
         }
         const bool persisted =
-            admitted && (!previous_log || detail::persist_session_state(core, {}, false, true));
+            admitted && detail::persist_session_state(core, {}, false, true, session_id);
         if (!persisted) {
             {
                 std::lock_guard lock(core->dialogs.mutex);
@@ -2943,8 +2955,10 @@ struct RuntimeService::Impl {
                 if (previous_log)
                     log = std::move(*previous_log);
                 else {
-                    std::erase_if(log.turns,
-                                  [&turn_id](const auto &turn) { return turn.turn_id == turn_id; });
+                    log.turns.pop_back();
+                    if (evicted)
+                        log.turns.insert(log.turns.begin(), std::move(*evicted));
+                    log.next_sequence = sequence;
                     log.in_flight_turn_id.clear();
                 }
             }
@@ -2957,12 +2971,11 @@ struct RuntimeService::Impl {
                 (void)core->host.complete_task(TaskIdentity{agent_task_id}, false,
                                                "Dialog admission failed");
             fail(connection_id, correlation_id, "unavailable",
-                 admitted ? "conversation replacement could not be persisted"
+                 admitted ? "conversation input could not be persisted"
                           : "model task admission failed");
             return;
         }
-        if (state_lock.owns_lock())
-            state_lock.unlock();
+        state_lock.unlock();
         // The pending notification leaves before the acknowledgement so a
         // subscriber never observes the ack for a turn whose creation event
         // is still queued (DEC-012 decision 3 ordering precedent).

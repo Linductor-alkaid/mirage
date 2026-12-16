@@ -98,6 +98,8 @@ class SessionStateStore {
     explicit SessionStateStore(std::filesystem::path directory);
     SessionStateDecode load() const;
     SaveResult save(const SessionState &state) const;
+    /// Commit one admission without touching other sessions or inferring deletions.
+    SaveResult save_session(const PersistedSession &session) const;
 
   private:
     std::filesystem::path directory_;
