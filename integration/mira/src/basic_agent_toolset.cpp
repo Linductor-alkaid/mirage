@@ -332,7 +332,8 @@ BasicToolSessionState::observation_of(const std::filesystem::path &path) const {
 
 mira::HostToolModule basic_agent_tool_module(const DesktopToolContext &desktop,
                                              BasicToolSessionState &session,
-                                             const CancelToken &cancel, const Decorator &decorate) {
+                                             const CancelToken &cancel, const Decorator &decorate,
+                                             std::optional<mira::Sha256Digest> history) {
     const auto &options = desktop.basic_tools;
     if (!options.enabled || !desktop.environment) {
         return {};
@@ -346,6 +347,9 @@ mira::HostToolModule basic_agent_tool_module(const DesktopToolContext &desktop,
     const AtomPermissionGate gate = desktop.gate;
     const AuthorizeFn authorize = desktop.authorize;
     auto *retention = desktop.output_retention;
+    const auto output_scope = [history](const mira::OperationContext &context) {
+        return history ? history->to_string() : context.session.to_string();
+    };
 
     mira::HostToolModule source;
     auto &manifest = source.manifest;
@@ -389,7 +393,7 @@ mira::HostToolModule basic_agent_tool_module(const DesktopToolContext &desktop,
                                                "Maximum lines to return"));
         spec.arguments_schema = mira::JsonSchema{object_schema(std::move(properties), {})};
         mira::BuiltinToolHandler handler =
-            [filesystem, retention, &session, options, gate, authorize,
+            [filesystem, retention, output_scope, &session, options, gate, authorize,
              cancel](const JsonValue &arguments,
                      const mira::OperationContext &context) -> Result<JsonValue> {
             if (context.cancelled() || cancel.cancelled()) {
@@ -442,7 +446,7 @@ mira::HostToolModule basic_agent_tool_module(const DesktopToolContext &desktop,
                                        "this session; retained refs cannot be read");
                 }
                 const TextWindowOutcome window =
-                    retention->read(context.session.to_string(), output_ref, offset, limits);
+                    retention->read(output_scope(context), output_ref, offset, limits);
                 if (!window.ok) {
                     return provider_failure(window.error);
                 }
@@ -645,7 +649,7 @@ mira::HostToolModule basic_agent_tool_module(const DesktopToolContext &desktop,
                            "Wall-clock budget in milliseconds"));
         spec.arguments_schema = mira::JsonSchema{object_schema(std::move(properties), {"command"})};
         mira::BuiltinToolHandler handler =
-            [process, retention, options, gate, authorize,
+            [process, retention, output_scope, options, gate, authorize,
              cancel](const JsonValue &arguments,
                      const mira::OperationContext &context) -> Result<JsonValue> {
             if (context.cancelled() || cancel.cancelled()) {
@@ -678,7 +682,7 @@ mira::HostToolModule basic_agent_tool_module(const DesktopToolContext &desktop,
             std::shared_ptr<BasicOutputStreams> streams;
             if (retention != nullptr) {
                 std::string refusal;
-                streams = retention->open(context.session.to_string(), &refusal);
+                streams = retention->open(output_scope(context), &refusal);
                 if (!streams) {
                     return basic_error(ErrorCode::ResourceExhausted,
                                        refusal +

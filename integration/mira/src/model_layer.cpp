@@ -861,7 +861,12 @@ DialogCompletion ModelLayer::complete_turn(
     // model-input supplier (single-threaded within this turn).
     detail::ControlledInputTools controlled_input(impl_->executor, turn_desktop, turn_context,
                                                   cancel, impl_->controlled_input_worker);
-    const std::string session_key = trace_session.to_string();
+    // Product history keys can be opaque. Keep tool state independent of the
+    // shared execution session and keep raw keys out of retention paths.
+    const auto history_id = product_session_id.empty()
+                                ? std::nullopt
+                                : std::optional{mira::digest_string(product_session_id)};
+    const auto session_key = history_id ? history_id->to_string() : trace_session.to_string();
     impl_->observed->history_key = session_key;
     const auto screen_capability = turn_desktop.environment
                                        ? turn_desktop.environment->screen_capability()
@@ -986,7 +991,7 @@ DialogCompletion ModelLayer::complete_turn(
     mira::HostToolModule basic;
     if (desktop_allowed && turn_desktop.basic_tools.enabled)
         basic = basic_agent_tool_module(turn_desktop, impl_->basic_state(session_key), cancel,
-                                        decorate);
+                                        decorate, history_id);
     const bool native_ocr = turn_desktop.ocr_image && turn_desktop.environment &&
                             turn_desktop.environment->screen() &&
                             turn_desktop.environment->screen()->desktop_observation_only();

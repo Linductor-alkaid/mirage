@@ -53,7 +53,7 @@ class Model(BaseHTTPRequestHandler):
 
 @contextlib.contextmanager
 def service(binary, root, server, window, *options, desktop_env=None, crash=False,
-            startup_error=None):
+            startup_error=None, allow_exec=False):
     env = dict(HOME=str(root), PATH='/usr/bin:/bin', LANG='C.UTF-8', FIXTURE_TOKEN='synthetic')
     if desktop_env:
         env.update(desktop_env)
@@ -70,7 +70,8 @@ def service(binary, root, server, window, *options, desktop_env=None, crash=Fals
     config.chmod(0o600)
     process = subprocess.Popen([binary, '--config', config, '--socket', endpoint, '--state-dir',
                                 root / 'STATE_HOME', '--no-recovery', '--confirm', 'deny',
-                                '--perm', 'process.execute=deny', *options], cwd=root, env=env,
+                                '--perm', 'process.execute=allow' if allow_exec else 'process.execute=deny',
+                                *options], cwd=root, env=env,
                                stderr=subprocess.PIPE if startup_error else None)
     if startup_error:
         with process:
@@ -122,6 +123,30 @@ def chat(server, wire, session, text, *, expected_reply='answer', **fields):
             assert 'private notes' not in json.dumps(entry.get('parts', []))
             return server.requests
     raise TimeoutError('chat settlement')
+
+
+def check_output_scope(binary, root, server):
+    workspace = root / 'workspace'
+    workspace.mkdir()
+    with service(binary, root, server, 128000, '--enable-exec', '--workspace', workspace,
+                 '--read-root', workspace, '--perm', 'filesystem.read=allow', allow_exec=True) as wire:
+        def invoke(session, name, arguments):
+            server.tool_sequence = [(name, arguments)]
+            calls = chat(server, wire, session, 'Check command output',
+                         access='read_only' if name == 'read' else 'default')
+            results = [m['content'] for m in calls[1]['messages'] if m.get('tool_call_id') == 'call_' + name]
+            assert len(results) == 1, results
+            return results[0]
+
+        proof = 'M40-private-output'
+        result = invoke(None, 'exec', dict(command='printf ' + proof))
+        assert proof in result, result
+        ref = json.loads(result)['result']['stdout_ref']
+        other = wire.call('session.open')['session_id']
+        foreign = invoke(other, 'read', dict(output_ref=ref))
+        assert proof not in foreign and 'output_expired' in foreign, foreign
+        assert proof in invoke(None, 'read', dict(output_ref=ref))
+    print('Retained output history isolation passed')
 
 
 def check_saved_tool_reply(binary, root, server):
@@ -264,8 +289,13 @@ def check_receipt_retention(binary, root, server, *, use_default=False):
           'history eviction, Chinese recall after restart and deletion passed')
 
 
+def check_tool_history(binary, server):
+    for check in (check_output_scope, check_saved_tool_reply):
+        with tempfile.TemporaryDirectory() as temporary:
+            check(binary, Path(temporary), server)
+
+
 def run(binary, root, server):
-    server.timeout = .025
     marker = 'cedar-M37-529'
     modes = ('chat_only', 'read_only', 'default')
     tools = {}
@@ -335,8 +365,7 @@ def run(binary, root, server):
                 assert len(calls) == 2 and proof not in json.dumps(calls[0]['messages'])
                 results = [m for m in calls[1]['messages'] if m.get('tool_call_id') == 'call_read']
                 assert len(results) == 1 and proof in results[0]['content'], results
-    with tempfile.TemporaryDirectory() as temporary:
-        check_saved_tool_reply(binary, Path(temporary), server)
+    check_tool_history(binary, server)
     with tempfile.TemporaryDirectory() as temporary:
         check_default_history(binary, Path(temporary), server)
     check_receipt_retention(binary, root, server)
@@ -347,4 +376,9 @@ def run(binary, root, server):
 
 if __name__ == '__main__':
     with HTTPServer(('127.0.0.1', 0), Model) as server, tempfile.TemporaryDirectory() as tmp:
-        run(Path(sys.argv[1]).resolve(strict=True), Path(tmp), server)
+        server.timeout = .025
+        binary = Path(sys.argv[1]).resolve(strict=True)
+        if sys.argv[2:] == ['--tool-history']:
+            check_tool_history(binary, server)
+        else:
+            run(binary, Path(tmp), server)

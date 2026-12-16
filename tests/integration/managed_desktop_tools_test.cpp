@@ -250,7 +250,7 @@ void exercise(kairo::Executor &executor, std::size_t slots, bool due = false) {
     SessionId observed_session{};
     // Only the file session outlives a task. Its handlers have no turn-local decorators.
     const auto shared = integration::DesktopAtomToolset::harness_catalog(
-        {}, {}, {}, integration::basic_agent_tool_module(desktop, session, {}, {}));
+        {}, {}, {}, integration::basic_agent_tool_module(desktop, session, {}, {}, std::nullopt));
     MIRAGE_CHECK(shared && shared->contains("read") && !shared->contains("desktop.window.front"));
     if (!shared)
         return;

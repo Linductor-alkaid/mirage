@@ -1931,6 +1931,13 @@ if(MIRAGE_WITH_YOLO AND TARGET ppocr_pipeline_test)
     target_compile_definitions(ppocr_pipeline_test PRIVATE MIRAGE_TEST_WITH_YOLO=1)
 endif()
 find_package(Python3 COMPONENTS Interpreter QUIET)
+if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND TARGET mirage-service AND Python3_Interpreter_FOUND
+   AND Python3_VERSION VERSION_GREATER_EQUAL 3.11)
+    add_test(NAME tool_history_acceptance COMMAND "${Python3_EXECUTABLE}" -B
+        "${CMAKE_CURRENT_SOURCE_DIR}/manual/unified_conversation_acceptance.py"
+        "$<TARGET_FILE:mirage-service>" --tool-history)
+    set_tests_properties(tool_history_acceptance PROPERTIES LABELS "integration;runtime" TIMEOUT 60)
+endif()
 if(UNIX AND Python3_Interpreter_FOUND)
     add_test(NAME workflow_recovery_cli_test
         COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/runtime/workflow_recovery_cli_test.py"

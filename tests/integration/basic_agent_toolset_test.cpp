@@ -216,8 +216,9 @@ linux_env(const std::vector<std::filesystem::path> &read_roots,
 
 auto basic_view(const integration::DesktopToolContext &desktop,
                 integration::BasicToolSessionState &session, bool full_access,
-                const desktop::CancelToken &cancel = {}) {
-    auto module = integration::basic_agent_tool_module(desktop, session, cancel, {});
+                const desktop::CancelToken &cancel = {},
+                std::optional<mira::Sha256Digest> history = std::nullopt) {
+    auto module = integration::basic_agent_tool_module(desktop, session, cancel, {}, history);
     auto catalog =
         integration::DesktopAtomToolset::harness_catalog({}, cancel, {}, std::move(module));
     return integration::DesktopAtomToolset::harness_view(catalog, full_access);
@@ -1153,11 +1154,12 @@ void scenario_exec_retention_refusal_spawns_nothing(const std::filesystem::path 
     context.output_retention = &store;
     context.basic_tools = enabled_options(root);
     integration::BasicToolSessionState session;
-    auto registry_view = basic_view(context, session, true);
+    const auto history = mira::digest_string("history-a");
+    auto registry_view = basic_view(context, session, true, {}, history);
     auto &registry = *registry_view;
     const mira::SessionId session_id = mira::SessionId::generate();
 
-    // The first execution spends the 16-byte session budget (17 bytes).
+    // The first execution spends the 16-byte history budget.
     const auto first = run_tool_as(registry, "exec",
                                    arguments({{"command", JsonValue{"printf 0123456789abcdef"}}}),
                                    "exec within budget", session_id);
@@ -1172,6 +1174,18 @@ void scenario_exec_retention_refusal_spawns_nothing(const std::filesystem::path 
     MIRAGE_CHECK(denied.failed);
     MIRAGE_CHECK(denied.safe_error_summary.find("capacity_exceeded") != std::string::npos);
     MIRAGE_CHECK(!std::filesystem::exists(marker));
+
+    // A shared runtime must not spend another history's quota. Changing the
+    // execution session alone must not reset the original quota either.
+    integration::BasicToolSessionState other;
+    auto second = basic_view(context, other, true, {}, mira::digest_string("history-b"));
+    const auto print = arguments({{"command", JsonValue{"printf second"}}});
+    MIRAGE_CHECK(!run_tool_as(*second, "exec", print, "other history", session_id).failed);
+    auto reopened = basic_view(context, session, true, {}, history);
+    const auto exhausted =
+        run_tool_as(*reopened, "exec", print, "original history", mira::SessionId::generate());
+    MIRAGE_CHECK(exhausted.failed);
+    MIRAGE_CHECK(exhausted.safe_error_summary.find("capacity_exceeded") != std::string::npos);
 }
 
 void scenario_read_path_output_ref_mutual_exclusion(const std::filesystem::path &root) {

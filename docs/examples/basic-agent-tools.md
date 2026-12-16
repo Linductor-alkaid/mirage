@@ -77,8 +77,8 @@ mirage-service \
 | 输出留存 | 每流 4 MiB、每会话 32 MiB、全局 128 MiB；终态后保留 1 h |
 
 `read` 返回分页窗口与 `next_offset`，模型按需续读；`exec` 输出先截断为预览，
-完整输出以 `output_ref` 留存，模型用 `read` 续读，1 小时后过期
-（`output_expired`）。
+在保留预算内，模型可用 `read` 和 `output_ref` 在原历史续读，1 小时后过期。
+同一服务的不同历史各用自己的 32 MiB 额度，共享 128 MiB 总额度。
 
 ## 常见失败与恢复
 
@@ -92,8 +92,8 @@ mirage-service \
 - `file_too_large` / `line_too_long` / `scan_budget_exceeded`：超出上表预算。
   拆分文件或用 exec 处理（如 `grep`/`sed`）。
 - `busy`：同一路径已有未完成的写事务（单写者租约）。稍后重试。
-- `output_expired`：exec 输出留存过期，需重新执行命令。
-- `capacity_exceeded`：输出留存达到全局上限。等待过期回收或重启服务
+- `output_expired`：输出已过期、引用未知或属于其他历史。先核对原命令的实际效果，避免重复执行。
+- `capacity_exceeded`：输出留存达到当前历史或全局上限。等待过期回收或重启服务
   （留存目录仅存运行态引用，见下节）。
 
 ## 运行状态与清理

@@ -60,8 +60,11 @@ class BasicToolSessionState {
 /// unchanged, so history and replay stay canonical. `cancel` is the
 /// owning turn's cancellation (M10-08): exec tears its process group down
 /// and file commits observe it at their pre-commit points.
+/// Bind retained output to the authorized product history for shared runtimes.
+/// Standalone views pass nullopt to scope it to the invoking execution session.
 [[nodiscard]] mira::HostToolModule
 basic_agent_tool_module(const DesktopToolContext &desktop, BasicToolSessionState &session,
-                        const mirage::desktop::CancelToken &cancel, const Decorator &decorate);
+                        const mirage::desktop::CancelToken &cancel, const Decorator &decorate,
+                        std::optional<mira::Sha256Digest> history);
 
 } // namespace mirage::integration
