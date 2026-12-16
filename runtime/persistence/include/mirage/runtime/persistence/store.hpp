@@ -32,6 +32,8 @@ struct LoadResult {
 struct SaveResult {
     bool ok = false;
     std::string error;
+    /// Publication succeeded, but crash durability could not be confirmed.
+    bool durability_uncertain = false;
 };
 
 /// One bounded JSON document on disk, addressed as `directory`/`file_name`.
@@ -41,7 +43,7 @@ struct SaveResult {
 /// units (DEC-011 item 2). save() is atomic and durable per the POSIX
 /// discipline: the directory is created 0700, the body goes to a fresh
 /// 0600 temp file, fsync, rename over the target, fsync of the directory.
-/// A failed save leaves the previous file intact. load() refuses files
+/// After publication, a directory sync failure sets durability_uncertain. load() refuses files
 /// larger than the byte budget with TooLarge instead of truncating.
 ///
 /// Platform-selected implementations of this one surface:

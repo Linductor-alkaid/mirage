@@ -449,6 +449,8 @@ owner 的嵌入仍兼容注册表投影。五秒预算覆盖权限、采集与�
 
 按 [DEC-161](../decisions/DEC-161-host-tool-catalog.md)，`message_id` 标识一次主动发送，独立于每帧 `id`。同一会话内重投保留的消息时，原文、`access`、`reasoning`、`replace_turn_id` 与首次一致才返回原回执，冲突返回 `invalid_argument`。超时用 `session.chat.receipt` 按会话和消息 ID 查询。查询不会派发任务，历史已淘汰或替换时也不会重新创建轮次。
 
+Mira `admit_turn` 先让服务登记可取消任务，再按部署配置保存消息与回执，随后发布 `pending` 并将接纳响应交给 IPC。完成这些步骤后才允许执行模型与工具。客户断开连接后仍可按原身份查询。持久化确认未写入时恢复原历史和序号。文件已替换但目录同步失败时返回 `unavailable`，本轮按失败结算并保留回执供核对。停用持久化时去重只在进程内有效。排队取消由串行入口结算，运行中取消由任务协作结算。
+
 `session.chat` 成功载荷为 `turn_id` 和可选的 `replaces_turn_id`，对话轮异步执行；settled
 回复/错误经 `session.chat_updated` 事件与 `session.chat.history` 快照投递。
 `session.chat.history` 成功载荷：`{"session_id","turns":[...],"truncated"}`。

@@ -167,15 +167,13 @@ SaveResult LocalStateStore::save(std::string_view body) const {
     // Make the rename itself durable so a crash right after cannot lose
     // the snapshot silently.
     const int dir_fd = ::open(directory_.c_str(), O_RDONLY | O_DIRECTORY);
-    if (dir_fd >= 0) {
-        const int sync_result = ::fsync(dir_fd);
-        const int sync_errno = errno;
-        ::close(dir_fd);
-        if (sync_result != 0) {
-            result.error = io_error("cannot fsync directory", directory_, sync_errno);
-            return result;
-        }
-    }
+    if (dir_fd < 0)
+        return {false, io_error("cannot open published directory", directory_, errno), true};
+    const int sync_result = ::fsync(dir_fd);
+    const int sync_errno = errno;
+    ::close(dir_fd);
+    if (sync_result != 0)
+        return {false, io_error("cannot fsync directory", directory_, sync_errno), true};
     result.ok = true;
     return result;
 }

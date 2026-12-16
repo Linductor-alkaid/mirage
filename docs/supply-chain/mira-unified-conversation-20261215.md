@@ -33,3 +33,7 @@ M15-29m 按 [DEC-161](../decisions/DEC-161-host-tool-catalog.md) 从 `9ef1e9b` �
 ## 2026-12-16 受管收件正文校验
 
 M15-29k9 从 `1f6dd59` 升级至 `61e77f8`。普通收件记录 v2 在稳定交付身份之外校验正文摘要。旧记录缺少正文证据，仅按原地址查询。未增加第三方来源、许可、授权、网络行为或嵌套依赖。离线锁和嵌套依赖验证通过。旧版无法读取 v2，回退前需保护收件数据并同步还原 gitlink 和锁文件。远端构建前须先发布 Mira 修订。验证见 [M15](../plans/m15-supervised-rpa-experience.md)。
+
+## 2026-12-16 嵌入式收件顺序
+
+M15-29k10 按 [DEC-161](../decisions/DEC-161-host-tool-catalog.md) 从 `61e77f8` 升级至 `a4943178a18121954a88298a18354b83f14e63d4`。`admit_turn` 沿用 kairo 和服务现有存储，未增加第三方来源、许可、权限或嵌套依赖。离线配置已核对锁文件、gitlink 和嵌套依赖。回退时同步还原服务接线、gitlink 和锁文件。远端构建前须先发布 Mira 修订。验证见 [M15](../plans/m15-supervised-rpa-experience.md)。

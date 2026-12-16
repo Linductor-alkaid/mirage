@@ -1387,6 +1387,7 @@ if(UNIX)
         ${CMAKE_SOURCE_DIR}/apps/native)
     target_link_libraries(native_agent_integration_test PRIVATE Mirage::runtime_service
         Mirage::ipc Mirage::persistence Mirage::integration_mira Mirage::kairo_consumer)
+    target_link_options(native_agent_integration_test PRIVATE -Wl,--wrap=fsync)
     mirage_enable_warnings(native_agent_integration_test)
     add_test(NAME native_agent_integration_test COMMAND native_agent_integration_test)
     # Includes escaped multi-MiB persistence/recovery; fully instrumented Debug

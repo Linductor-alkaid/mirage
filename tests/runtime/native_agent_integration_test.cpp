@@ -4,6 +4,7 @@
 #include "runtime_bridge.hpp"
 #include <algorithm>
 #include <atomic>
+#include <cerrno>
 #include <cstdio>
 #include <cstdlib>
 #include <fstream>
@@ -28,6 +29,30 @@
 #include <mirage/runtime/runtime_service.hpp>
 #include <mutex>
 #include <poll.h>
+#include <sys/stat.h>
+
+// Fail the directory sync after rename, never the temporary file sync.
+struct PendingSync {
+    std::filesystem::path document;
+    std::string message;
+};
+static std::atomic<std::shared_ptr<const PendingSync>> fail_directory_sync;
+extern "C" int __real_fsync(int);
+extern "C" int __wrap_fsync(int fd) {
+    auto target = fail_directory_sync.load();
+    struct stat info {};
+    if (target && ::fstat(fd, &info) == 0 && S_ISDIR(info.st_mode)) {
+        // A preceding terminal event may still be flushing the same directory.
+        std::ifstream input(target->document);
+        std::string body{std::istreambuf_iterator<char>{input}, {}};
+        if (body.find(target->message) != std::string::npos &&
+            fail_directory_sync.compare_exchange_strong(target, nullptr)) {
+            errno = EIO;
+            return -1;
+        }
+    }
+    return __real_fsync(fd);
+}
 
 namespace ipc = mirage::runtime::ipc;
 namespace integration = mirage::integration;
@@ -907,6 +932,7 @@ int main(int argc, char **argv) {
     MIRAGE_CHECK(replacement_blocked);
     if (!replacement_blocked)
         return mirage::testing::finish("native_agent_integration_test");
+    const auto before_refusal = provider->calls.load();
     const auto persist_refused = client.call(
         ipc::SessionChatRequest{session, "不应替换", "read_only", "", replaced->turn_id}, 2s);
     MIRAGE_CHECK(!persist_refused.ok && persist_refused.error.code == "unavailable");
@@ -917,6 +943,7 @@ int main(int argc, char **argv) {
         "not_found");
     MIRAGE_CHECK(!append_refused.ok && append_refused.error.code == "unavailable");
     MIRAGE_CHECK(std::filesystem::remove(admission_blocker));
+    MIRAGE_CHECK(provider->calls.load() == before_refusal);
     const auto after_failure = client.call(ipc::ChatHistoryRequest{session, 40}, 2s);
     MIRAGE_CHECK(std::get<ipc::DialogHistory>(after_failure.payload).turns.back().turn_id ==
                  replaced->turn_id);
@@ -950,6 +977,36 @@ int main(int argc, char **argv) {
     MIRAGE_CHECK(wait_turn(client, session)->status == "failed");
     provider->hold.store(false);
     provider->report_usage.store(true);
+    // The published input is already visible. Retain one failed receipt, even
+    // if the caller retries the same message after a storage error.
+    const auto before_uncertain = provider->calls.load();
+    const ipc::SessionChatRequest uncertain{session, "核对收件状态", "read_only"};
+    fail_directory_sync.store(std::make_shared<const PendingSync>(
+        config.session_state_directory / "sessions" / (session + ".json"), uncertain.message_id));
+    const auto lost_sync = client.call(uncertain, 2s);
+    MIRAGE_CHECK(!lost_sync.ok && lost_sync.error.code == "unavailable" &&
+                 !fail_directory_sync.load());
+    const auto retained_receipt =
+        client.call(ipc::ChatReceiptRequest{session, uncertain.message_id}, 2s);
+    const auto retained_retry = client.call(uncertain, 2s);
+    const auto retained_turn = wait_turn(client, session);
+    MIRAGE_CHECK(retained_receipt.ok && retained_retry.ok && retained_turn &&
+                 retained_turn->status == "failed" &&
+                 retained_turn->error.find("reconciliation") != std::string::npos &&
+                 std::get<ipc::DialogTurnAccepted>(retained_receipt.payload).turn_id ==
+                     retained_turn->turn_id &&
+                 std::get<ipc::DialogTurnAccepted>(retained_retry.payload).turn_id ==
+                     retained_turn->turn_id &&
+                 provider->calls.load() == before_uncertain);
+    const auto retained_state =
+        persistence::SessionStateStore(config.session_state_directory).load();
+    MIRAGE_CHECK(retained_state.ok && retained_turn &&
+                 std::any_of(retained_state.state.sessions.begin(),
+                             retained_state.state.sessions.end(), [&](const auto &entry) {
+                                 return entry.id == session && !entry.chat_turns.empty() &&
+                                        entry.chat_turns.back().turn_id == retained_turn->turn_id &&
+                                        entry.chat_turns.back().status == "failed";
+                             }));
     provider->bad_tool.store(true);
     MIRAGE_CHECK(client.call(ipc::SessionChatRequest{session, "非法提案", "default"}, 2s).ok);
     turn = wait_turn(client, session);
