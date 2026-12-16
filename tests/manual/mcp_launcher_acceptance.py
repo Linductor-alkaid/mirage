@@ -10,12 +10,29 @@ import subprocess
 import sys
 import tempfile
 import time
+from http.client import HTTPConnection
 from http.server import HTTPServer
 
 from mcp_service_acceptance import fixtures, mcp, reviewed_deployment
 from native_desktop_launch import AdoptedProcess, start_watcher
 from unified_conversation_acceptance import Model, Wire, chat, stop
 from unified_desktop_acceptance import NAVIGATION_REPLY, result as tool_result
+
+
+class Handler(mcp.Handler):
+    def do_GET(self):
+        if self.path != '/revoke':
+            return super().do_GET()
+        # Return only once the service has reacted, without a timing guess.
+        with mcp.streams.pop('/watch') as listener:
+            listener.sendall(b'data: {"jsonrpc":"2.0","method":"notifications/tools/list_changed"}\n\n')
+            listener.settimeout(3)
+            assert listener.recv(1) == b''
+        self.respond(204)
+
+
+def scenario(mode):
+    return '/resume-eof' if mode == 'headless' else '/watch'
 
 
 def exercise(cli, root, endpoint, mode):
@@ -26,7 +43,7 @@ def exercise(cli, root, endpoint, mode):
     env = dict(os.environ, FIXTURE_TOKEN='synthetic')
     path = root / 'reviewed tools.json'
     local = endpoint == 'stdio'
-    deployment = reviewed_deployment(root, 'stdio' if local else endpoint + '/' + mode)
+    deployment = reviewed_deployment(root, 'stdio' if local else endpoint + scenario(mode))
     executable = root / 'local MCP server'
     options = ['--mcp-config', path]
     if local:
@@ -95,6 +112,15 @@ def exercise(cli, root, endpoint, mode):
                     listing = tool_result(calls[-1], 'desktop_window_list')
                     assert listing['observation_scope'] and listing['environment_epoch'] > 0
                 assert tool_result(calls[1], 'remote_read') == {'remote': True}
+                if not local and scenario(mode) == '/watch':
+                    with contextlib.closing(HTTPConnection(endpoint.removeprefix('http://'), timeout=5)) as control:
+                        control.request('GET', '/revoke')
+                        assert control.getresponse().status == 204
+                    after = chat(model, wire, owner, 'Check again', access='read_only')
+                    names = {tool['function']['name'] for tool in after[0].get('tools', [])}
+                    assert 'remote_read' not in names, names
+                    if mode == 'tray':
+                        assert 'desktop_window_list' in names, names
                 chat_calls = chat(model, wire, owner, 'Hello', access='chat_only')
                 assert not any(call.get('tools') for call in chat_calls)
             assert str(executable) not in settings.read_text()
@@ -110,7 +136,7 @@ if __name__ == '__main__':
         exercise(Path(sys.argv[2]), Path.home(), sys.argv[3], sys.argv[4])
     else:
         modes = ('tray',) if '--tray' in sys.argv else ('service', 'headless')
-        with mcp.Server(('127.0.0.1', 0), mcp.Handler) as server:
+        with mcp.Server(('127.0.0.1', 0), Handler) as server:
             server.timeout = .05
             endpoint = 'stdio' if '--stdio' in sys.argv else f'http://127.0.0.1:{server.server_port}'
             for mode in modes:
@@ -135,5 +161,9 @@ if __name__ == '__main__':
                     if endpoint == 'stdio':
                         assert not mcp.requests
                         continue
-                    assert mcp.requests['/' + mode] == ['initialize', 'notifications/initialized',
-                        'tools/list', 'tools/list', 'tools/call', 'delete'], mcp.requests
+                    expected = ['initialize', 'notifications/initialized', 'tools/list', 'tools/list', 'tools/call']
+                    if scenario(mode) == '/watch':
+                        assert mcp.watches['/watch'] == 1 and not mcp.streams
+                    else:
+                        expected.append('resume')
+                    assert mcp.requests[scenario(mode)] == expected + ['delete'], mcp.requests

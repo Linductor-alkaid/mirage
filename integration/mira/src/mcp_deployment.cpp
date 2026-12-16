@@ -132,7 +132,7 @@ std::shared_ptr<const DeploymentTools> McpDeployment::open(kairo::Executor &exec
                 return {};
         }
         state_->http = std::make_unique<SocketHttpTransport>(
-            executor, nullptr, tls, SocketTransportConfig{"mirage-mcp-io"});
+            executor, nullptr, tls, SocketTransportConfig{"mirage-mcp-io", 2});
         error = "MCP transport startup failed";
         if (!state_->http->start())
             return {};

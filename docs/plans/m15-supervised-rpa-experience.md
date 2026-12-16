@@ -32,6 +32,7 @@
   - [x] M15-29k6 由 Mira 在初始化时绑定桌面环境，生产提交只传目标，复验工作流、取消和停机。
   - [x] M15-29k7 将历史检索和本轮注入交给 Mira，移除宿主中文索引补丁，联验超过 40 轮后的中文追问和会话隔离。
 - [x] M15-29l 在服务与启动器接入获准的本地 MCP stdio 进程，隔离验证清单、会话授权、实际调用和停止。
+- [x] M15-29m HTTP 工具使用 Mira 的独立通知与回复续传，验证旧目录撤销、同轮桌面工具与关停。
 
 2026-12-15，Linux Debug，Mira `77e9e7a`。`basic_agent_toolset_test`、`desktop_image_supply_test` 和状态隔离夹具共 4/4 通过。
 `mirage.basic` 的四个成员按平台能力构造，模型只能看到会话获准的成员。相同能力下只读与完整访问的 `read` 身份和摘要相同。
@@ -1017,3 +1018,5 @@ M15-29k 继续跟踪受管持久收件、记忆、承诺与关闭。生产仍由
 2026-12-16，M15-29k7 联验。Linux Debug 隔离全量 144/144 通过。`unified_conversation_acceptance.py` 分别覆盖指定历史和默认入口，各完成 201 轮后重启，核对早期中文召回、回执淘汰与删除。默认入口的提交、追问、历史和回执查询均省略 ID，仅删除时读取产品历史 ID。`mcp_launcher_acceptance.py --tray` 通过。桌面脚本首次未找到 Openbox，加入隔离环境中的可执行目录后，`unified_desktop_acceptance.py` 三档授权与激活通过。修复反馈台账的旧模型适配链接，变更文档链接和 IPC 示例通过。限 Linux 隔离桌面和回环模型。Windows、授权真实桌面与云模型由 Mirage 维护者在对应平台和测试账号就绪后补验。
 
 2026-12-16，M15-29l 锁定 Mira `9ef1e9b`，离线核对嵌套依赖通过。Linux Debug 隔离部署、服务、HTTP 与 stdio 启动器、离线审批共 5/5 通过。私有 X11 的 `mcp_launcher_acceptance.py --tray --stdio` 通过，验证含空格路径、缺失许可、混用 HTTP、签名拒绝、纯聊天隔离、同轮本地 MCP 与桌面工具及关停。使用回环模型和本地测试进程。Mirage 维护者待目标平台、测试账户与授权就绪后补验 Windows 和生产第三方服务。
+
+2026-12-16，M15-29m 锁定 Mira `1f6dd59`，离线核对依赖锁和嵌套依赖通过。Linux Debug 部署专项 5/5，私有目录、X11 与 D-Bus 全量 145/145，格式和公共头检查通过。`mcp_launcher_acceptance.py --tray` 与 `--tray --stdio` 均通过。HTTP 监听收到清单变化后，同一历史的下一轮不再提供远端工具，桌面窗口工具仍可用。无托盘启动时，提前结束的 SSE 回复通过一次 GET 取回，服务只收到一次工具调用。使用回环模型和本地 MCP 测试服务。Mirage 维护者在目标设备、授权及凭据就绪后补验 Windows 和第三方生产服务。

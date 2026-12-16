@@ -38,6 +38,8 @@ mirage-service --config /path/to/service.json --mcp-config /path/to/mcp.json
 - 使用模块版本 `1.0.0` 和 `ed25519` 算法，按 [Mira 离线审批说明](../../third_party/mira/docs/api/model-agent-loop.md#固定公钥验证进程外清单) 签署完整清单。并发上限和结果字节预算参与签名。签名不覆盖端点、授权范围和公钥本身。部署文件是信任根，不能交给模型或不受信任的工具改写。
 - 使用 HTTPS 和系统信任库。仅对本机测试开放 `http://127.0.0.1:端口/路径`。HTTP 入口不支持凭据、URL 查询参数或重定向。`service.json` 和模型设置界面不保存部署信息。
 
+服务声明支持清单变化通知时，Mira 在首次列举前建立独立 HTTP GET。请确保服务器按时发送心跳，默认空闲读取期限为 30 秒。HTTP 405 表示仅使用带内通知。监听断流、清单变化或非法通知会撤销本代远端目录。重新连接需重启并重新验签。工具的 SSE 响应中断后，若有有效游标，Mira 可通过 GET 续取一次，不会重新提交原调用。
+
 ### 启动 Linux 本地 stdio 服务
 
 在启用 `MIRA_HAS_MCP_STDIO` 的构建中，将模板中的 `endpoint` 改为 `"stdio"` 并保持 `max_concurrent` 为 `1`。每次启动还需单独授权可执行文件的绝对路径。HTTP 部署不能携带此参数。

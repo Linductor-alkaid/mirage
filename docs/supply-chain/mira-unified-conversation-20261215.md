@@ -25,3 +25,7 @@ M15-29k7 从 `fa2e520` 升级到 `6b21d7a`。核对专用协调器归档、记�
 ## 2026-12-16 本地进程 MCP
 
 M15-29l 按 [DEC-161](../decisions/DEC-161-host-tool-catalog.md) 从 `6b21d7a` 切换到 `9ef1e9b`。核对 Mira 反馈台账、公开头及嵌套锁，离线依赖验证通过。继续链接既有 `Mira::net_transport`，新增 Linux 进程启动能力，只有部署者明确指定的可信程序可以启动。不新增第三方来源、凭据或许可证。回退需同步恢复锁文件、gitlink 和服务接线。当前引用本地提交，远端构建前须先发布 Mira 修订。验证见 [M15](../plans/m15-supervised-rpa-experience.md)。
+
+## 2026-12-16 MCP HTTP 通知与回复续传
+
+M15-29m 按 [DEC-161](../decisions/DEC-161-host-tool-catalog.md) 从 `9ef1e9b` 切换到 `1f6dd59`。同一端点增加清单监听及断流续取 GET，沿用原有网络授权与依赖，未新增凭据、第三方来源或许可。离线锁和嵌套依赖验证通过。回退需同步恢复 gitlink、锁文件、网络 worker 配置及启动器夹具。远端构建前须先发布 Mira 修订。验证见 [M15](../plans/m15-supervised-rpa-experience.md)。
