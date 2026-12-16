@@ -5,3 +5,7 @@ M15-27 / [DEC-159](../decisions/DEC-159-unified-conversation.md)。从 M15-26 �
 公开接口变更涉及请求识别、对话终态和长文处理。继续链接 `Mira::core` 和现有 kairo，无新增依赖、
 凭据或许可变化。M15-28 的嵌套 Mirador 锁定及验证见 [DEC-160](../decisions/DEC-160-agent-perception.md)。回退需要配套恢复两端接口与锁文件。
 Linux 构建、依赖校验与验收范围见 [M15](../plans/m15-supervised-rpa-experience.md)。
+
+## 2026-12-16 生产单轮执行
+
+M15-29j 按 [DEC-161](../decisions/DEC-161-host-tool-catalog.md) 从 `187176b` 切换为 `1c48e1d`。核对依赖反馈台账和两次修订间的变更，未新增第三方来源、许可证、嵌套依赖或凭据。集成层私有链接既有的 `Mira::memory_host`，复用 `ManagedConversation` 的工具投影和单轮执行。Messages 流错误新增专用码，回退时需要同时恢复旧的宿主恢复逻辑和依赖锁。离线配置和 Linux 验收见 [M15-29](../plans/m15-supervised-rpa-experience.md)。该修订目前在本地，远端构建前须先发布 Mira 提交。

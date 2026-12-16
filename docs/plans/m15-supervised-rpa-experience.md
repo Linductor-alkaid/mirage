@@ -5,7 +5,7 @@
 > 所属计划：[Mirage 实施总计划](mirage-implementation-plan.md)
 > 前置：M5 Workflow 服务面、M7 本地知识 atom；Mira 已交付编译/学习/恢复公开能力
 > 建议发布点：经验候选/显式恢复 CLI 预览；native 入口与发布标签另验
-> 更新日期：2026-12-15
+> 更新日期：2026-12-16
 
 ## M15-29 宿主工具接入
 
@@ -22,7 +22,8 @@
 - [x] M15-29g 通过 Mira 离线摘要工具和临时签名验证从审批到真实服务的完整流程。
 - [x] M15-29h 升级 Workflow 工具绑定，验证恢复、补丁及原生工具回归。
 - [x] M15-29i 启动器向托盘和后台服务传递 MCP 部署路径，验证实际调用、已运行服务及无效参数。
-- [ ] 桌面原子动作、观察和验证接入受管入口，复核授权和观察生命周期。
+- [ ] M15-29j 桌面原子动作、观察和验证接入受管单轮执行，复核授权、协议恢复和观察生命周期。
+- [ ] M15-29k 迁移持久会话收发，复核产品会话身份、重启、重投、记忆和关闭。
 
 2026-12-15，Linux Debug，Mira `77e9e7a`。`basic_agent_toolset_test`、`desktop_image_supply_test` 和状态隔离夹具共 4/4 通过。
 `mirage.basic` 的四个成员按平台能力构造，模型只能看到会话获准的成员。相同能力下只读与完整访问的 `read` 身份和摘要相同。
@@ -91,6 +92,8 @@ Linux Debug 私有 HOME、XDG、Xvfb、Openbox 和 D-Bus 全量 143/143 通过�
 首次托盘验证发现私有 XDG 环境没有系统 GSettings 描述，辅助功能服务未启动。为隔离测试单独指定系统描述目录和内存后端，确认辅助功能总线成功启动。`python3 -B tests/manual/mcp_launcher_acceptance.py build/debug/apps/mirage --tray` 在私有 D-Bus 和 Xvfb 上连续 3 次通过。每次在同一只读轮收到 `remote_read` 的真实 HTTP 回执、原生视觉导航和带作用域的窗口观察，切换仅对话后不再投影工具。回环服务每次只记录一次调用和一次 DELETE。
 
 Linux Debug 私有桌面全量 144/144，格式、公共头检查通过。真实服务与托盘原生工具复测三档权限各 19 页、重启恢复、X11 窗口激活与焦点复核通过。使用回环模型与测试 MCP 服务，关闭前端窗口。Windows、native frontend 和真实第三方服务由 Mirage 维护者在相应构建、图形及授权环境就绪后补验。生产受管会话迁移仍按 M15-29 跟进。
+
+2026-12-16，M15-29j 锁定 Mira `1c48e1d`，离线配置核对 Mira、kairo、Mirador、mbedtls、googletest 和 EUI 锁定通过。[升级审计](../supply-chain/mira-unified-conversation-20261215.md)记录接口差异。
 
 ## M15-28 感知归属迁移
 

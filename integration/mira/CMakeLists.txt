@@ -70,6 +70,7 @@ target_link_libraries(mirage_integration_mira
         Mira::workflow
     PRIVATE
         Mira::state_store
+        Mira::memory_host
         # DEC-027 model layer: the pinned portable socket HTTP/SSE transport
         # (POSIX + Winsock). https endpoints fail closed unless a TLS channel
         # adapter was built by the pinned dependency (OpenSSL adapter on UNIX
