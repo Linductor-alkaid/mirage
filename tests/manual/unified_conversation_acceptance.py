@@ -132,8 +132,13 @@ def check_default_history(binary, root, server):
     path = root / 'STATE_HOME' / 'mirage' / 'sessions' / (first + '.json')
     saved = json.loads(path.read_text())
     assert saved['sessions'][0].pop('default_history') is True
+    prior = saved['sessions'][0]['chat_turns'][0]
+    prior['turn_id'] = 'ab' * 16  # Prior versions assigned an independent turn ID.
     path.write_text(json.dumps(saved))
     with service(binary, root, server, 128000) as wire:
+        previous = dict(session_id=first, message_id=prior['submission']['message_id'])
+        assert wire.call('session.chat.receipt', **previous)['turn_id'] == prior['turn_id']
+        assert wire.call('session.chat', text=prior['user_text'], **previous)['turn_id'] == prior['turn_id']
         history = wire.call('session.chat.history')
         assert history['session_id'] != first and not history['turns']
         assert latest(wire, first)['user_text'] == 'Private legacy message'

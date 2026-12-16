@@ -219,7 +219,6 @@ void settle_dialog_turn(const std::shared_ptr<detail::ServiceCore> &core,
                 if (!event.parts.empty() || record.process_sequence)
                     ++record.process_sequence;
                 event.process_sequence = record.process_sequence;
-                record.active_task_id.clear();
                 record.status = status;
                 record.model_in_flight = false;
                 record.pet_text_feed.reset(); // release transient raw previews at settlement
@@ -278,14 +277,13 @@ void run_dialog_turn(const std::shared_ptr<detail::ServiceCore> &core, std::stri
                      std::string turn_id,
                      const std::vector<integration::DialogHistoryTurn> &history,
                      const std::string &text, kairo::StopToken stop,
-                     integration::DesktopAccess access, const std::string &agent_task_id,
-                     const std::string &reasoning, const std::string &host_session_id,
-                     const std::function<void()> &refresh_pet,
+                     integration::DesktopAccess access, const std::string &reasoning,
+                     const std::string &host_session_id, const std::function<void()> &refresh_pet,
                      const std::shared_ptr<detail::PetTextFeed> &pet_feed,
                      const AgentTaskLearner &learn) {
     mira::OperationContext context;
     context.session = mira::SessionId::parse(host_session_id).value_or(mira::SessionId{});
-    context.task = mira::TaskId::parse(agent_task_id).value_or(mira::TaskId{});
+    context.task = mira::TaskId::parse(turn_id).value_or(mira::TaskId{});
     context.operation = mira::OperationId::generate();
     context.started_at = mira::Timestamp::now();
     context.deadline = std::chrono::steady_clock::now() + core->model.harness_deadline;
@@ -400,16 +398,16 @@ void run_dialog_turn(const std::shared_ptr<detail::ServiceCore> &core, std::stri
                     [&] {
                         const auto result =
                             completion.cancelled
-                                ? core->host.cancel_task(TaskIdentity{agent_task_id})
-                                : core->host.complete_task(TaskIdentity{agent_task_id},
-                                                           completion.ok, completion.error);
+                                ? core->host.cancel_task(TaskIdentity{turn_id})
+                                : core->host.complete_task(TaskIdentity{turn_id}, completion.ok,
+                                                           completion.error);
                         if (result.ok && access != integration::DesktopAccess::Denied &&
                             core->workflow_learning && core->session_state_store &&
                             !completion.settlement_event_id.empty()) {
                             try {
                                 learn({.session_id = session_id,
                                        .turn_id = turn_id,
-                                       .task_id = agent_task_id,
+                                       .task_id = turn_id,
                                        .event_id = completion.settlement_event_id,
                                        .outcome = completion.cancelled ? "cancelled"
                                                   : completion.ok      ? "completed"
@@ -1467,13 +1465,11 @@ struct RuntimeService::Impl {
                 fail(connection_id, correlation_id, "invalid_state", "no active turn");
                 return;
             }
-            std::string task_id;
             {
                 std::lock_guard lock(core->dialogs.mutex);
                 auto &log = core->dialogs.sessions.at(request->session_id);
                 for (auto &record : log.turns)
                     if (record.turn_id == turn && record.status == "pending") {
-                        task_id = record.active_task_id;
                         record.cancel_requested = true;
                         record.model_in_flight = false;
                         record.pet_text_feed
@@ -1491,7 +1487,7 @@ struct RuntimeService::Impl {
             }
             if (cancelled_before_start) {
                 // The executor never enters a cancelled queued callable.
-                (void)core->host.cancel_task(TaskIdentity{task_id});
+                (void)core->host.cancel_task(TaskIdentity{turn});
                 integration::DialogCompletion cancelled;
                 cancelled.cancelled = true;
                 settle_dialog_turn(core, request->session_id, turn, cancelled);
@@ -2778,7 +2774,6 @@ struct RuntimeService::Impl {
         const bool desktop = access != integration::DesktopAccess::Denied;
         std::string turn_id;
         auto pet_feed = std::make_shared<detail::PetTextFeed>();
-        std::string agent_task_id;
         std::string host_session_id;
         std::uint64_t sequence = 0;
         std::optional<detail::SessionDialogLog> previous_log;
@@ -2848,7 +2843,6 @@ struct RuntimeService::Impl {
                 fail(connection_id, correlation_id, hosted.error.code, hosted.error.message);
                 return;
             }
-            agent_task_id = hosted.task.id;
             host_session_id = hosted.execution_session.id;
             if (previous_log)
                 log.turns.pop_back();
@@ -2857,11 +2851,10 @@ struct RuntimeService::Impl {
                 log.turns.erase(log.turns.begin());
             }
             detail::DialogTurnRecord record;
-            record.active_task_id = agent_task_id;
             record.pet_text_feed = pet_feed;
             record.submission = {request.message_id, request.access, request.reasoning,
                                  request.replace_turn_id};
-            record.turn_id = conversation::generate_id();
+            record.turn_id = hosted.task.id; // One Mira root task per admitted input.
             record.status = "pending";
             record.user_text = request.text;
             record.sequence = log.next_sequence++;
@@ -2882,7 +2875,7 @@ struct RuntimeService::Impl {
         const auto stage = [&](mira::ManagedConversation::TurnPermit permit) {
             auto dialog_submission = core->executor.submit_cancellable(
                 [core = core, permit = std::move(permit), session_id, turn_id,
-                 history = std::move(history), pet_feed, text = request.text, access, agent_task_id,
+                 history = std::move(history), pet_feed, text = request.text, access,
                  host_session_id, reasoning = request.reasoning,
                  raw = this](kairo::StopToken stop) {
                     auto intake = mira::make_control_context();
@@ -2891,9 +2884,8 @@ struct RuntimeService::Impl {
                         if (stop.stop_requested()) {
                             (void)core->executor
                                 .submit_on(core->serial,
-                                           [core, agent_task_id] {
-                                               return core->host.cancel_task(
-                                                   TaskIdentity{agent_task_id});
+                                           [core, turn_id] {
+                                               return core->host.cancel_task(TaskIdentity{turn_id});
                                            })
                                 .get();
                             integration::DialogCompletion cancelled;
@@ -2905,9 +2897,8 @@ struct RuntimeService::Impl {
                     }
                     try {
                         run_dialog_turn(
-                            core, session_id, turn_id, history, text, stop, access, agent_task_id,
-                            reasoning, host_session_id, [raw] { raw->refresh_pet_from_dialog(); },
-                            pet_feed,
+                            core, session_id, turn_id, history, text, stop, access, reasoning,
+                            host_session_id, [raw] { raw->refresh_pet_from_dialog(); }, pet_feed,
                             [raw](const auto &experience, const auto &step) {
                                 raw->learn_agent_task(experience, step);
                             });
@@ -2917,9 +2908,9 @@ struct RuntimeService::Impl {
                         failed.error = "model task failed unexpectedly";
                         (void)core->executor
                             .submit_on(core->serial,
-                                       [core, agent_task_id] {
+                                       [core, turn_id] {
                                            return core->host.complete_task(
-                                               TaskIdentity{agent_task_id}, false,
+                                               TaskIdentity{turn_id}, false,
                                                "Agent driver exception");
                                        })
                             .get();
@@ -2981,8 +2972,7 @@ struct RuntimeService::Impl {
         }
         if (state_lock.owns_lock())
             state_lock.unlock();
-        (void)core->host.complete_task(TaskIdentity{agent_task_id}, false,
-                                       "Dialog admission failed");
+        (void)core->host.complete_task(TaskIdentity{turn_id}, false, "Dialog admission failed");
         if (uncertain) {
             // A stored receipt must remain queryable. Settle without tool execution.
             mirage::integration::DialogCompletion failure;

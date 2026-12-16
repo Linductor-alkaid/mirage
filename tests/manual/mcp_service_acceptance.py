@@ -126,6 +126,9 @@ def exercise(binary, root, endpoint, marker, *signing_tools):
                     assert ('remote_read' in names) == (session == owner and access != 'chat_only'), names
                     assert 'hidden' not in names and signature not in json.dumps(call)
                 if access == 'read_only':
+                    record = wire.call('workflow.learning.experience', turn_id=original['turn_id'])['agent_experience']
+                    assert record['turn_id'] == record['task_id'] == original['turn_id'] != message_id, record
+                    assert record['outcome'] == 'completed' and record['tool_calls'] == 1, record
                     results = [m for m in calls[-1]['messages'] if m.get('tool_call_id') == 'call_remote_read']
                     assert len(calls) == 2 and len(results) == 1, results
                     assert json.loads(results[0]['content']) == {'status': 'ok', 'result': {'remote': True}}, results
@@ -167,6 +170,7 @@ def check_inflight(binary, root, model, marker, options, crash, *, default_histo
         else:
             record = wire.call('workflow.learning.experience', turn_id=turn)['agent_experience']
             assert record['outcome'] == 'cancelled', record
+            assert record['turn_id'] == record['task_id'] == turn != receipt['message_id'], record
         assert wire.call('session.chat.receipt', **receipt)['turn_id'] == turn
         wire.call('session.chat', **dict(submission, text=submission['text'] + '!'),
                   expected_error='invalid_argument')

@@ -172,7 +172,6 @@ struct WorkflowRunRegistry {
 /// "ok" / "failed"; reply and error are encode-when-set exactly at their
 /// statuses (the wire vocabulary mirrors this record one to one).
 struct DialogTurnRecord {
-    std::string active_task_id; // transient, for cancellation before the driver starts
     std::shared_ptr<PetTextFeed> pet_text_feed{}; // transient; never persisted
     std::uint64_t pet_completion_order = 0;
     // DEC-084 volatile display metadata, protected by the existing dialog owner.
