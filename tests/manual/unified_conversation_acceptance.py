@@ -110,6 +110,37 @@ def chat(server, wire, session, text, *, expected_reply='answer', **fields):
     raise TimeoutError('chat settlement')
 
 
+def check_receipt_retention(binary, root, server):
+    # Use the product retention policy and real persistence, without editing state files.
+    turns = {}
+
+    def receipt(wire, number, error=None):
+        result = wire.call('session.chat.receipt', session_id=sid, message_id=f'{number:032x}',
+                           expected_error=error)
+        if error is None:
+            assert result['turn_id'] == turns[number]
+
+    with service(binary, root, server, 128000) as wire:
+        sid = wire.call('session.open')['session_id']
+        for number in range(1, 202):
+            calls = chat(server, wire, sid, 'Query', message_id=f'{number:032x}')
+            assert len(calls) == 1
+            if number in (1, 2, 201):
+                turns[number] = latest(wire, sid)['turn_id']
+            if number == 200:
+                receipt(wire, 1)
+        receipt(wire, 1, 'not_found')
+        receipt(wire, 2)
+        receipt(wire, 201)
+    with service(binary, root, server, 128000) as wire:
+        receipt(wire, 1, 'not_found')
+        receipt(wire, 2)
+        receipt(wire, 201)
+        assert wire.call('session.delete', session_id=sid)['deleted']
+        receipt(wire, 201, 'not_found')
+    print('Receipt eviction, restart and deletion passed')
+
+
 def run(binary, root, server):
     server.timeout = .025
     marker = 'cedar-M37-529'
@@ -171,6 +202,7 @@ def run(binary, root, server):
                 assert len(calls) == 2 and proof not in json.dumps(calls[0]['messages'])
                 results = [m for m in calls[1]['messages'] if m.get('tool_call_id') == 'call_read']
                 assert len(results) == 1 and proof in results[0]['content'], results
+    check_receipt_retention(binary, root, server)
     print('Unified conversation acceptance passed')
 
 

@@ -111,6 +111,8 @@ Linux Debug 私有桌面全量 144/144，格式、公共头检查通过。真实
 
 2026-12-16，M15-29k2 队列拥塞复验。隔离 Linux Debug 局部 9/9 通过。`native_agent_integration_test` 不消费普通事件直到观察到队列溢出，随后重投 16 次同一已结算请求。再提交一批串行查询，确认回执均已入队。第 17 次重投在发出前被拒绝，已保留回执按序优先交付，普通查询恢复成功。
 
+2026-12-16，M15-29k2 保留范围复验。`python3 -B tests/manual/unified_conversation_acceptance.py build/debug/apps/mirage-service` 使用回环模型、隔离目录和未修改的持久化文件。三档权限各 19 页，重启恢复通过。同一会话连续 201 轮相同正文、不同消息 ID，每轮调用模型一次。第 200 轮时能查到首条回执，第 201 轮时首条返回 `not_found`，第 2 和第 201 条在重启前后均可查。删除后原回执返回 `not_found`。
+
 ## M15-28 感知归属迁移
 
 按 [DEC-160](../decisions/DEC-160-agent-perception.md) 分步消费 Mira M39。

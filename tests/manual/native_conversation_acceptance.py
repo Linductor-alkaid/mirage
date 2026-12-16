@@ -62,7 +62,7 @@ class Wire:
         self.buffer = self.buffer[4 + size:]
         return obj
 
-    def call(self, op, **fields):
+    def call(self, op, *, expected_error=None, **fields):
         if op == 'session.chat' and 'message_id' not in fields:
             fields['message_id'] = os.urandom(16).hex()
         self.seq += 1
@@ -72,7 +72,9 @@ class Wire:
         while True:
             obj = self.receive(max(0.001, deadline - time.monotonic()))
             if obj.get('id') == self.seq:
-                if not obj.get('ok'):
+                if expected_error is not None:
+                    assert not obj['ok'] and obj['error']['code'] == expected_error, op
+                elif not obj.get('ok'):
                     raise RuntimeError('IPC request rejected: ' + op)
                 return obj
             if len(self.events) >= 128:
