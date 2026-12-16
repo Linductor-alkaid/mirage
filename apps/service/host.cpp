@@ -150,7 +150,8 @@ void print_usage(std::ostream &out) {
         << "                    confirmations onto the platform overlay;\n"
         << "                    debug additionally shows the Observation\n"
         << "                    debug face (semantic snapshot boxes)\n"
-        << "  --mcp-config PATH Load a signed HTTP MCP deployment with explicit read grants.\n"
+        << "  --mcp-config PATH Load a signed MCP deployment with explicit read grants.\n"
+        << "  --mcp-executable PATH Authorize a trusted local stdio server (absolute path).\n"
         << "  --config PATH     Load a settings file first (DEC-011); flags\n"
         << "                    below override it item by item\n"
         << "  --state-dir PATH  Directory of the task recovery file (M1-07,\n"
@@ -372,6 +373,15 @@ int mirage::apps::run_service_host(int argc, char **argv, bool product) {
         }
         if (argument == "--experimental-object-tracking") {
             config.perception_object_tracking = true;
+            continue;
+        }
+        if (argument == "--mcp-executable" && index + 1 < argc) {
+            if (!config.mcp_executable.empty() ||
+                !std::filesystem::path(argv[++index]).is_absolute()) {
+                std::cerr << kProgramName << ": expected a single absolute MCP executable path\n";
+                return 2;
+            }
+            config.mcp_executable = argv[index];
             continue;
         }
         if (argument == "--mcp-config" && index + 1 < argc) {

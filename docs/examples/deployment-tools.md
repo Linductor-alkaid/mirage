@@ -1,6 +1,6 @@
 # 给 Mirage 会话接入外部工具
 
-服务启动时可装配一个已签名的 HTTP MCP 目录。嵌入 `RuntimeService` 的 C++ 宿主也可以直接提供原生或 MCP 目录和实时授权函数。两种入口共用 [DEC-161](../decisions/DEC-161-host-tool-catalog.md) 的会话授权规则，不能同时指定。
+服务启动时可装配一个已签名的 HTTP 或 Linux 本地 stdio MCP 目录。嵌入 `RuntimeService` 的 C++ 宿主也可以直接提供原生或 MCP 目录和实时授权函数。两种入口共用 [DEC-161](../decisions/DEC-161-host-tool-catalog.md) 的会话授权规则，不能同时指定。
 
 ## 通过启动参数接入
 
@@ -36,7 +36,19 @@ mirage-service --config /path/to/service.json --mcp-config /path/to/mcp.json
 - `sessions` 填入产品历史 ID。默认历史可通过省略 `session_id` 的 `session.chat.history` 获取，额外历史使用 `session.open` 的返回值。空历史不会持久化。使用 `["*"]` 会授权所有有身份的会话，包括以后新建的会话。纯聊天仍然看不到工具。
 - `read_tools` 是允许调用的只读工具名。授权范围包括符合该工具参数规格的全部调用。完整访问的会话也受这份名单限制。需按实参细分授权时使用下方 C++ 接口。
 - 使用模块版本 `1.0.0` 和 `ed25519` 算法，按 [Mira 离线审批说明](../../third_party/mira/docs/api/model-agent-loop.md#固定公钥验证进程外清单) 签署完整清单。并发上限和结果字节预算参与签名。签名不覆盖端点、授权范围和公钥本身。部署文件是信任根，不能交给模型或不受信任的工具改写。
-- 使用 HTTPS 和系统信任库。仅对本机测试开放 `http://127.0.0.1:端口/路径`。此入口不支持凭据、URL 查询参数、重定向或 stdio。`service.json` 和模型设置界面不保存部署信息。
+- 使用 HTTPS 和系统信任库。仅对本机测试开放 `http://127.0.0.1:端口/路径`。HTTP 入口不支持凭据、URL 查询参数或重定向。`service.json` 和模型设置界面不保存部署信息。
+
+### 启动 Linux 本地 stdio 服务
+
+在启用 `MIRA_HAS_MCP_STDIO` 的构建中，将模板中的 `endpoint` 改为 `"stdio"` 并保持 `max_concurrent` 为 `1`。每次启动还需单独授权可执行文件的绝对路径。HTTP 部署不能携带此参数。
+
+```bash
+mirage start --mcp-config /path/to/local.json --mcp-executable /opt/office/bin/status-server
+```
+
+本地程序在清单验签前就会以宿主权限执行。只授权可信、不可被非授权用户替换的程序。签名仅认证工具清单，不验证二进制或提供沙箱。程序以空环境启动，Mirage 不传额外参数，部署文件不能指定程序、参数或环境变量。一次只处理一个请求。断线或撤销后请关闭服务并重新传入路径授权。
+
+### 签署与关闭
 
 在 Mirage 仓库中执行以下命令，可为上方示例生成待签摘要。`tools.json` 应由所有审核过的分页合并而成，保留未授予会话的工具。
 
@@ -47,7 +59,7 @@ build/debug/third_party/mira/mira_mcp_digest office.status office 1 4096 tools.j
 
 按照 [Mira 命令行签名示例](../../third_party/mira/docs/api/model-agent-loop.md#在命令行准备离线签名)将输出的十六进制摘要还原为 32 字节后离线签名。把签名和公钥分别填入 `signature` 和 `public_key`。服务无需私钥。
 
-启动时服务使用现有 kairo Executor 建立连接。发现失败、验签失败、工具不存在或不符合只读策略时启动失败。改动配置或重新连接需重启。关停时服务先撤销连接，等对话写入经验后再删除远端会话并关闭传输。取消无法回滚已发出的远端请求。
+启动时服务使用现有 kairo Executor 建立连接。发现失败、验签失败、工具不存在或不符合只读策略时启动失败。改动配置或重新连接需重启。关停时服务先撤销连接，等对话写入经验后再删除远端会话或回收本地子进程，最后关闭传输。取消无法回滚已发出的远端请求。
 
 ## 通过 C++ 嵌入服务
 

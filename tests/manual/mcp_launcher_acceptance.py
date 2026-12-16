@@ -5,13 +5,14 @@ import json
 import os
 from pathlib import Path
 import re
+import shutil
 import subprocess
 import sys
 import tempfile
 import time
 from http.server import HTTPServer
 
-from mcp_service_acceptance import mcp, reviewed_deployment
+from mcp_service_acceptance import fixtures, mcp, reviewed_deployment
 from native_desktop_launch import AdoptedProcess, start_watcher
 from unified_conversation_acceptance import Model, Wire, chat, stop
 from unified_desktop_acceptance import NAVIGATION_REPLY, result as tool_result
@@ -24,7 +25,14 @@ def exercise(cli, root, endpoint, mode):
     socket = str(root / 'runtime.sock')
     env = dict(os.environ, FIXTURE_TOKEN='synthetic')
     path = root / 'reviewed tools.json'
-    deployment = reviewed_deployment(root, endpoint + '/' + mode)
+    local = endpoint == 'stdio'
+    deployment = reviewed_deployment(root, 'stdio' if local else endpoint + '/' + mode)
+    executable = root / 'local MCP server'
+    options = ['--mcp-config', path]
+    if local:
+        shutil.copyfile(fixtures / 'mcp_stdio_server.py', executable)
+        executable.chmod(0o700)
+        options.extend(['--mcp-executable', executable])
     key, signature = deployment['public_key'], deployment['signature']
     path.write_text(json.dumps(deployment))
     path.chmod(0o600)
@@ -45,6 +53,16 @@ def exercise(cli, root, endpoint, mode):
         launch('--mcp-config=', code=2)
         launch('--mcp-config', path, '--mcp-config', path, code=2)
         launch('--mcp-config', root / 'absent', code=1)
+        if local:
+            launch('--mcp-executable', executable, code=2)
+            launch('--mcp-config', path, '--mcp-executable', 'relative', code=2)
+            launch(*options, '--mcp-executable', executable, code=2)
+            launch('--mcp-config', path, code=1)
+            for change in [dict(endpoint='https://example.invalid'), dict(max_concurrent=2),
+                           dict(signature='invalid'), dict(executable=str(executable))]:
+                path.write_text(json.dumps(dict(deployment, **change)))
+                launch(*options, code=1)
+            path.write_text(json.dumps(deployment))
         with HTTPServer(('127.0.0.1', 0), Model) as model:
             model.timeout = .025
             settings = root / 'mirage' / 'service.json'
@@ -54,10 +72,10 @@ def exercise(cli, root, endpoint, mode):
                 display_name='fixture', endpoint=f'http://127.0.0.1:{model.server_port}',
                 api_prefix='/v1', model='fixture', context_window_tokens=128000))))
             settings.chmod(0o600)
-            started = launch('--mcp-config', path)
+            started = launch(*options)
             child = AdoptedProcess(int(re.search(r'\(pid (\d+)\)', started.stdout)[1]))
             children.append(child)
-            assert 'restarting' in launch('--mcp-config', path, code=1).stderr
+            assert 'restarting' in launch(*options, code=1).stderr
             if mode != 'service':
                 launch()
             wire = Wire(socket)
@@ -79,6 +97,7 @@ def exercise(cli, root, endpoint, mode):
                 assert tool_result(calls[1], 'remote_read') == {'remote': True}
                 chat_calls = chat(model, wire, owner, 'Hello', access='chat_only')
                 assert not any(call.get('tools') for call in chat_calls)
+            assert str(executable) not in settings.read_text()
             assert 'mcp-config' not in settings.read_text() and signature not in settings.read_text()
     finally:
         stop(children)
@@ -93,7 +112,7 @@ if __name__ == '__main__':
         modes = ('tray',) if '--tray' in sys.argv else ('service', 'headless')
         with mcp.Server(('127.0.0.1', 0), mcp.Handler) as server:
             server.timeout = .05
-            endpoint = f'http://127.0.0.1:{server.server_port}'
+            endpoint = 'stdio' if '--stdio' in sys.argv else f'http://127.0.0.1:{server.server_port}'
             for mode in modes:
                 with tempfile.TemporaryDirectory() as tmp:
                     env = dict(PATH='/usr/bin:/bin', HOME=tmp, LANG='C.UTF-8', XDG_RUNTIME_DIR=tmp,
@@ -113,5 +132,8 @@ if __name__ == '__main__':
                         if driver.poll() is None:
                             driver.kill()
                         assert driver.wait() == 0 and not mcp.failures, mcp.requests
+                    if endpoint == 'stdio':
+                        assert not mcp.requests
+                        continue
                     assert mcp.requests['/' + mode] == ['initialize', 'notifications/initialized',
                         'tools/list', 'tools/list', 'tools/call', 'delete'], mcp.requests

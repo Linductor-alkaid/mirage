@@ -4379,14 +4379,16 @@ RuntimeService::start(std::shared_ptr<mirage::integration::DesktopEnvironmentBin
     // unassemblable one does too (a half-wired dialog face would be worse
     // than a dark one). A disabled config leaves the layer null.
     impl_->core->model = impl_->config.model;
-    if (impl_->config.mcp_deployment_json) {
+    if (impl_->config.mcp_deployment_json || !impl_->config.mcp_executable.empty()) {
         std::string error;
         auto &tools = impl_->core->model.deployment_tools;
         if (tools)
             error = "conflicting deployment tool sources";
+        else if (!impl_->config.mcp_deployment_json)
+            error = "MCP executable requires a deployment file";
         else
-            tools =
-                impl_->mcp.open(impl_->core->executor, *impl_->config.mcp_deployment_json, error);
+            tools = impl_->mcp.open(impl_->core->executor, *impl_->config.mcp_deployment_json,
+                                    impl_->config.mcp_executable, error);
         if (!error.empty()) {
             outcome.error = {"invalid_argument", error};
             if (impl_->core->ocr_pipeline)

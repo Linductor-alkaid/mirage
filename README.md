@@ -411,7 +411,7 @@ GNOME 锁屏禁止创建会话，需要用户解锁；不改变锁屏/系统安�
 不覆盖模式限制，已有偏好继续保留。模型每轮获得实际工具集合，OCR 刷新后的
 可交互引用与画面一起回流。原生静态读屏可复用最新源帧，动作验证仍要求新增源帧。
 
-`mirage start --mcp-config PATH` 和 `mirage-service --mcp-config PATH` 可以接入已签名的只读 HTTP MCP 工具。嵌入服务还可提供原生工具及实时授权函数。详见[外部工具装配与授权](docs/examples/deployment-tools.md)。
+`mirage start --mcp-config PATH` 和 `mirage-service --mcp-config PATH` 可以接入已签名的只读 HTTP MCP 工具。Linux 本地 stdio 部署另传 `--mcp-executable /absolute/path` 授权启动可信程序。嵌入服务还可提供原生工具及实时授权函数。详见[外部工具装配与授权](docs/examples/deployment-tools.md)。
 
 ### 默认思考与任务预算（DEC-082）
 

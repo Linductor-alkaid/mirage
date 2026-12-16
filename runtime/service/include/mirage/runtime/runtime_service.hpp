@@ -204,6 +204,8 @@ struct ServiceConfig {
     mirage::integration::ModelLayerConfig model;
     /// DEC-161 local, signed deployment. Never projected to IPC or model settings.
     std::optional<std::string> mcp_deployment_json;
+    /// Explicit local process permission, independent of the signed tool listing.
+    std::string mcp_executable;
     std::string model_catalog_json; ///< DEC-037: bounded settings document with models catalog
     /// Optional scripted-provider seam (DEC-027): when set, the model layer
     /// serves the gateway through this provider instead of the pinned socket

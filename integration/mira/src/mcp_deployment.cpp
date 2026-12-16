@@ -4,6 +4,7 @@
 #include <chrono>
 #include <limits>
 #include <mira/adapters/net/mcp_http_session.hpp>
+#include <mira/adapters/net/mcp_stdio_session.hpp>
 #include <mira/adapters/net/openssl_module_verifier.hpp>
 #include <mira/adapters/net/openssl_tls.hpp>
 #include <mira/adapters/net/socket_transport.hpp>
@@ -24,7 +25,7 @@ struct Config {
     Names sessions, tools;
 };
 
-bool decode(std::string_view document, Config &config) {
+bool decode(std::string_view document, std::string_view executable, Config &config) {
     auto parsed = mira::parse_json(document);
     if (!parsed || !parsed.value().is_object() || parsed.value().as_object()->size() != 10)
         return false;
@@ -68,6 +69,11 @@ bool decode(std::string_view document, Config &config) {
     admission.signature_algorithm = "ed25519";
     admission.resources = {static_cast<std::uint32_t>(concurrent),
                            static_cast<std::uint64_t>(bytes)};
+    if (config.endpoint.endpoint == "stdio")
+        return concurrent == 1 && executable.starts_with('/') &&
+               executable.find('\0') == std::string_view::npos;
+    if (!executable.empty())
+        return false;
     // Mira additionally checks the exact loopback authority and forbids redirects.
     config.endpoint.limits.allow_private_endpoints =
         config.endpoint.endpoint.starts_with("http://127.0.0.1:") ||
@@ -87,39 +93,56 @@ mira::OperationContext control(std::chrono::seconds budget) {
 struct McpDeployment::State {
 #ifdef MIRA_HAS_ED25519_VERIFIER
     std::unique_ptr<SocketHttpTransport> http;
-    std::unique_ptr<McpHttpSession> session;
+    std::unique_ptr<McpClientSession> session;
 #endif
 };
 
 McpDeployment::McpDeployment() = default;
 McpDeployment::~McpDeployment() = default;
 
-std::shared_ptr<const DeploymentTools>
-McpDeployment::open(kairo::Executor &executor, std::string_view document, std::string &error) try {
+std::shared_ptr<const DeploymentTools> McpDeployment::open(kairo::Executor &executor,
+                                                           std::string_view document,
+                                                           std::string_view executable,
+                                                           std::string &error) try {
 #ifdef MIRA_HAS_ED25519_VERIFIER
     Config config;
     error = "invalid MCP deployment file";
-    if (state_ || !decode(document, config))
+    if (state_ || !decode(document, executable, config))
         return {};
-    std::shared_ptr<OpenSslTlsChannelFactory> tls;
-    if (config.endpoint.endpoint.starts_with("https://")) {
-        error = "MCP TLS initialization failed";
-        tls = std::make_shared<OpenSslTlsChannelFactory>();
-        if (!tls->initialize())
-            return {};
-    }
     state_ = std::make_unique<State>();
-    state_->http = std::make_unique<SocketHttpTransport>(executor, nullptr, tls,
-                                                         SocketTransportConfig{"mirage-mcp-io"});
-    error = "MCP transport startup failed";
-    if (!state_->http->start())
+    if (!executable.empty()) {
+#ifdef MIRA_HAS_MCP_STDIO
+        error = "MCP process discovery failed";
+        auto connected =
+            McpStdioSession::connect(executor, McpStdioConfig{std::string(executable), {}},
+                                     control(std::chrono::seconds{15}));
+        if (!connected)
+            return {};
+        state_->session = std::move(connected).value();
+#else
+        error = "MCP stdio unavailable in this build";
         return {};
-    error = "MCP discovery failed";
-    auto connected = McpHttpSession::connect(*state_->http, std::move(config.endpoint),
-                                             control(std::chrono::seconds{15}));
-    if (!connected)
-        return {};
-    state_->session = std::move(connected).value();
+#endif
+    } else {
+        std::shared_ptr<OpenSslTlsChannelFactory> tls;
+        if (config.endpoint.endpoint.starts_with("https://")) {
+            error = "MCP TLS initialization failed";
+            tls = std::make_shared<OpenSslTlsChannelFactory>();
+            if (!tls->initialize())
+                return {};
+        }
+        state_->http = std::make_unique<SocketHttpTransport>(
+            executor, nullptr, tls, SocketTransportConfig{"mirage-mcp-io"});
+        error = "MCP transport startup failed";
+        if (!state_->http->start())
+            return {};
+        error = "MCP discovery failed";
+        auto connected = McpHttpSession::connect(*state_->http, std::move(config.endpoint),
+                                                 control(std::chrono::seconds{15}));
+        if (!connected)
+            return {};
+        state_->session = std::move(connected).value();
+    }
     error = "MCP manifest admission failed";
     OpenSslModuleVerifier verifier(
         OpenSslModuleVerifier::PublicKeys{{config.admission.signer, config.public_key}});
@@ -153,6 +176,7 @@ McpDeployment::open(kairo::Executor &executor, std::string_view document, std::s
 #else
     (void)executor;
     (void)document;
+    (void)executable;
     error = "MCP deployment requires OpenSSL Ed25519 support";
     return {};
 #endif

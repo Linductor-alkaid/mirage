@@ -75,7 +75,7 @@ bool takes_value(const std::string &name) {
            name == "--parameters-file" || name == "--digest" || name == "--policy" ||
            name == "--shell" || name == "--tray" || name == "--ocr-manifest" ||
            name == "--workflow-id" || name == "--name" || name == "--summary" ||
-           name == "--also-run" || name == "--mcp-config";
+           name == "--also-run" || name == "--mcp-config" || name == "--mcp-executable";
 }
 
 /// Splits `--name value` / `--name=value` pairs; returns false on usage
@@ -229,14 +229,32 @@ int command_service_shutdown(int argc, char **argv) {
     return kExitOk;
 }
 
-bool set_mcp_config(std::optional<std::string> &path, const std::string &value) {
-    if (path || value.empty() || value.starts_with("--")) {
-        std::cerr << "mirage: --mcp-config expects one non-empty file path\n";
+struct McpLaunch {
+    std::string file, executable;
+    bool set(const std::string &name, const std::string &value) {
+        auto &target = name == "--mcp-config" ? file : executable;
+        if (!target.empty() || value.empty() || value.starts_with("--") ||
+            (name == "--mcp-executable" && !std::filesystem::path(value).is_absolute())) {
+            std::cerr << "mirage: invalid or duplicate " << name << " path\n";
+            return false;
+        }
+        target = value;
+        return true;
+    }
+    bool valid() const {
+        if (!file.empty() || executable.empty())
+            return true;
+        std::cerr << "mirage: --mcp-executable requires --mcp-config\n";
         return false;
     }
-    path = value;
-    return true;
-}
+    explicit operator bool() const { return !file.empty(); }
+    void append(std::vector<std::string> &args) const {
+        if (!file.empty())
+            args.insert(args.end(), {"--mcp-config", file});
+        if (!executable.empty())
+            args.insert(args.end(), {"--mcp-executable", executable});
+    }
+};
 
 int reject_mcp_reuse() {
     std::cerr << "mirage: --mcp-config requires restarting the existing service; close it first\n";
@@ -282,7 +300,7 @@ int command_service_start(int argc, char **argv) {
     std::string confirm_mode;
     std::string confirm_wait_ms;
     std::string config_path;
-    std::optional<std::string> mcp_config;
+    McpLaunch mcp_config;
     std::string state_dir;
     bool no_recovery = false;
     int index = 3; // skip "task/service" and the subcommand
@@ -290,8 +308,8 @@ int command_service_start(int argc, char **argv) {
     if (!consume_options(
             argc, argv, index,
             [&](const std::string &name, const std::string &value) {
-                if (name == "--mcp-config")
-                    return set_mcp_config(mcp_config, value);
+                if (name == "--mcp-config" || name == "--mcp-executable")
+                    return mcp_config.set(name, value);
                 if (name == "--wait") {
                     wait = std::chrono::seconds{std::stol(value)};
                     return true;
@@ -357,7 +375,8 @@ int command_service_start(int argc, char **argv) {
                 }
                 return parse_common_option(name, value, options);
             },
-            extra)) {
+            extra) ||
+        !mcp_config.valid()) {
         return kExitUsage;
     }
     // Locate the sibling mirage-service binary next to this executable.
@@ -392,8 +411,7 @@ int command_service_start(int argc, char **argv) {
         values.insert(values.end(), {"--confirm-wait-ms", confirm_wait_ms});
     if (!config_path.empty())
         values.insert(values.end(), {"--config", config_path});
-    if (mcp_config)
-        values.insert(values.end(), {"--mcp-config", *mcp_config});
+    mcp_config.append(values);
     if (!state_dir.empty())
         values.insert(values.end(), {"--state-dir", state_dir});
     if (no_recovery)
@@ -505,14 +523,13 @@ std::optional<std::string> sibling_binary(const std::string &name) {
 std::optional<long> spawn_product_tray(const std::string &binary, const std::string &socket_path,
                                        const std::string &shell, bool open_frontend,
                                        const std::optional<std::string> &ocr_manifest,
-                                       const std::optional<std::string> &mcp_config) {
+                                       const McpLaunch &mcp_config) {
     std::vector<std::string> values{binary, "--socket", socket_path, "--shell", shell};
     if (!open_frontend)
         values.emplace_back("--no-shell");
     if (ocr_manifest)
         values.insert(values.end(), {"--ocr-manifest", *ocr_manifest});
-    if (mcp_config)
-        values.insert(values.end(), {"--mcp-config", *mcp_config});
+    mcp_config.append(values);
 #ifdef _WIN32
     auto command = windows_command(values);
     STARTUPINFOA startup{};
@@ -592,14 +609,14 @@ int command_start(int argc, char **argv) {
     std::string shell_binary;
     std::string tray_binary;
     std::optional<std::string> ocr_manifest;
-    std::optional<std::string> mcp_config;
+    McpLaunch mcp_config;
     int index = 2; // skip the program name and "start"
     std::vector<std::string> extra;
     if (!consume_options(
             argc, argv, index,
             [&](const std::string &name, const std::string &value) {
-                if (name == "--mcp-config")
-                    return set_mcp_config(mcp_config, value);
+                if (name == "--mcp-config" || name == "--mcp-executable")
+                    return mcp_config.set(name, value);
                 if (name == "--wait") {
                     wait = std::chrono::seconds{std::stol(value)};
                     return true;
@@ -631,7 +648,8 @@ int command_start(int argc, char **argv) {
                 }
                 return parse_common_option(name, value, options);
             },
-            extra)) {
+            extra) ||
+        !mcp_config.valid()) {
         return kExitUsage;
     }
     if (!extra.empty()) {
@@ -664,8 +682,7 @@ int command_start(int argc, char **argv) {
             values.push_back("--socket");
             values.push_back(options.socket_path);
         }
-        if (mcp_config)
-            values.insert(values.end(), {"--mcp-config", *mcp_config});
+        mcp_config.append(values);
         std::vector<char *> arguments;
         for (auto &value : values)
             arguments.push_back(value.data());
@@ -1618,12 +1635,14 @@ void print_usage(std::ostream &out) {
         << "  --version                    Print Mirage, Mira core and platform versions\n"
         << "  --help                       Print this help\n"
         << "  start [--socket P] [--wait S] [--no-tray] [--no-shell]\n"
-        << "        [--tray PATH] [--shell PATH] [--ocr-manifest PATH] [--mcp-config PATH]\n"
+        << "        [--tray PATH] [--shell PATH] [--ocr-manifest PATH] [--mcp-config PATH "
+           "[--mcp-executable PATH]]\n"
         << "                               Start/reuse the tray-owned Agent Runtime\n"
         << "                               and its separate native frontend\n"
         << "  service start [--socket P] [--wait S] [--read-root DIR]...\n"
         << "                [--perm CAP=allow|confirm|deny]...\n"
-        << "                [--confirm allow|deny] [--config PATH] [--mcp-config PATH]\n"
+        << "                [--confirm allow|deny] [--config PATH] [--mcp-config PATH "
+           "[--mcp-executable PATH]]\n"
         << "                [--state-dir PATH] [--no-recovery]\n"
         << "                               Start the background runtime service\n"
         << "  service status [--socket P]  Probe the running service\n"

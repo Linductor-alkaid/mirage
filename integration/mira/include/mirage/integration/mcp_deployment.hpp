@@ -17,8 +17,10 @@ class McpDeployment final {
   public:
     McpDeployment();
     ~McpDeployment();
-    [[nodiscard]] std::shared_ptr<const DeploymentTools>
-    open(kairo::Executor &executor, std::string_view document, std::string &error);
+    [[nodiscard]] std::shared_ptr<const DeploymentTools> open(kairo::Executor &executor,
+                                                              std::string_view document,
+                                                              std::string_view executable,
+                                                              std::string &error);
     void revoke() noexcept;
     [[nodiscard]] bool close();
 
