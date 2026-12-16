@@ -1159,7 +1159,8 @@ int main(int argc, char **argv) {
     MIRAGE_CHECK(wakes.load() > wake_before_activity);
     bridge.set_activity(false);
     provider->hold.store(true);
-    MIRAGE_CHECK(bridge.call(ipc::SessionChatRequest{session, "真实事件", "default"}, "send", 7));
+    const ipc::SessionChatRequest initial_submission{session, "真实事件", "default"};
+    MIRAGE_CHECK(bridge.call(initial_submission, "send", 7));
     bool got_event = false, got_ack = false, got_preview = false;
     deadline = std::chrono::steady_clock::now() + 4s;
     while (std::chrono::steady_clock::now() < deadline && (!got_preview || !got_ack)) {
@@ -1267,23 +1268,32 @@ int main(int argc, char **argv) {
         client.call(ipc::SessionChatRequest{session, "取消后继续会话", "read_only"}, 2s).ok);
     MIRAGE_CHECK(wait_turn(client, session)->status == "ok");
     // Intentionally stop draining the UI inbox: overflow must be observable and recoverable.
-    bool admitted = true;
     const auto overflow_deadline = std::chrono::steady_clock::now() + 12s;
-    for (int item = 0; item < 168; ++item) {
-        bool accepted = false;
-        while (std::chrono::steady_clock::now() < overflow_deadline && !accepted) {
-            accepted = bridge.call(ipc::GetModelRequest{}, "overflow");
-            if (!accepted)
-                (void)::poll(nullptr, 0, 1); // Respect the 16 in-flight request budget.
+    const auto submit = [&](const ipc::Request &request, const char *tag, std::uint64_t id = 0) {
+        while (std::chrono::steady_clock::now() < overflow_deadline) {
+            if (bridge.call(request, tag, id))
+                return true;
+            (void)::poll(nullptr, 0, 1);
         }
-        admitted = accepted && admitted;
+        return false;
+    };
+    for (int item = 0; item < 168; ++item)
+        MIRAGE_CHECK(submit(ipc::GetModelRequest{}, "overflow"));
+    MIRAGE_CHECK(bridge.take_gap());
+    // Keep the ordinary inbox full. All calls below share the serial context.
+    // Admitting another full batch forces every preceding receipt to have been
+    // posted before the UI reads anything, independent of worker timing.
+    constexpr std::uint64_t capacity = 16;
+    for (std::uint64_t id = 0; id < capacity; ++id)
+        MIRAGE_CHECK(submit(initial_submission, "send", id));
+    for (std::uint64_t id = 0; id < capacity; ++id)
+        MIRAGE_CHECK(submit(ipc::GetModelRequest{}, "overflow"));
+    MIRAGE_CHECK(!bridge.call(initial_submission, "send", capacity));
+    for (std::uint64_t id = 0; id < capacity; ++id) {
+        MIRAGE_CHECK(bridge.receive(message));
+        MIRAGE_CHECK(message.tag == "send" && message.local_id == id && message.response.ok &&
+                     std::holds_alternative<ipc::DialogTurnAccepted>(message.response.payload));
     }
-    bool overflow_seen = bridge.take_gap();
-    while (std::chrono::steady_clock::now() < overflow_deadline && !overflow_seen) {
-        (void)::poll(nullptr, 0, 1);
-        overflow_seen = bridge.take_gap();
-    }
-    MIRAGE_CHECK(admitted && overflow_seen);
     while (bridge.receive(message)) {
     }
     bool recovery_admitted = false;
