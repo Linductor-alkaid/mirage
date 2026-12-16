@@ -129,7 +129,10 @@ def check_saved_tool_reply(binary, root, server):
     workspace.mkdir()
     proof = 'read-before-crash'
     (workspace / 'note.txt').write_text(proof)
-    submission = dict(text='Read the note', access='read_only', message_id='6' * 32)
+    marker = 'cedar-M40-784'
+    filler = '附件内容' * 550
+    text = f'Read the note. {filler} 星河计划的编号是 {marker}。{filler}'
+    submission = dict(text=text, access='read_only', message_id='6' * 32)
     with service(binary, root, server, 128000, '--enable-basic-tools', '--workspace', workspace,
                  '--read-root', workspace, '--perm', 'filesystem.read=allow', crash=True) as wire:
         server.tool_sequence = [('read', dict(path='note.txt'))]
@@ -142,7 +145,13 @@ def check_saved_tool_reply(binary, root, server):
         receipt = wire.call('session.chat.receipt', message_id=submission['message_id'])
         assert wire.call('session.chat', **submission)['turn_id'] == receipt['turn_id'] == entry['turn_id']
         assert latest(wire, None) == entry
-    print('Confirmed tool reply survived abrupt exit and retry without tools')
+        for session in (None, wire.call('session.open')['session_id']):
+            calls = chat(server, wire, session, '星河计划的编号是什么？')
+            assert len(calls) == 1 and not calls[0].get('tools')
+            messages = json.dumps(calls[0]['messages'], ensure_ascii=False)
+            assert (marker in messages) == (session is None)
+            assert proof not in messages and filler not in messages
+    print('Tool reply survived abrupt exit, retry and scoped recall without tools')
 
 
 def check_default_history(binary, root, server):

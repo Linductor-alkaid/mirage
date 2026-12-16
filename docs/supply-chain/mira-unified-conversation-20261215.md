@@ -41,3 +41,7 @@ M15-29k10 按 [DEC-161](../decisions/DEC-161-host-tool-catalog.md) 从 `61e77f8`
 ## 2026-12-16 嵌入式消息核验
 
 M15-29k13 按 [DEC-161](../decisions/DEC-161-host-tool-catalog.md) 从 `a494317` 升级至 `2666853ddfb4db1ba293fc870a3293cf0d60d15b`。核对 `resolve_turn` 的借用范围和错误处理。沿用原存储与 `Mira::memory_host`，无新增依赖、许可、网络或权限。离线锁和嵌套依赖通过。回退时同步恢复服务接线、gitlink 和锁。远端构建前需发布 Mira 修订。验证见 [M15](../plans/m15-supervised-rpa-experience.md)。
+
+## 2026-12-16 工具轮次的长问答召回
+
+M15-29k18 按 [DEC-161](../decisions/DEC-161-host-tool-catalog.md) 从 `2666853` 升级至 `1fdc125791b5900639f47cc19ffbeeaf1538fb53`。核对 Mira 在嵌入入口按问题选择历史片段的变更，沿用 `Mira::memory_host` 和原持久化格式。无新增依赖、许可、权限或网络请求。离线配置已验证 gitlink、锁和嵌套依赖。回退时同步还原 gitlink、锁及召回验收预期。远端构建前需发布 Mira 修订。验证见 [M15](../plans/m15-supervised-rpa-experience.md)。
