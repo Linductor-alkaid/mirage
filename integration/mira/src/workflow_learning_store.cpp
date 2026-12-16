@@ -19,29 +19,63 @@ mira::MemoryScope legacy_task_scope() {
 }
 constexpr std::string_view agent_task_kind = "mirage.agent.task.v1";
 
-} // namespace
-class WorkflowLearningStore::Impl final : public mira::IMemory {
+// Keep the raw shared database behind the owner. Workflows can neither choose
+// another subject nor use record-only erasure to bypass the scope check.
+const mira::MemoryScope workflow_scope{mira::MemoryScopeKind::Agent,
+                                       "mirage.workflow.local-user.v1", std::nullopt};
+
+mira::Error denied() {
+    auto error = closed();
+    error.code = mira::ErrorCode::PermissionDenied;
+    error.safe_message = "operation outside the bound memory scope";
+    return error;
+}
+class LearningView final : public mira::IMemory {
+    std::weak_ptr<mira::SqliteMemoryStore> store_;
+    mira::MemoryScope scope_;
+
   public:
-    std::shared_ptr<const LocalAgentIdentity> identity;
-    std::optional<mira::MemoryScope> tasks;
-    std::unique_ptr<mira::SqliteMemoryStore> store;
+    LearningView(const std::shared_ptr<mira::SqliteMemoryStore> &store, mira::MemoryScope scope)
+        : store_(store), scope_(std::move(scope)) {}
     mira::Result<mira::MemoryQueryResult> query(const mira::MemoryQuery &q) const override {
+        if (q.scopes.size() != 1 || q.scopes.front() != scope_)
+            return denied();
+        const auto store = store_.lock();
         return store ? store->query(q) : mira::Result<mira::MemoryQueryResult>{closed()};
     }
     mira::Result<std::optional<mira::MemoryRecord>> get(mira::MemoryId id,
                                                         const mira::MemoryScope &s) const override {
+        if (s != scope_)
+            return std::optional<mira::MemoryRecord>{};
+        const auto store = store_.lock();
         return store ? store->get(id, s)
                      : mira::Result<std::optional<mira::MemoryRecord>>{closed()};
     }
     mira::Result<mira::MemoryMutationResult> apply(const mira::MemoryMutation &m) override {
+        if (scope_ != workflow_scope || m.scope != scope_ || m.proposed.scope != scope_)
+            return denied();
+        const auto store = store_.lock();
         return store ? store->apply(m) : mira::Result<mira::MemoryMutationResult>{closed()};
     }
     mira::Result<mira::MemoryCompactionResult> compact(const mira::MemoryScope &s) override {
+        if (scope_ != workflow_scope || s != scope_)
+            return denied();
+        const auto store = store_.lock();
         return store ? store->compact(s) : mira::Result<mira::MemoryCompactionResult>{closed()};
     }
     mira::Result<mira::ErasureResult> erase(const mira::ErasureRequest &r) override {
+        if (scope_ != workflow_scope || r.record || r.scope != scope_)
+            return denied();
+        const auto store = store_.lock();
         return store ? store->erase(r) : mira::Result<mira::ErasureResult>{closed()};
     }
+};
+} // namespace
+class WorkflowLearningStore::Impl final {
+  public:
+    std::shared_ptr<const LocalAgentIdentity> identity;
+    std::optional<mira::MemoryScope> tasks;
+    std::shared_ptr<mira::SqliteMemoryStore> store;
 };
 WorkflowLearningStore::WorkflowLearningStore(std::shared_ptr<Impl> impl) : impl_(std::move(impl)) {}
 WorkflowLearningStore::~WorkflowLearningStore() {
@@ -104,8 +138,8 @@ WorkflowLearningStore::open(kairo::Executor &executor, const std::filesystem::pa
 }
 std::shared_ptr<WorkflowLearningMemory> WorkflowLearningStore::binding() const {
     auto result = std::make_shared<WorkflowLearningMemory>();
-    result->memory = impl_;
-    result->agent_subject_id = "mirage.workflow.local-user.v1";
+    result->memory = std::make_shared<LearningView>(impl_->store, workflow_scope);
+    result->agent_subject_id = workflow_scope.subject_id;
     return result;
 }
 mira::Result<mira::SqliteMemoryCapacitySnapshot> WorkflowLearningStore::capacity_snapshot() const {
@@ -114,6 +148,10 @@ mira::Result<mira::SqliteMemoryCapacitySnapshot> WorkflowLearningStore::capacity
 }
 bool WorkflowLearningStore::record_agent_task(const AgentTaskExperience &task, std::string &error) {
     error.clear();
+    if (!impl_->store) {
+        error = closed().safe_message;
+        return {};
+    }
     const auto id = mira::MemoryId::parse(task.turn_id);
     const auto event_id = mira::EventId::parse(task.event_id);
     const auto session_id = mira::SessionId::parse(task.session_id);
@@ -157,7 +195,7 @@ bool WorkflowLearningStore::record_agent_task(const AgentTaskExperience &task, s
     const auto matches = [&record](const mira::MemoryRecord &stored) {
         return stored.kind == record.kind && stored.statement == record.statement;
     };
-    const auto prior = impl_->get(record.id, record.scope);
+    const auto prior = impl_->store->get(record.id, record.scope);
     if (!prior) {
         error = "Agent experience storage read failed";
         return false;
@@ -172,14 +210,14 @@ bool WorkflowLearningStore::record_agent_task(const AgentTaskExperience &task, s
     candidate.evidence = record.provenance;
     candidate.proposed = record;
     const auto result = mira::MemoryConsolidator{}.consolidate_candidates(
-        *impl_, {std::move(candidate)}, record.scope, mira::Timestamp::now());
+        *impl_->store, {std::move(candidate)}, record.scope, mira::Timestamp::now());
     if (result && result.value().entries.size() == 1 &&
         result.value().entries.front().disposition == mira::CandidateDisposition::Applied &&
         !result.value().entries.front().incumbent) {
         return true;
     }
     // A competing replay may have committed after the initial identity check.
-    const auto settled = impl_->get(record.id, record.scope);
+    const auto settled = impl_->store->get(record.id, record.scope);
     if (settled && settled.value() && matches(*settled.value()))
         return true;
     error = "Agent experience consolidation rejected";
@@ -195,6 +233,10 @@ std::optional<mira::JsonValue> WorkflowLearningStore::read_task(const std::strin
                                                                 std::string &error,
                                                                 bool allow_legacy) const {
     error.clear();
+    if (!impl_->store) {
+        error = closed().safe_message;
+        return {};
+    }
     const auto id = mira::MemoryId::parse(turn_id);
     if (!id || id->is_nil()) {
         error = "invalid Agent experience identity";
@@ -204,10 +246,10 @@ std::optional<mira::JsonValue> WorkflowLearningStore::read_task(const std::strin
         error = "Agent experience subject is missing";
         return std::nullopt;
     }
-    auto found = impl_->get(*id, *impl_->tasks);
+    auto found = impl_->store->get(*id, *impl_->tasks);
     // Legacy records may only feed the verified journal join below, never bare IPC lookup.
     if (allow_legacy && found && !found.value())
-        found = impl_->get(*id, legacy_task_scope());
+        found = impl_->store->get(*id, legacy_task_scope());
     if (!found) {
         error = "Agent experience storage read failed";
         return std::nullopt;
@@ -294,13 +336,15 @@ WorkflowLearningStore::recall_preferences(kairo::Executor &executor,
     mira::MemoryAgentConfig config;
     config.recall_groups = {
         {{mira::MemoryKind::Preference}, config.max_records, config.max_result_bytes, true}};
+    const auto scope = mira::memory_user_scope(impl_->identity->principal);
     auto service = std::make_unique<mira::MemoryAgentService>(
-        executor, impl_, turn.events, turn.runtime, mira::MemoryAgentProcessor{}, config);
+        executor, std::make_shared<LearningView>(impl_->store, scope), turn.events, turn.runtime,
+        mira::MemoryAgentProcessor{}, config);
     if (auto ready = service->initialize(); !ready)
         return ready.error();
     mira::MemoryWorkBinding binding;
     binding.principal = impl_->identity->principal;
-    binding.scopes = {mira::memory_user_scope(binding.principal)};
+    binding.scopes = {scope};
     binding.work = turn.spec;
     binding.work.goal = "Recall confirmed local preferences";
     binding.request_current = [context] {

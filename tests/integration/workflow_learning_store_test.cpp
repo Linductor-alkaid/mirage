@@ -151,6 +151,28 @@ void agent_experience_keeps_its_turn_identity() {
     MIRAGE_CHECK(store->close(error));
     reopen(subject);
     MIRAGE_CHECK(recall(experience));
+    const auto workflow = store->binding();
+    const auto user = mira::memory_user_scope(subject->principal);
+    const mira::MemoryScope task_scope{mira::MemoryScopeKind::Agent,
+                                       "mirage.agent.tasks.v2/" + user.subject_id, std::nullopt};
+    const auto task = *mira::MemoryId::parse(experience.turn_id);
+    const auto foreign = workflow->memory->get(task, task_scope);
+    MIRAGE_CHECK(foreign && !foreign.value());
+    mira::MemoryQuery mixed;
+    mixed.scopes = {{mira::MemoryScopeKind::Agent, workflow->agent_subject_id, std::nullopt},
+                    task_scope};
+    MIRAGE_CHECK(!workflow->memory->query(mixed));
+    mixed.scopes = {user};
+    MIRAGE_CHECK(!workflow->memory->query(mixed));
+    MIRAGE_CHECK(!workflow->memory->compact(user));
+    mira::ErasureRequest erase;
+    erase.reason = "fixture";
+    erase.scope = user;
+    MIRAGE_CHECK(!workflow->memory->erase(erase));
+    erase.scope.reset();
+    erase.record = task;
+    MIRAGE_CHECK(!workflow->memory->erase(erase));
+    MIRAGE_CHECK(recall(experience));
     // Seed the prior on-disk encoding directly. New writers cannot target it.
     auto json = store->find_agent_task(experience.turn_id, error).value();
     experience.task_id = experience.turn_id = mira::TaskId::generate().to_string();
@@ -168,7 +190,17 @@ void agent_experience_keeps_its_turn_identity() {
     record.provenance = legacy.evidence;
     record.verification = mira::MemoryVerification::Observed;
     record.confidence = 1.0F;
-    MIRAGE_CHECK(store->binding()->memory->apply(legacy));
+    MIRAGE_CHECK(!workflow->memory->apply(legacy));
+    MIRAGE_CHECK(store->close(error));
+    mira::SqliteMemoryStoreOptions options;
+    options.path = directory.path / "memory.sqlite";
+    options.max_storage_bytes = 1ULL << 20;
+    options.capacity_reserve_bytes = options.max_storage_bytes / 4;
+    auto offline = take(mira::SqliteMemoryStore::open(executor.value, options));
+    MIRAGE_CHECK(take(offline->apply(legacy)).applied == mira::MemoryMutationType::Add);
+    MIRAGE_CHECK(offline->close());
+    offline.reset();
+    reopen(subject);
     MIRAGE_CHECK(!store->find_agent_task(experience.turn_id, error) && error.empty());
     MIRAGE_CHECK(recall(experience) && !recall(experience, "other task"));
     MIRAGE_CHECK(store->close(error));
