@@ -474,6 +474,7 @@ bool persist_session_state(const std::shared_ptr<ServiceCore> &core,
                 continue;
             persistence::PersistedSession session;
             session.id = session_id;
+            session.default_history = session_id == core->primary_history;
             session.created_at_ms = created;
             const auto raw = core->journal_raw.find(session_id);
             if (raw != core->journal_raw.end()) {
@@ -1451,6 +1452,8 @@ struct RuntimeService::Impl {
             return;
         }
         if (auto *request = std::get_if<ipc::CancelChatRequest>(&decoded.body)) {
+            if (request->session_id.empty())
+                request->session_id = core->primary_history;
             std::string turn;
             {
                 std::lock_guard lock(core->dialogs.mutex);
@@ -1483,16 +1486,22 @@ struct RuntimeService::Impl {
             return;
         }
         if (auto *request = std::get_if<ipc::ChatReceiptRequest>(&decoded.body)) {
+            if (request->session_id.empty())
+                request->session_id = core->primary_history;
             if (!reply_to_submission(connection_id, correlation_id, request->session_id,
                                      request->message_id, nullptr))
                 fail(connection_id, correlation_id, "not_found", "no retained chat receipt");
             return;
         }
         if (auto *request = std::get_if<ipc::SessionChatRequest>(&decoded.body)) {
+            if (request->session_id.empty())
+                request->session_id = core->primary_history;
             handle_session_chat(connection_id, correlation_id, std::move(*request));
             return;
         }
         if (auto *request = std::get_if<ipc::ChatHistoryRequest>(&decoded.body)) {
+            if (request->session_id.empty())
+                request->session_id = core->primary_history;
             handle_session_chat_history(connection_id, correlation_id, std::move(*request));
             return;
         }
@@ -4462,16 +4471,24 @@ RuntimeService::start(std::shared_ptr<mirage::integration::DesktopEnvironmentBin
         if (!decoded.error.empty())
             std::cerr << "mirage-service: session state load: " << decoded.error << '\n';
         if (decoded.ok) {
-            const auto history_count = static_cast<std::size_t>(
-                std::count_if(decoded.state.sessions.begin(), decoded.state.sessions.end(),
-                              [](const auto &session) {
-                                  return !session.journal.empty() || !session.chat_turns.empty();
-                              }));
-            if (impl_->core->sessions.capacity != 0 &&
-                history_count >= impl_->core->sessions.capacity) {
+            std::size_t other_histories = 0;
+            bool ambiguous = false;
+            for (const auto &session : decoded.state.sessions) {
+                if (session.default_history) {
+                    if (!impl_->core->primary_history.empty())
+                        ambiguous = true;
+                    impl_->core->primary_history = session.id;
+                } else if (!session.journal.empty() || !session.chat_turns.empty()) {
+                    ++other_histories;
+                }
+            }
+            if (ambiguous || (impl_->core->sessions.capacity != 0 &&
+                              other_histories >= impl_->core->sessions.capacity)) {
                 outcome.error = {"unavailable",
-                                 "saved conversation history exceeds configured session "
-                                 "capacity; increase the configured limit before restarting"};
+                                 ambiguous
+                                     ? "multiple default histories in saved state"
+                                     : "saved conversation history exceeds configured session "
+                                       "capacity; increase the configured limit before restarting"};
                 if (impl_->core->model_layer)
                     impl_->core->model_layer->shutdown();
                 if (impl_->core->ocr_pipeline)
@@ -4482,15 +4499,9 @@ RuntimeService::start(std::shared_ptr<mirage::integration::DesktopEnvironmentBin
             }
             std::size_t restored_count = 0;
             for (const auto &session : decoded.state.sessions) {
-                if (session.journal.empty() && session.chat_turns.empty())
+                if (!session.default_history && session.journal.empty() &&
+                    session.chat_turns.empty())
                     continue;
-                // Reserve the primary equipment slot before restoring histories.
-                const auto admitted =
-                    impl_->core->sessions.capacity == 0 ||
-                    impl_->core->sessions.created_at_ms.size() + 1 < impl_->core->sessions.capacity;
-                if (!admitted) {
-                    break;
-                }
                 impl_->core->sessions.created_at_ms.emplace(session.id, session.created_at_ms);
                 ++restored_count;
                 // Preserve the raw inputs used by the next persistence snapshot,
@@ -4655,7 +4666,8 @@ RuntimeService::start(std::shared_ptr<mirage::integration::DesktopEnvironmentBin
 
     {
         std::lock_guard lock(impl_->core->sessions.mutex);
-        impl_->core->primary_history = conversation::generate_id();
+        if (impl_->core->primary_history.empty())
+            impl_->core->primary_history = conversation::generate_id();
         impl_->core->sessions.created_at_ms.emplace(impl_->core->primary_history, wall_now_ms());
     }
 

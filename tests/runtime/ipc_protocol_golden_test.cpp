@@ -546,7 +546,8 @@ ipc::Request request_from_body(const mira::JsonValue &body) {
     if (op == "session.chat") {
         ipc::SessionChatRequest chat;
         chat.message_id = vector_string(body, "message_id");
-        chat.session_id = vector_string(body, "session_id");
+        if (body.find("session_id"))
+            chat.session_id = vector_string(body, "session_id");
         chat.text = vector_string(body, "text");
         if (body.find("access"))
             chat.access = vector_string(body, "access");

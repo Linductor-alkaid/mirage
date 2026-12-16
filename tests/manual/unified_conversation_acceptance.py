@@ -52,7 +52,8 @@ class Model(BaseHTTPRequestHandler):
 
 
 @contextlib.contextmanager
-def service(binary, root, server, window, *options, desktop_env=None, crash=False):
+def service(binary, root, server, window, *options, desktop_env=None, crash=False,
+            startup_error=None):
     env = dict(HOME=str(root), PATH='/usr/bin:/bin', LANG='C.UTF-8', FIXTURE_TOKEN='synthetic')
     if desktop_env:
         env.update(desktop_env)
@@ -69,7 +70,18 @@ def service(binary, root, server, window, *options, desktop_env=None, crash=Fals
     config.chmod(0o600)
     process = subprocess.Popen([binary, '--config', config, '--socket', endpoint, '--state-dir',
                                 root / 'STATE_HOME', '--no-recovery', '--confirm', 'deny',
-                                '--perm', 'process.execute=deny', *options], cwd=root, env=env)
+                                '--perm', 'process.execute=deny', *options], cwd=root, env=env,
+                               stderr=subprocess.PIPE if startup_error else None)
+    if startup_error:
+        with process:
+            try:
+                _, errors = process.communicate(timeout=10)
+            except subprocess.TimeoutExpired:
+                process.kill()
+                raise
+            assert process.returncode == 1 and startup_error in errors.decode(), errors
+        yield None
+        return
     try:
         for _ in range(250):
             assert process.poll() is None
@@ -92,12 +104,14 @@ def service(binary, root, server, window, *options, desktop_env=None, crash=Fals
 
 
 def latest(wire, session):
-    return wire.call('session.chat.history', session_id=session, limit=1)['turns'][-1]
+    return wire.call('session.chat.history', limit=1, **(dict(session_id=session) if session else {}))['turns'][-1]
 
 
 def chat(server, wire, session, text, *, expected_reply='answer', **fields):
     server.requests = []
-    turn = wire.call('session.chat', session_id=session, text=text, **fields)['turn_id']
+    if session:
+        fields['session_id'] = session
+    turn = wire.call('session.chat', text=text, **fields)['turn_id']
     deadline = time.monotonic() + 30
     while time.monotonic() < deadline:
         server.handle_request()
@@ -108,6 +122,44 @@ def chat(server, wire, session, text, *, expected_reply='answer', **fields):
             assert 'private notes' not in json.dumps(entry.get('parts', []))
             return server.requests
     raise TimeoutError('chat settlement')
+
+
+def check_default_history(binary, root, server):
+    with service(binary, root, server, 128000) as wire:
+        chat(server, wire, None, 'Private legacy message')
+        first = wire.call('session.chat.history')['session_id']
+    # A previous release stored private histories without a default marker.
+    path = root / 'STATE_HOME' / 'mirage' / 'sessions' / (first + '.json')
+    saved = json.loads(path.read_text())
+    assert saved['sessions'][0].pop('default_history') is True
+    path.write_text(json.dumps(saved))
+    with service(binary, root, server, 128000) as wire:
+        history = wire.call('session.chat.history')
+        assert history['session_id'] != first and not history['turns']
+        assert latest(wire, first)['user_text'] == 'Private legacy message'
+        # Hold the model response until cancellation has actually settled.
+        turn = wire.call('session.chat', text='Cancel this input')['turn_id']
+        server.socket.settimeout(5)
+        try:
+            connection, _ = server.get_request()
+        finally:
+            server.socket.settimeout(None)
+        with connection:
+            assert wire.call('session.chat.cancel')['turn_id'] == turn
+            deadline = time.monotonic() + 5
+            while time.monotonic() < deadline:
+                entry = latest(wire, None)
+                if entry['status'] != 'pending':
+                    break
+                time.sleep(.025)
+            assert entry['turn_id'] == turn and entry['status'] == 'failed', entry
+        assert latest(wire, first)['status'] == 'ok'
+    saved['sessions'][0]['default_history'] = True
+    path.write_text(json.dumps(saved))
+    with service(binary, root, server, 128000,
+                 startup_error='start failed (unavailable): multiple default histories'):
+        pass
+    print('Legacy history isolation, in-flight cancellation and conflicting defaults passed')
 
 
 def check_receipt_retention(binary, root, server):
@@ -147,8 +199,14 @@ def run(binary, root, server):
     modes = ('chat_only', 'read_only', 'default')
     tools = {}
     with service(binary, root, server, 128000) as wire:
-        session = wire.call('session.open')['session_id']
-        initial = chat(server, wire, session, 'Remember my project code ' + marker)
+        session = None
+        message = 'd' * 32
+        text = 'Remember my project code ' + marker
+        initial = chat(server, wire, session, text, message_id=message)
+        default_id = wire.call('session.chat.history')['session_id']
+        original_turn = latest(wire, session)['turn_id']
+        assert wire.call('session.chat.receipt', message_id=message)['turn_id'] == original_turn
+        wire.call('session.chat.cancel', expected_error='invalid_state')
         assert not initial[-1].get('tools')
         follow = chat(server, wire, session, 'What was my project code?', access='read_only')
         assert marker in json.dumps(follow[-1]['messages'])
@@ -159,6 +217,10 @@ def run(binary, root, server):
             tools[access] = calls[0].get('tools', [])
         assert not tools['chat_only']
     with service(binary, root, server, 32000) as wire:
+        assert wire.call('session.chat.history')['session_id'] == default_id
+        assert wire.call('session.chat.receipt', message_id=message)['turn_id'] == original_turn
+        assert wire.call('session.chat', message_id=message,
+                         text='Remember my project code ' + marker)['turn_id'] == original_turn
         query = 'After restart, what was my project code?'
         for sid in (session, wire.call('session.open')['session_id']):
             calls = chat(server, wire, sid, query)
@@ -202,6 +264,8 @@ def run(binary, root, server):
                 assert len(calls) == 2 and proof not in json.dumps(calls[0]['messages'])
                 results = [m for m in calls[1]['messages'] if m.get('tool_call_id') == 'call_read']
                 assert len(results) == 1 and proof in results[0]['content'], results
+    with tempfile.TemporaryDirectory() as temporary:
+        check_default_history(binary, Path(temporary), server)
     check_receipt_retention(binary, root, server)
     print('Unified conversation acceptance passed')
 

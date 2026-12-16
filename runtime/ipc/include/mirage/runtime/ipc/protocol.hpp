@@ -194,6 +194,8 @@ struct DeleteSessionRequest {
 /// Errors: `unavailable` (model layer not configured), `not_found` (unknown
 /// session), `invalid_state` (a turn is already in flight for this
 /// session), `invalid_argument` (message identity conflict).
+/// Empty session_id in chat, receipt, history and cancellation requests
+/// omits the wire field and uses the default product history (DEC-161).
 struct SessionChatRequest {
     std::string session_id;
     std::string text;

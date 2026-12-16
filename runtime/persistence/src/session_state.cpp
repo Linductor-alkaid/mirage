@@ -42,6 +42,8 @@ static std::string encode_session_state_with_trace_budget(const SessionState &st
         put(session_object, "id", JsonValue{session.id});
         put(session_object, "created_at_ms",
             JsonValue{static_cast<std::int64_t>(session.created_at_ms)});
+        if (session.default_history)
+            put(session_object, "default_history", JsonValue{true});
         if (session.context_usage_sequence)
             put(session_object, "context_usage_sequence",
                 JsonValue{static_cast<std::int64_t>(session.context_usage_sequence)});
@@ -173,13 +175,23 @@ SessionStateDecode decode_session_state(std::string_view body) {
     const auto *sessions = sessions_value->as_array();
     for (const JsonValue &session_value : *sessions) {
         if (!session_value.is_object() ||
-            has_unknown_member(session_value, {"id", "created_at_ms", "journal", "chat_turns",
-                                               "context_usage", "context_usage_sequence"})) {
-            result.error = "session entries must carry only 'id', 'created_at_ms', 'journal' "
-                           "'chat_turns', 'context_usage' and 'context_usage_sequence'";
+            has_unknown_member(session_value,
+                               {"id", "created_at_ms", "journal", "chat_turns", "context_usage",
+                                "context_usage_sequence", "default_history"})) {
+            result.error =
+                "session entries must carry only 'id', 'created_at_ms', 'journal' "
+                "'chat_turns', 'context_usage', 'context_usage_sequence' and 'default_history'";
             return result;
         }
         PersistedSession session;
+        if (const auto *field = member(session_value, "default_history")) {
+            const auto flag = field->as_boolean();
+            if (!flag) {
+                result.error = "invalid default_history flag";
+                return result;
+            }
+            session.default_history = *flag;
+        }
         if (const auto *field = member(session_value, "context_usage_sequence")) {
             const auto sequence = field->as_integer();
             if (!sequence || *sequence < 0) {
@@ -223,7 +235,7 @@ SessionStateDecode decode_session_state(std::string_view body) {
                 return result;
             }
         }
-        // The header pins the id form to the pinned session id (32 lowercase
+        // The header pins the id form to a product history id (32 lowercase
         // hex characters); anything else fails closed.
         constexpr std::string_view kHexDigits = "0123456789abcdef";
         if (session.id.size() != 32 ||

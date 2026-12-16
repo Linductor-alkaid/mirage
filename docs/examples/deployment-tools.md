@@ -88,14 +88,16 @@ config.model.deployment_tools = std::move(binding);
 
 ## 发送超时后查询回执
 
-客户端和服务须同步升级。每次主动发送生成一个新的 128 位 `message_id`，编码为 32 位小写十六进制。请在提交前保存该值。下面两帧使用同一消息 ID 和不同的帧 ID。第一帧发出后如果没有及时收到回执，在可用连接上发送第二帧即可。
+客户端和服务须同步升级。首次发送可直接调用 `session.chat`，无需先调用 `session.open`。发送、查询回执、读历史和取消都可省略 `session_id`。如果使用额外的产品历史来分开展示和授权，请在这四类操作中传入同一个历史 ID。Mira 自行分配执行会话和任务。
+
+每次主动发送生成一个新的 128 位 `message_id`，编码为 32 位小写十六进制。请在提交前保存该值。下面两帧使用同一消息 ID 和不同的帧 ID。第一帧发出后如果没有及时收到回执，在可用连接上发送第二帧即可。
 
 ```json
-{"v":1,"id":31,"op":"session.chat","session_id":"session-1","message_id":"1234567890abcdef1234567890abcdef","text":"查询服务状态","access":"read_only"}
+{"v":1,"id":31,"op":"session.chat","message_id":"1234567890abcdef1234567890abcdef","text":"查询服务状态","access":"read_only"}
 ```
 
 ```json
-{"v":1,"id":32,"op":"session.chat.receipt","session_id":"session-1","message_id":"1234567890abcdef1234567890abcdef"}
+{"v":1,"id":32,"op":"session.chat.receipt","message_id":"1234567890abcdef1234567890abcdef"}
 ```
 
 回执只表示服务曾接纳输入。用返回的 `turn_id` 在 `session.chat.history` 核对结果。同一会话保留最近 200 轮。在此范围内重投原请求将取回原回执，更改正文、权限、推理选项或替换目标会被拒绝。主动发送相同正文并使用新 ID 会启动新一轮。

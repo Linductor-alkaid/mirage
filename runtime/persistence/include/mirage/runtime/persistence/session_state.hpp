@@ -62,13 +62,14 @@ struct PersistedContextUsage {
 /// One persisted session: registry identity plus the conversation and
 /// dialog state the service rehydrates at start.
 struct PersistedSession {
-    std::string id; ///< pinned session id (32 lowercase hex characters)
+    std::string id; ///< product history id (32 lowercase hex characters)
     std::int64_t created_at_ms = 0;
     std::vector<PersistedJournalEntry> journal;
     std::vector<PersistedChatTurn> chat_turns;
     std::optional<PersistedContextUsage> context_usage = {};
     // Also advances when a successful request has no usage, or a turn is replaced.
     std::uint64_t context_usage_sequence = 0;
+    bool default_history = false;
 };
 
 /// An in-memory snapshot, also used by the legacy schema 1 codec.

@@ -1134,7 +1134,8 @@ std::string encode_request(std::uint64_t id, const Request &body) {
             } else if constexpr (std::is_same_v<T, SessionChatRequest>) {
                 put(object, "op", kOpSessionChat);
                 put(object, "message_id", value.message_id);
-                put(object, "session_id", value.session_id);
+                if (!value.session_id.empty())
+                    put(object, "session_id", value.session_id);
                 put(object, "text", value.text);
                 if (value.access != "chat_only")
                     put(object, "access", value.access);
@@ -1144,7 +1145,8 @@ std::string encode_request(std::uint64_t id, const Request &body) {
                     put(object, "replace_turn_id", value.replace_turn_id);
             } else if constexpr (std::is_same_v<T, ChatReceiptRequest>) {
                 put(object, "op", kOpChatReceipt);
-                put(object, "session_id", value.session_id);
+                if (!value.session_id.empty())
+                    put(object, "session_id", value.session_id);
                 put(object, "message_id", value.message_id);
             } else if constexpr (std::is_same_v<T, GetDesktopAuthorizationRequest>) {
                 put(object, "op", "desktop.authorization.get");
@@ -1176,10 +1178,12 @@ std::string encode_request(std::uint64_t id, const Request &body) {
                     put(object, "api_key", *value.api_key);
             } else if constexpr (std::is_same_v<T, CancelChatRequest>) {
                 put(object, "op", "session.chat.cancel");
-                put(object, "session_id", value.session_id);
+                if (!value.session_id.empty())
+                    put(object, "session_id", value.session_id);
             } else if constexpr (std::is_same_v<T, ChatHistoryRequest>) {
                 put(object, "op", kOpSessionChatHistory);
-                put(object, "session_id", value.session_id);
+                if (!value.session_id.empty())
+                    put(object, "session_id", value.session_id);
                 if (value.limit) {
                     put(object, "limit", static_cast<std::int64_t>(*value.limit));
                 }
@@ -1312,6 +1316,17 @@ RequestDecode decode_request(std::string_view payload) {
         return result;
     }
     result.id = static_cast<std::uint64_t>(*id);
+    std::string history_id;
+    if ((*op == kOpSessionChat || *op == kOpChatReceipt || *op == "session.chat.cancel" ||
+         *op == kOpSessionChatHistory) &&
+        member(object, "session_id")) {
+        const auto history = string_member(object, "session_id");
+        if (!history || history->empty()) {
+            result.error = "session_id must be a non-empty string when present";
+            return result;
+        }
+        history_id = *history;
+    }
     if (*op == kOpHello) {
         result.body = HelloRequest{};
     } else if (*op == kOpList) {
@@ -1492,13 +1507,7 @@ RequestDecode decode_request(std::string_view payload) {
         close.session_id = *session_id;
         result.body = std::move(close);
     } else if (*op == kOpSessionChat) {
-        SessionChatRequest chat{.session_id = {}, .text = {}, .message_id = {}};
-        const auto session_id = string_member(object, "session_id");
-        if (!session_id || session_id->empty()) {
-            result.error = "session.chat requires a non-empty 'session_id'";
-            return result;
-        }
-        chat.session_id = *session_id;
+        SessionChatRequest chat{.session_id = history_id, .text = {}, .message_id = {}};
         const auto text = string_member(object, "text");
         if (!text || text->empty()) {
             result.error = "session.chat requires a non-empty 'text'";
@@ -1541,13 +1550,12 @@ RequestDecode decode_request(std::string_view payload) {
         chat.message_id = *message;
         result.body = std::move(chat);
     } else if (*op == kOpChatReceipt) {
-        const auto session = string_member(object, "session_id");
         const auto message = string_member(object, "message_id");
-        if (!session || session->empty() || !message || !conversation::valid_message_id(*message)) {
-            result.error = "session.chat.receipt requires session_id and valid message_id";
+        if (!message || !conversation::valid_message_id(*message)) {
+            result.error = "session.chat.receipt requires valid message_id";
             return result;
         }
-        result.body = ChatReceiptRequest{*session, *message};
+        result.body = ChatReceiptRequest{history_id, *message};
     } else if (*op == "desktop.authorization.get") {
         result.body = GetDesktopAuthorizationRequest{};
     } else if (*op == "desktop.authorization.set") {
@@ -1625,20 +1633,10 @@ RequestDecode decode_request(std::string_view payload) {
         }
         result.body = std::move(request);
     } else if (*op == "session.chat.cancel") {
-        const auto session = string_member(object, "session_id");
-        if (!session || session->empty()) {
-            result.error = "cancel requires session_id";
-            return result;
-        }
-        result.body = CancelChatRequest{*session};
+        result.body = CancelChatRequest{history_id};
     } else if (*op == kOpSessionChatHistory) {
         ChatHistoryRequest history;
-        const auto session_id = string_member(object, "session_id");
-        if (!session_id || session_id->empty()) {
-            result.error = "session.chat.history requires a non-empty 'session_id'";
-            return result;
-        }
-        history.session_id = *session_id;
+        history.session_id = history_id;
         if (const auto limit = integer_member(object, "limit")) {
             if (*limit <= 0) {
                 result.error = "session.chat.history 'limit' must be positive";
