@@ -1035,6 +1035,13 @@ int main(int argc, char **argv) {
             MIRAGE_CHECK(snapshot.ok &&
                          std::get<ipc::DialogHistory>(snapshot.payload).turns.back().status ==
                              "pending");
+            const auto late_cancel = client.call(ipc::CancelChatRequest{session}, 2s);
+            MIRAGE_CHECK(!late_cancel.ok && late_cancel.error.code == "invalid_state");
+            const auto receipt =
+                client.call(ipc::ChatReceiptRequest{session, request.message_id}, 2s);
+            MIRAGE_CHECK(ack.ok && receipt.ok &&
+                         std::get<ipc::DialogTurnAccepted>(receipt.payload).turn_id ==
+                             std::get<ipc::DialogTurnAccepted>(ack.payload).turn_id);
             (void)gate->advance_to(2);
         }
         const auto result = wait_turn(client, session);

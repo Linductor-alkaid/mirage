@@ -177,6 +177,8 @@ struct DialogTurnRecord {
     // DEC-084 volatile display metadata, protected by the existing dialog owner.
     bool model_in_flight = false;
     std::string pet_tool_phase; // running desktop tool only; empty when no tool is executing
+    // Visible as pending until persistence finishes, but no longer cancellable.
+    bool saving_terminal = false;
     bool cancel_requested = false;
     bool was_cancelled = false;
     std::optional<ipc::ContextUsage> context_usage;

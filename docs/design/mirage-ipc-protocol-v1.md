@@ -88,7 +88,7 @@
 | `session.close` | `session_id`（string，非空，M5-06 落地，DEC-026 挂账②） | `{"session_id","state"}`（§6.4，state 为关闭后会话状态名） | `invalid_state`（主会话不可关闭）、`not_found`（未知会话）、`pinned_runtime`（透传） |
 | `session.chat.receipt` | `session_id`（可选）、`message_id` | 同下，仅查询 | `not_found`（查无保留的回执）、`unavailable`（无法核实回执） |
 | `session.chat` | `session_id`（可选 string，非空）、`message_id`（32 位小写十六进制）、`text`（string，非空）、`access`（可选，缺省 `chat_only`）、`reasoning`（可选） | `{"turn_id"}`（§6.7） | `unavailable`（模型层未配置）、`not_found`（未知会话）、`invalid_state`（该会话已有在途对话轮）、`invalid_argument`（参数无效） |
-| `session.chat.cancel` | `session_id`（可选 string，非空） | `{"turn_id"}`（已请求取消，§6.7） | `invalid_state`（无在途对话轮） |
+| `session.chat.cancel` | `session_id`（可选 string，非空） | `{"turn_id"}`（已请求取消，§6.7） | `invalid_state`（无可取消的对话轮） |
 | `session.chat.history` | `session_id`（可选 string，非空）、`limit`（可选正整数；M5-06 落地，DEC-027） | `{"session_id","turns":[...],"truncated"}`（§6.7） | `not_found`（未知会话） |
 | `policy.get` | 无（M5-07 落地，DEC-028） | `{"rules":{...},"read_roots":[...]}`（§6.8） | — |
 | `policy.set` | `rules`（object：全 DEC-010 能力 → allow/confirm/deny）、`read_roots`（可选 string 数组 ≤64 项；M5-07 落地，DEC-028） | `{"rules":{...},"read_roots":[...]}`（§6.8） | `invalid_argument`（能力缺失 / 能力或规则越词表 / 越界） |
@@ -443,7 +443,7 @@ owner 的嵌入仍兼容注册表投影。五秒预算覆盖权限、采集与�
 
 ### 6.7 对话面载荷（session.chat.* 载荷，M5-06，DEC-027）
 
-`session.chat`、`session.chat.receipt`、`session.chat.history` 和 `session.chat.cancel` 省略 `session_id` 时都使用默认产品历史。首次发送无需调用 `session.open`。显式传入时必须为非空字符串，空串、`null` 和其他类型均拒绝。取消请求针对所选历史的在途轮次，最终状态由事件或历史确认。
+`session.chat`、`session.chat.receipt`、`session.chat.history` 和 `session.chat.cancel` 省略 `session_id` 时都使用默认产品历史。首次发送无需调用 `session.open`。显式传入时必须为非空字符串，空串、`null` 和其他类型均拒绝。取消请求针对所选历史中排队或执行中的轮次，最终状态由事件或历史确认。保存终态期间，历史仍显示 `pending`，回执可查，迟到的取消请求返回 `invalid_state`。
 
 启用持久化后，非空默认历史带有 `default_history: true`。重启时恢复唯一标记的历史和保留的回执。没有标记时创建空白默认历史，旧历史仍按各自 ID 访问。存在多个标记时服务拒绝启动。重投必须使用原来的产品历史，回执范围随最近 200 轮的保留、替换和删除而变化。
 

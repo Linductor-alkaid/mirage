@@ -213,7 +213,7 @@ void settle_dialog_turn(const std::shared_ptr<detail::ServiceCore> &core,
         const auto found = core->dialogs.sessions.find(session_id);
         if (found == core->dialogs.sessions.end() || found->second.turns.empty())
             return;
-        const auto &record = found->second.turns.back();
+        auto &record = found->second.turns.back();
         if (record.turn_id != turn_id || record.status != "pending")
             return;
         terminal.timings = completion.timings.empty() ? record.timings : completion.timings;
@@ -237,6 +237,7 @@ void settle_dialog_turn(const std::shared_ptr<detail::ServiceCore> &core,
         terminal.sequence = record.sequence;
         terminal.submission = record.submission;
         terminal.cancel_requested = record.cancel_requested;
+        record.saving_terminal = true;
     }
     terminal.recorded_at_ms = wall_now_ms();
     terminal.event_trace = completion.event_trace;
@@ -1540,23 +1541,20 @@ struct RuntimeService::Impl {
             {
                 std::lock_guard lock(core->dialogs.mutex);
                 const auto it = core->dialogs.sessions.find(request->session_id);
-                if (it != core->dialogs.sessions.end())
-                    turn = it->second.in_flight_turn_id;
-            }
-            if (turn.empty()) {
-                fail(connection_id, correlation_id, "invalid_state", "no active turn");
-                return;
-            }
-            {
-                std::lock_guard lock(core->dialogs.mutex);
-                auto &log = core->dialogs.sessions.at(request->session_id);
-                for (auto &record : log.turns)
-                    if (record.turn_id == turn && record.status == "pending") {
+                if (it != core->dialogs.sessions.end() && !it->second.turns.empty()) {
+                    auto &record = it->second.turns.back();
+                    if (record.turn_id == it->second.in_flight_turn_id &&
+                        record.status == "pending" && !record.saving_terminal) {
+                        turn = record.turn_id;
                         record.cancel_requested = true;
                         record.model_in_flight = false;
-                        record.pet_text_feed
-                            .reset(); // release transient raw previews at settlement
+                        record.pet_text_feed.reset();
                     }
+                }
+            }
+            if (turn.empty()) {
+                fail(connection_id, correlation_id, "invalid_state", "no cancellable turn");
+                return;
             }
             const auto result = detail::cancel_dialog_driver(core, request->session_id, turn);
             refresh_pet_from_dialog();
