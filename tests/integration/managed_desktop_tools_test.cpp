@@ -10,6 +10,7 @@
 #include <mirage/integration/mira_environment_binding.hpp>
 #include <mirage/platform/linux/linux_desktop_environment.hpp>
 
+#include <kairo/comm.hpp>
 #include <kairo/executor.hpp>
 #include <mira/managed_conversation.hpp>
 
@@ -31,7 +32,11 @@ struct Trial {
     ToolId window_tool;
     Hash window_digest{};
     bool stable_identity = false;
-    bool read_allowed = true;
+    std::atomic_bool read_allowed{true};
+    bool due = false;
+    std::atomic_int follow_up_requests{0}, follow_ups{0};
+    kairo::comm::PhaseGate delivered{"managed-follow-up"};
+    OperationId follow_up_id{};
     bool refused_stale = false, refreshed = false;
     int input_grants = 0;
 };
@@ -50,11 +55,26 @@ class Reader final : public IModelProvider {
         const auto tool = [&](std::string_view name) {
             return std::ranges::find(request.tools, name, &ExposedToolSpec::wire_name);
         };
+        if (const auto deliver = tool("deliver_follow_up"); deliver != request.tools.end()) {
+            if (!trial_.due || trial_.read_allowed || request.tools.size() != 1)
+                throw std::runtime_error("unexpected permissions during follow-up");
+            if (++trial_.follow_up_requests == 1) {
+                ToolCallOutput call;
+                call.provider_call_id = ProviderToolCallId{"delivery-1"};
+                call.tool_id = deliver->tool_id;
+                call.provider_name = deliver->wire_name;
+                call.arguments = JsonValue{JsonValue::Object{{"message", "done"}}};
+                call.arguments_digest = digest_string(to_json_string(call.arguments));
+                response.value().output.clear();
+                response.value().output.emplace_back(std::move(call));
+            }
+            return response;
+        }
         const int round = ++trial_.requests;
         const int read_round = trial_.discovery ? 3 : 1;
         const int last_call = !trial_.discovery ? 2 : round > 6 ? 10 : 5;
-        const bool expect_read =
-            trial_.discovery ? round >= read_round && round <= read_round + 1 : trial_.read_allowed;
+        const bool expect_read = trial_.discovery ? round >= read_round && round <= read_round + 1
+                                                  : trial_.read_allowed.load();
         if ((tool("read") != request.tools.end()) != expect_read ||
             (tool("desktop.window.front") != request.tools.end()) !=
                 (trial_.discovery && ((round >= 5 && round <= 6) || round >= 10)) ||
@@ -115,10 +135,11 @@ class Reader final : public IModelProvider {
                 if (!trial_.saw_content)
                     throw std::runtime_error("missing read result before follow-up");
                 call.provider_name = "decide_follow_up";
-                call.arguments = JsonValue{JsonValue::Object{{"choice", "accept"},
-                                                             {"quote", "done"},
-                                                             {"after_seconds", 3600},
-                                                             {"interval_seconds", 0}}};
+                call.arguments =
+                    JsonValue{JsonValue::Object{{"choice", "accept"},
+                                                {"quote", "done"},
+                                                {"after_seconds", trial_.due ? 1 : 3600},
+                                                {"interval_seconds", 0}}};
             } else if (round == 1) {
                 call.provider_name = "discover_tools";
                 call.arguments = JsonValue{JsonValue::Object{{"query", "read"}}};
@@ -158,12 +179,13 @@ class Reader final : public IModelProvider {
     mirage::testing::ScriptedModelProvider reply_{"done"};
 };
 
-void exercise(kairo::Executor &executor, std::size_t slots) {
+void exercise(kairo::Executor &executor, std::size_t slots, bool due = false) {
     const bool discovery = slots <= 10;
     mirage::testing::TempDir workspace, state;
     std::ofstream(workspace.root() / "note.txt") << "marker-420\n";
     Trial trial;
     trial.discovery = discovery;
+    trial.due = due;
     namespace linux_backend = mirage::platform::linux_backend;
     auto environment = std::make_shared<linux_backend::LinuxDesktopEnvironment>(
         std::vector{workspace.root()}, linux_backend::X11Options{}, linux_backend::AtspiOptions{},
@@ -255,9 +277,20 @@ void exercise(kairo::Executor &executor, std::size_t slots) {
                        (discovery || tool.name == "read");
             }}};
     ConversationChannel channel{[](const auto &) { return true; },
-                                [&](const auto &, const auto &reply, const auto &) {
-                                    if (reply.text == "done")
+                                [&](const auto &route, const auto &reply, const auto &) {
+                                    if (route.principal.user_id != principal.user_id ||
+                                        route.channel != "desktop" ||
+                                        route.destination != "local" || reply.text != "done")
+                                        return ReplyDelivery::NotSent;
+                                    if (reply.kind == ConversationOutputKind::FollowUp) {
+                                        ++trial.follow_ups;
+                                        trial.follow_up_id = reply.delivery_id;
+                                        (void)trial.delivered.advance_to(1);
+                                    } else {
                                         ++trial.replies;
+                                        if (due)
+                                            trial.read_allowed = false;
+                                    }
                                     return ReplyDelivery::Delivered;
                                 }};
     auto opened = ManagedConversation::open(config, channel);
@@ -304,6 +337,18 @@ void exercise(kairo::Executor &executor, std::size_t slots) {
                      first.value().delegation &&
                      first.value().delegation->choice == DelegationChoice::Accept &&
                      first.value().delegation->obligation && !first.value().delegation->recurring);
+        if (due) {
+            MIRAGE_CHECK(trial.delivered.wait_for(1, std::chrono::seconds{10}));
+            const auto finished = opened.value()->close();
+            MIRAGE_CHECK(finished && finished.value().started == 1 &&
+                         finished.value().failures == 0);
+            MIRAGE_CHECK(first && !trial.follow_up_id.is_nil() &&
+                         trial.follow_up_id != first.value().delivery_id);
+            MIRAGE_CHECK(trial.follow_up_requests == 2 && trial.follow_ups == 1 &&
+                         trial.replies == 1);
+            MIRAGE_CHECK(trial.owners.size() == 1 && trial.reads == 1 && !trial.read_allowed);
+            return;
+        }
         trial.read_allowed = false;
         message.text = "Check available tools after revocation";
         const auto second = receive();
@@ -338,9 +383,10 @@ int main() {
     kairo::Executor executor;
     if (!executor.initialize(kairo::ExecutorConfig{}))
         return 1;
-    exercise(executor, 64); // Only read granted.
-    exercise(executor, 10); // Seven builtins + two controls + read.
-    exercise(executor, 4);  // Builtins are also discoverable.
+    exercise(executor, 64);       // Only read granted.
+    exercise(executor, 64, true); // Due follow-up after revoking read.
+    exercise(executor, 10);       // Seven builtins + two controls + read.
+    exercise(executor, 4);        // Builtins are also discoverable.
     (void)executor.shutdown(true);
     return mirage::testing::finish("managed_desktop_tools_test");
 }

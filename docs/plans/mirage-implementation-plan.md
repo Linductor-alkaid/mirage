@@ -14,6 +14,8 @@ native-release 与 DEB 交付完成；Release 120/120、真实推理与包校验
 
 ## 当前状态
 
+2026-12-16，[M15-29k15 至 k17](m15-supervised-rpa-experience.md) 已验证受管入口文件读取后的记忆、承诺与撤权后到期跟进。生产服务拒绝保存终态期间的迟到取消，保留历史和回执查询。
+
 2026-12-16，[M15-29k14](m15-supervised-rpa-experience.md) 已验证持久历史在工具回复发布前保存终态。保存未确认时保留回执并提示核实外部动作。
 
 2026-12-16，[M15-29k13](m15-supervised-rpa-experience.md) 已用 Mira 核对已授权历史中的消息回执、重投和冲突，复用服务的产品历史。
