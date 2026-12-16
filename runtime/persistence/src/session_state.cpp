@@ -97,6 +97,8 @@ static std::string encode_session_state_with_trace_budget(const SessionState &st
                 put(metadata, "replace_turn_id", JsonValue{turn.submission.replaces_turn_id});
                 put(turn_object, "submission", std::move(metadata));
             }
+            if (!turn.settlement_event_id.empty())
+                put(turn_object, "settlement_event_id", JsonValue{turn.settlement_event_id});
             put(turn_object, "status", JsonValue{turn.status});
             put(turn_object, "user_text", JsonValue{turn.user_text});
             if (turn.status == "ok") {
@@ -336,16 +338,17 @@ SessionStateDecode decode_session_state(std::string_view body) {
                                std::to_string(kMaxSessionStateTurnsPerSession) + " entries";
                 return result;
             }
-            std::unordered_set<std::string> message_ids;
+            std::unordered_set<std::string> message_ids, settlements;
             for (const JsonValue &entry : *turns) {
                 if (!entry.is_object() ||
-                    has_unknown_member(entry,
-                                       {"turn_id", "status", "user_text", "reply_text", "error",
-                                        "sequence", "recorded_at_ms", "parts", "process_sequence",
-                                        "timings", "event_trace", "submission"})) {
+                    has_unknown_member(entry, {"turn_id", "status", "user_text", "reply_text",
+                                               "error", "sequence", "recorded_at_ms", "parts",
+                                               "process_sequence", "timings", "event_trace",
+                                               "submission", "settlement_event_id"})) {
                     result.error = "chat turns must carry only 'turn_id', 'status', 'user_text', "
                                    "'reply_text', 'error', 'sequence', 'recorded_at_ms', 'parts' "
-                                   "'process_sequence', 'timings', 'event_trace' and 'submission'";
+                                   "'process_sequence', 'timings', 'event_trace', 'submission' and "
+                                   "'settlement_event_id'";
                     return result;
                 }
                 PersistedChatTurn turn;
@@ -370,7 +373,25 @@ SessionStateDecode decode_session_state(std::string_view body) {
                     }
                     turn.submission = {*id, *access, *reasoning, *replacement};
                 }
+                if (const auto *field = member(entry, "settlement_event_id")) {
+                    const auto *id = field->as_string();
+                    if (!id || !conversation::valid_message_id(*id) ||
+                        id->find_first_not_of('0') == std::string::npos ||
+                        !settlements.insert(*id).second) {
+                        result.error = "invalid or duplicate chat settlement";
+                        return result;
+                    }
+                    turn.settlement_event_id = *id;
+                }
                 if (const auto *field = member(entry, "event_trace")) {
+                    // Legacy diagnostic-only IDs are not authoritative journal references.
+                    if (const auto *source = member(*field, "settlement_event_id");
+                        source && !turn.settlement_event_id.empty() &&
+                        (!source->as_string() ||
+                         *source->as_string() != turn.settlement_event_id)) {
+                        result.error = "conflicting chat settlement";
+                        return result;
+                    }
                     const auto *trace_version = member(*field, "version");
                     const auto *events = member(*field, "events");
                     const auto *trace_session = member(*field, "session_id");

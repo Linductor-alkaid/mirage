@@ -32,6 +32,8 @@ struct DialogHistoryTurn {
     std::uint64_t sequence = 0;
     std::string user_text;
     std::optional<std::string> reply_text;
+    std::int64_t recorded_at_ms = 0;
+    std::string settlement_event_id{};
 };
 
 enum class DesktopAccess { Denied, ReadOnly, Full };

@@ -150,9 +150,9 @@ snapshot_dialog_history(const std::shared_ptr<detail::ServiceCore> &core,
     history.reserve(turns.size());
     for (const auto &turn : turns) {
         if (turn.status != "pending")
-            history.push_back(
-                {turn.sequence, turn.user_text,
-                 turn.status == "ok" ? std::optional{turn.reply_text} : std::nullopt});
+            history.push_back({turn.sequence, turn.user_text,
+                               turn.status == "ok" ? std::optional{turn.reply_text} : std::nullopt,
+                               turn.recorded_at_ms, turn.settlement_event_id});
     }
     return history;
 }
@@ -240,6 +240,7 @@ void settle_dialog_turn(const std::shared_ptr<detail::ServiceCore> &core,
         record.saving_terminal = true;
     }
     terminal.recorded_at_ms = wall_now_ms();
+    terminal.settlement_event_id = completion.settlement_event_id;
     terminal.event_trace = completion.event_trace;
     const auto saved = persist_session_state(core, {}, false, true, session_id, &terminal);
     if (!saved.ok) {
@@ -591,6 +592,7 @@ persistence::SaveResult persist_session_state(const std::shared_ptr<ServiceCore>
                     turn.reply_text = record.reply_text;
                     turn.parts = record.parts;
                     turn.timings = record.timings;
+                    turn.settlement_event_id = record.settlement_event_id;
                     turn.event_trace = record.event_trace;
                     turn.process_sequence = record.process_sequence;
                     turn.error = record.error;
@@ -4606,6 +4608,7 @@ RuntimeService::start(std::shared_ptr<mirage::integration::DesktopEnvironmentBin
                         record.reply_text = turn.reply_text;
                         record.parts = turn.parts;
                         record.timings = turn.timings;
+                        record.settlement_event_id = turn.settlement_event_id;
                         record.event_trace = turn.event_trace;
                         record.process_sequence = turn.process_sequence;
                         record.error = turn.error;

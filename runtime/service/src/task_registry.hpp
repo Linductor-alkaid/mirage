@@ -197,6 +197,7 @@ struct DialogTurnRecord {
     std::vector<conversation::Part> parts = {};
     std::uint64_t process_sequence = 0;
     conversation::Timings timings = {};
+    std::string settlement_event_id{}; // Survives optional diagnostic trimming.
     std::string event_trace;
 };
 

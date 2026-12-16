@@ -129,6 +129,7 @@ def exercise(binary, root, endpoint, marker, *signing_tools):
                     record = wire.call('workflow.learning.experience', turn_id=original['turn_id'])['agent_experience']
                     assert record['turn_id'] == record['task_id'] == original['turn_id'] != message_id, record
                     assert record['outcome'] == 'completed' and record['tool_calls'] == 1, record
+                    assert journal_source(root, owner, original['turn_id']) == record['settlement_event_id']
                     results = [m for m in calls[-1]['messages'] if m.get('tool_call_id') == 'call_remote_read']
                     assert len(calls) == 2 and len(results) == 1, results
                     assert json.loads(results[0]['content']) == {'status': 'ok', 'result': {'remote': True}}, results
@@ -137,6 +138,13 @@ def exercise(binary, root, endpoint, marker, *signing_tools):
             write(endpoint=endpoint + route)
             check_inflight(binary, root, model, marker, ('--mcp-config', path), crash)
             marker.unlink()
+
+
+def journal_source(root, session, turn):
+    path = root / 'STATE_HOME' / 'mirage' / 'sessions' / (session + '.json')
+    entries = json.loads(path.read_text())['sessions'][0]['chat_turns']
+    record, = [entry for entry in entries if entry['turn_id'] == turn]
+    return record.get('settlement_event_id')
 
 
 def check_retry(wire, receipt, submission, turn):
@@ -162,6 +170,8 @@ def check_inflight(binary, root, model, marker, options, crash, *, default_histo
             model.handle_request()
         pending = latest(wire, sid)
         assert marker.exists() and pending['status'] == 'pending' and pending['turn_id'] == turn
+        history = sid or wire.call('session.chat.history', limit=1)['session_id']
+        assert journal_source(root, history, turn) is None
         check_retry(wire, receipt, submission, turn)
         assert latest(wire, sid)['sequence'] == pending['sequence']
         # Leave while the fixture holds the call. Normal shutdown must cancel it.
@@ -170,11 +180,14 @@ def check_inflight(binary, root, model, marker, options, crash, *, default_histo
         interrupted = latest(wire, sid)
         assert interrupted['turn_id'] == turn and interrupted['status'] == 'failed', interrupted
         assert interrupted['user_text'] == submission['text']
+        source = journal_source(root, history, turn)
         if crash:
+            assert source is None
             assert 'verify' in interrupted['error'] and not interrupted.get('parts'), interrupted
         else:
             record = wire.call('workflow.learning.experience', turn_id=turn)['agent_experience']
             assert record['outcome'] == 'cancelled', record
+            assert source == record['settlement_event_id']
             assert record['turn_id'] == record['task_id'] == turn != receipt['message_id'], record
         check_retry(wire, receipt, submission, turn)
         assert latest(wire, sid) == interrupted and interrupted['sequence'] == pending['sequence']

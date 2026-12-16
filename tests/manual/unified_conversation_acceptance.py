@@ -138,7 +138,16 @@ def check_saved_tool_reply(binary, root, server):
         server.tool_sequence = [('read', dict(path='note.txt'))]
         calls = chat(server, wire, None, **submission)
         assert len(calls) == 2 and proof in json.dumps(calls[-1]['messages'])
-    # Kill immediately after observing the settled reply. Restart without tools.
+    # The service has already been killed. Check durable evidence, then age
+    # the record in the private fixture to exercise production time rendering.
+    path, = (root / 'STATE_HOME' / 'mirage' / 'sessions').glob('*.json')
+    saved = json.loads(path.read_text())
+    prior, = saved['sessions'][0]['chat_turns']
+    source = prior['settlement_event_id']
+    assert source and source == prior['event_trace']['settlement_event_id']
+    assert prior['recorded_at_ms'] > 0
+    prior['recorded_at_ms'] = 1700000000000
+    path.write_text(json.dumps(saved))
     with service(binary, root, server, 128000) as wire:
         entry = latest(wire, None)
         assert entry['status'] == 'ok' and entry['reply_text'] == 'answer', entry
@@ -150,7 +159,10 @@ def check_saved_tool_reply(binary, root, server):
             assert len(calls) == 1 and not calls[0].get('tools')
             messages = json.dumps(calls[0]['messages'], ensure_ascii=False)
             assert (marker in messages) == (session is None)
-            assert proof not in messages and filler not in messages
+            assert messages.count('[2023-11-14 22:10]') == int(session is None)
+            assert proof not in messages and filler not in messages and source not in messages
+    restored = json.loads(path.read_text())['sessions'][0]['chat_turns'][0]
+    assert restored['settlement_event_id'] == source and restored['recorded_at_ms'] == 1700000000000
     print('Tool reply survived abrupt exit, retry and scoped recall without tools')
 
 
@@ -217,18 +229,32 @@ def check_receipt_retention(binary, root, server, *, use_default=False):
             assert len(calls) == 1
             if number in (1, 2, 201):
                 turns[number] = latest(wire, sid)['turn_id']
+            if number == 4:
+                history_id = sid or wire.call('session.chat.history', limit=1)['session_id']
+                path = root / 'STATE_HOME' / 'mirage' / 'sessions' / (history_id + '.json')
+                prior = json.loads(path.read_text())['sessions'][0]['chat_turns'][-1]
+                source = prior['settlement_event_id']
+                assert source and source == prior['event_trace']['settlement_event_id']
             if number == 200:
                 receipt(wire, 1)
         receipt(wire, 1, 'not_found')
         receipt(wire, 2)
         receipt(wire, 201)
+    def check_trimmed():
+        records = json.loads(path.read_text())['sessions'][0]['chat_turns']
+        record, = [r for r in records if r['turn_id'] == prior['turn_id']]
+        assert 'event_trace' not in record and record['settlement_event_id'] == source
+        assert record['recorded_at_ms'] == prior['recorded_at_ms'] > 0
+
+    check_trimmed()
     with service(binary, root, server, 128000) as wire:
         receipt(wire, 1, 'not_found')
         receipt(wire, 2)
         receipt(wire, 201)
         history = chat(server, wire, sid, '再查火星任务')[-1]['messages']
         rendered = json.dumps(history, ensure_ascii=False)
-        assert 'retained-marker' in rendered
+        check_trimmed()
+        assert 'retained-marker' in rendered and source not in rendered
         assert 'evicted-marker' not in rendered and 'unrelated-marker' not in rendered
         history_id = sid or wire.call('session.chat.history', limit=1)['session_id']
         assert wire.call('session.delete', session_id=history_id)['deleted']

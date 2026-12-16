@@ -92,6 +92,12 @@ text_only OCR 使用独立 preview/metadata，既不生成 PNG，也不删除已
 `MiragePerceptionConsumed`；请求行的 `included` 表示实际模型输入含此批次，
 消费行在 provider 完成响应后写入，`acknowledged_cursor` 给出确认后的水位。
 
+按 [DEC-161](../decisions/DEC-161-host-tool-catalog.md)，`chat_turns[]` 的可选
+`settlement_event_id` 和 `recorded_at_ms` 随问答保留，即使 `event_trace` 被裁剪。
+同一历史的非空结算 ID 不得重复，与诊断同时出现时须一致。旧记录缺少此字段时
+不从诊断补写。回退旧版严格读取器前需保留升级前的历史备份。
+
+
 [DEC-155](../decisions/DEC-155-perception-progress-under-load.md) 将日志前缀
 淘汰与来源缺口标记分开。只要来源和缺口代际匹配，已收到的游标可在淘汰后确认，
 若 `oldest` 越过确认水位，下一次仍报告缺口。消费行的 `acknowledgement`

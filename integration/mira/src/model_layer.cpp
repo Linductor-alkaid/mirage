@@ -1773,8 +1773,21 @@ DialogCompletion ModelLayer::complete_turn(
     }
     std::vector<mira::SettledConversationTurn> journal;
     journal.reserve(settled_history.size());
-    for (const auto &entry : settled_history)
-        journal.push_back({entry.sequence, entry.user_text, entry.reply_text});
+    for (const auto &entry : settled_history) {
+        const auto event = mira::EventId::parse(entry.settlement_event_id);
+        constexpr auto max_ms = std::chrono::duration_cast<std::chrono::milliseconds>(
+                                    mira::WallTimePoint::max().time_since_epoch())
+                                    .count();
+        if ((!entry.settlement_event_id.empty() && (!event || event->is_nil())) ||
+            entry.recorded_at_ms < 0 || entry.recorded_at_ms > max_ms) {
+            completion.failed = true;
+            completion.error = "invalid recorded conversation source";
+            return finish();
+        }
+        journal.push_back({entry.sequence, entry.user_text, entry.reply_text,
+                           mira::WallTimePoint{std::chrono::milliseconds{entry.recorded_at_ms}},
+                           event.value_or(mira::EventId{})});
+    }
     turn.settled_history = journal;
     auto result = mira::ManagedConversation::execute_turn(*impl_->gateway, std::move(turn),
                                                           user_text, turn_context);

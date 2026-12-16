@@ -48,7 +48,8 @@ struct PersistedChatTurn {
     std::uint64_t process_sequence = 0;
     conversation::Timings timings = {};
     conversation::Submission submission = {};
-    std::string event_trace; ///< Optional local model/perception metadata envelope.
+    std::string settlement_event_id{}; // Survives optional diagnostic trimming.
+    std::string event_trace;           ///< Optional local model/perception metadata envelope.
 };
 
 /// DEC-036: provider-reported input usage of the session's last successful request.
