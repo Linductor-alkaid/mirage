@@ -640,6 +640,9 @@ void scenario_workflow_learning_configuration() {
         const auto *status = std::get_if<ipc::WorkflowLearningStatus>(&reply.payload);
         MIRAGE_CHECK(reply.ok && status && !status->enabled && status->file_bytes == 0 &&
                      status->limit_bytes == 0);
+        const auto forget =
+            client.call(ipc::ForgetUserMemoryRequest{std::string(32, 'f'), true}, kCallBudget);
+        MIRAGE_CHECK(!forget.ok && forget.error.code == "unavailable");
         MIRAGE_CHECK(!std::filesystem::exists(config.workflow_learning_directory));
         disabled.request_shutdown();
         MIRAGE_CHECK(disabled.run().clean);

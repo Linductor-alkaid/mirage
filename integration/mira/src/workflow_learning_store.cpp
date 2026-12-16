@@ -4,6 +4,7 @@
 #include <mira/memory_consolidation.hpp>
 #include <mira/model_gateway.hpp>
 #include <mirage/integration/workflow_learning_store.hpp>
+#include <mutex>
 
 namespace mirage::integration {
 namespace {
@@ -76,6 +77,8 @@ class WorkflowLearningStore::Impl final {
     std::shared_ptr<const LocalAgentIdentity> identity;
     std::optional<mira::MemoryScope> tasks;
     std::shared_ptr<mira::SqliteMemoryStore> store;
+    std::mutex preference_mutex;
+    std::weak_ptr<LearningView> readers;
 };
 WorkflowLearningStore::WorkflowLearningStore(std::shared_ptr<Impl> impl) : impl_(std::move(impl)) {}
 WorkflowLearningStore::~WorkflowLearningStore() {
@@ -325,6 +328,21 @@ WorkflowLearningStore::tool_experience(const std::string &session_id, const std:
     return mira::ConversationToolExperience{outcome, static_cast<std::uint64_t>(count)};
 }
 
+mira::Result<mira::MemoryScopeErasureReceipt>
+WorkflowLearningStore::forget_user_memory(mira::OperationId operation) {
+    if (!impl_->store || !impl_->identity)
+        return closed();
+    const std::lock_guard lock(impl_->preference_mutex);
+    if (!impl_->readers.expired()) {
+        auto error = closed();
+        error.code = mira::ErrorCode::InvalidState;
+        error.safe_message = "a conversation still holds user memory";
+        return error;
+    }
+    return impl_->store->erase_scope(
+        {operation, mira::memory_user_scope(impl_->identity->principal)});
+}
+
 mira::Result<std::unique_ptr<mira::MemoryAgentService>>
 WorkflowLearningStore::recall_preferences(kairo::Executor &executor,
                                           const mira::ManagedTurnExecution &turn,
@@ -337,9 +355,19 @@ WorkflowLearningStore::recall_preferences(kairo::Executor &executor,
     config.recall_groups = {
         {{mira::MemoryKind::Preference}, config.max_records, config.max_result_bytes, true}};
     const auto scope = mira::memory_user_scope(impl_->identity->principal);
-    auto service = std::make_unique<mira::MemoryAgentService>(
-        executor, std::make_shared<LearningView>(impl_->store, scope), turn.events, turn.runtime,
-        mira::MemoryAgentProcessor{}, config);
+    // All overlapping read services share one lease until their last snapshot is released.
+    std::shared_ptr<LearningView> reader;
+    {
+        const std::lock_guard lock(impl_->preference_mutex);
+        reader = impl_->readers.lock();
+        if (!reader) {
+            reader = std::make_shared<LearningView>(impl_->store, scope);
+            impl_->readers = reader;
+        }
+    }
+    auto service = std::make_unique<mira::MemoryAgentService>(executor, std::move(reader),
+                                                              turn.events, turn.runtime,
+                                                              mira::MemoryAgentProcessor{}, config);
     if (auto ready = service->initialize(); !ready)
         return ready.error();
     mira::MemoryWorkBinding binding;

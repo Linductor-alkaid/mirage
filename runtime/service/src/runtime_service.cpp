@@ -1646,6 +1646,31 @@ struct RuntimeService::Impl {
                 fail(connection_id, correlation_id, result.error.code, result.error.message);
             return;
         }
+        if (const auto *request = std::get_if<ipc::ForgetUserMemoryRequest>(&decoded.body)) {
+            const auto operation = mira::OperationId::parse(request->operation_id);
+            if (!request->confirm || !operation || operation->is_nil()) {
+                fail(connection_id, correlation_id, "invalid_argument",
+                     "invalid erasure confirmation");
+                return;
+            }
+            if (!core->session_state_store || !core->workflow_learning) {
+                fail(connection_id, correlation_id, "unavailable",
+                     "persistent user memory disabled");
+                return;
+            }
+            const auto erased = core->workflow_learning->forget_user_memory(*operation);
+            if (!erased || erased.value().erasure.status != mira::ErasureStatus::Complete) {
+                const bool busy = !erased && erased.error().code == mira::ErrorCode::InvalidState;
+                fail(connection_id, correlation_id, busy ? "invalid_state" : "unavailable",
+                     busy ? "user memory is in use"
+                          : "erasure unconfirmed; retry the same operation");
+                return;
+            }
+            respond(
+                connection_id, correlation_id,
+                ipc::UserMemoryForgotten{request->operation_id, erased.value().idempotent_replay});
+            return;
+        }
         if (const auto *request = std::get_if<ipc::WorkflowLearningStatusRequest>(&decoded.body)) {
             ipc::WorkflowLearningStatus status;
             if (core->workflow_learning) {

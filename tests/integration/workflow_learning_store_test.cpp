@@ -268,6 +268,7 @@ void preferences(const std::filesystem::path &state, const std::string &profile,
     for (bool confirmed : {false, true}) {
         const auto id = *mira::MemoryId::parse(std::string(32, confirmed ? 'c' : 'd'));
         if (seed) {
+            MIRAGE_CHECK(!take(store->get(id, scope)));
             mira::MemoryMutation write;
             write.id = mira::MutationId::generate();
             write.scope = scope;

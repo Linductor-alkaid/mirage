@@ -151,6 +151,7 @@ def check_output_scope(binary, root, server):
 
 def check_saved_tool_reply(binary, root, server, fixture=None):
     approved, pending = 'approved-juniper-801', 'unconfirmed-willow-802'
+    forget = dict(operation_id='f' * 32, confirm=True)
     if fixture:
         with service(binary, root, server, 128000):
             pass
@@ -167,7 +168,12 @@ def check_saved_tool_reply(binary, root, server, fixture=None):
     submission = dict(text=text, access='read_only', message_id='6' * 32)
     with service(binary, root, server, 128000, '--enable-basic-tools', '--workspace', workspace,
                  '--read-root', workspace, '--perm', 'filesystem.read=allow', crash=True) as wire:
-        server.tool_sequence = [('read', dict(path='note.txt'))]
+        def read_while_active(body):
+            if fixture:
+                assert approved in json.dumps(body)
+                wire.call('memory.user.forget', expected_error='invalid_state', **forget)
+            return dict(path='note.txt')
+        server.tool_sequence = [('read', read_while_active)]
         calls = chat(server, wire, None, **submission)
         assert len(calls) == 2 and proof in json.dumps(calls[-1]['messages'])
         if fixture:
@@ -244,6 +250,33 @@ def check_saved_tool_reply(binary, root, server, fixture=None):
             assert approved in json.dumps(calls) and pending not in json.dumps(calls)
     if fixture:
         subprocess.run([fixture, '--verify', state, profile_id], check=True)
+        with service(binary, root, server, 128000, crash=True) as wire:
+            receipt = wire.call('memory.user.forget', **forget)
+            assert receipt['forgotten_user_memory'] == forget['operation_id'] and not receipt['replayed']
+            assert approved not in json.dumps(receipt) and original not in json.dumps(receipt)
+        with service(binary, root, server, 128000) as wire:
+            messages = json.dumps(chat(server, wire, None, '星河计划的编号是什么？')[-1]['messages'])
+            assert approved not in messages and pending not in messages
+            assert marker in messages
+            record = wire.call('workflow.learning.experience', turn_id=prior['turn_id'])['agent_experience']
+            assert record['tool_calls'] == 1
+            assert wire.call('memory.user.forget', **forget)['replayed']
+        with service(binary, root, server, 128000, '--enable-basic-tools', '--workspace', workspace,
+                     '--read-root', workspace, '--perm', 'filesystem.read=allow') as wire:
+            server.tool_sequence = [('read', dict(path='note.txt'))]
+            calls = chat(server, wire, None, 'Read the note again', access='read_only')
+            assert len(calls) == 2 and proof in json.dumps(calls[-1]['messages'])
+            assert approved not in json.dumps(calls) and pending not in json.dumps(calls)
+        # Both rows must now be physically absent. Seed the same IDs as a new generation.
+        subprocess.run([fixture, '--seed', state, profile_id], check=True)
+        profile.write_text('1' * 32)
+        with service(binary, root, server, 128000) as wire:
+            wire.call('memory.user.forget', expected_error='unavailable', **forget)
+        profile.write_text(original)
+        with service(binary, root, server, 128000) as wire:
+            assert wire.call('memory.user.forget', **forget)['replayed']
+            calls = chat(server, wire, None, 'Check new memory')
+            assert approved in json.dumps(calls) and pending not in json.dumps(calls)
     print('Tool reply survived abrupt exit, retry, scoped recall and local profile isolation')
 
 

@@ -1195,6 +1195,14 @@ catalog_entry_present，表示该候选 ID 当前存在于目录，包括已发�
 经验缺失或过期返回 not_found，学习关闭或存储不可用返回 unavailable。CLI 为
 `mirage workflow learning TURN_ID [--socket PATH]`。无参数容量查询保持原有线格式。
 
+## 清除当前档案的用户记忆（DEC-161 / M15-29k32）
+
+`memory.user.forget` 仅通过同一操作系统用户的本地 IPC 提供。请求仅接受信封字段 `v`、`id`、`op` 和两个必填字段 `operation_id`、`confirm`。操作 ID 为 32 位小写十六进制的非零随机值，确认值必须为布尔 `true`。服务从当前持久档案确定主体，拒绝指定历史、主体或范围。模型工具没有此权限。
+
+成功响应包含 `forgotten_user_memory`（原操作 ID）和布尔 `replayed`。清除覆盖当前档案的整个 User 范围，包括已确认和未确认的偏好。保留聊天历史、Agent 工具经验、Workflow 经验和独立的 SocialObject 范围。已发送给模型的内容无法撤回。
+
+仍有轮次持有偏好快照时返回 `invalid_state`。持久状态或学习库关闭、其他档案复用操作 ID、存储无法确认完成时返回 `unavailable`。在原档案下等待轮次结束或恢复存储后，沿用原操作 ID 重试。完成回执可跨重启重放，重放不会删除之后写入的数据。参见[请求与响应示例](../examples/deployment-tools.md)。
+
 ## Workflow 显式恢复（DEC-148 / M15-19）
 
 四个加法请求为 `workflow.recovery.start`、`workflow.recovery.status`、

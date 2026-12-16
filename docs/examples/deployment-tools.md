@@ -163,3 +163,19 @@ ctest --test-dir build/debug -R '^(deployment_tools_test|mcp_service_acceptance|
 有 OpenSSL 3 或更高版本命令行工具以及 `mira_mcp_digest` 构建目标时，`mcp_offline_approval` 还会生成临时 Ed25519 密钥，签署离线摘要并复跑同一组服务进程测试。私钥仅经管道传递，不写入文件或命令行。
 
 `mcp_launcher_acceptance` 使用带空格的路径，在 Linux 上分别启动后台服务和无托盘产品入口，检查实际远端调用和会话关闭。在具备 Xvfb、D-Bus 和托盘测试依赖的环境，可再执行 `python3 -B tests/manual/mcp_launcher_acceptance.py build/debug/apps/mirage --tray` 验证真实托盘与远端工具共同装配。此测试关闭前端窗口。
+
+## 清除当前档案的用户记忆
+
+同一操作系统用户可通过本地 IPC 发起此操作。当前仅提供协议入口，未添加命令行、界面或模型工具。确认前请核对当前档案。操作会清除整个 User 范围，包括已确认和未确认的偏好。聊天原文、Agent 工具经验、Workflow 和独立的 SocialObject 范围仍然保留。已经发给模型的内容无法撤回。
+
+每次新操作请生成并保存一个随机非零的 32 位小写十六进制 `operation_id`。下面使用固定值演示首次请求和成功回执。
+
+```json
+{"v":1,"id":33,"op":"memory.user.forget","operation_id":"33333333333333333333333333333333","confirm":true}
+```
+
+```json
+{"v":1,"id":33,"ok":true,"forgotten_user_memory":"33333333333333333333333333333333","replayed":false}
+```
+
+收到 `invalid_state` 时，请等待持有偏好快照的轮次结束。收到 `unavailable` 时，请核对原档案和持久状态、学习库是否可用。连接中断或结果未知时，始终在原档案复用同一个操作 ID。`replayed` 为真表示复用已完成的回执。自动换 ID 会发起另一次清除，可能误删新记录。

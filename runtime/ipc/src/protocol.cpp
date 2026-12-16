@@ -924,6 +924,9 @@ mira::JsonValue encode_payload(const ResponsePayload &payload) {
                 if (!value.attempt_id.empty())
                     put(recovery, "attempt_id", value.attempt_id);
                 put(object, "recovery", std::move(recovery));
+            } else if constexpr (std::is_same_v<T, UserMemoryForgotten>) {
+                put(object, "forgotten_user_memory", value.operation_id);
+                put(object, "replayed", value.replayed);
             } else if constexpr (std::is_same_v<T, WorkflowLearningStatus>) {
                 auto learning = make_object();
                 put(learning, "enabled", value.enabled);
@@ -1232,6 +1235,10 @@ std::string encode_request(std::uint64_t id, const Request &body) {
             } else if constexpr (std::is_same_v<T, WorkflowRecoveryRequest>) {
                 put(object, "op", "workflow.recovery." + value.action);
                 put(object, "run_id", value.run_id);
+            } else if constexpr (std::is_same_v<T, ForgetUserMemoryRequest>) {
+                put(object, "op", "memory.user.forget");
+                put(object, "operation_id", value.operation_id);
+                put(object, "confirm", value.confirm);
             } else if constexpr (std::is_same_v<T, WorkflowLearningStatusRequest>) {
                 if (value.experience_turn_id.empty()) {
                     put(object, "op", "workflow.learning.status");
@@ -1768,6 +1775,16 @@ RequestDecode decode_request(std::string_view payload) {
             return result;
         }
         result.body = WorkflowRecoveryRequest{*run_id, op->substr(18)};
+    } else if (*op == "memory.user.forget") {
+        const auto operation = string_member(object, "operation_id");
+        const auto *confirm = member(object, "confirm");
+        if (!operation || !workflow_experience_hex(*operation, 32, true) || !confirm ||
+            !confirm->as_boolean().value_or(false) || object.as_object()->size() != 5) {
+            result.error =
+                "memory.user.forget requires only an operation_id and explicit confirmation";
+            return result;
+        }
+        result.body = ForgetUserMemoryRequest{*operation, true};
     } else if (*op == "workflow.learning.status") {
         result.body = WorkflowLearningStatusRequest{};
     } else if (*op == "workflow.learning.experience") {
@@ -2785,6 +2802,15 @@ ResponseDecode decode_response(std::string_view payload) {
                                                   *lesson,
                                                   *lesson_digest,
                                                   attempt ? *attempt : std::string{}};
+    } else if (const auto *forgotten = member(object, "forgotten_user_memory")) {
+        const auto *op = forgotten->as_string();
+        const auto *flag = member(object, "replayed");
+        const auto replayed = flag ? flag->as_boolean() : std::nullopt;
+        if (!op || !workflow_experience_hex(*op, 32, true) || !replayed) {
+            result.error = "invalid user memory erasure receipt";
+            return result;
+        }
+        response.payload = UserMemoryForgotten{*op, *replayed};
     } else if (const auto *learning = member(object, "learning"); learning != nullptr) {
         const auto *flag = member(*learning, "enabled");
         const auto enabled = flag ? flag->as_boolean() : std::nullopt;

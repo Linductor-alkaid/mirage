@@ -360,6 +360,12 @@ struct WorkflowCancelRunRequest {
     std::string run_id;
 };
 
+/// Explicit same-user control. The service resolves the profile and exact scope.
+struct ForgetUserMemoryRequest {
+    std::string operation_id;
+    bool confirm = false;
+};
+
 /// DEC-147: read-only product learning capacity; does not open a disabled store.
 struct WorkflowLearningStatusRequest {
     std::string experience_turn_id = {}; // Empty requests capacity only.
@@ -431,7 +437,7 @@ using Request = std::variant<
     WorkflowRecoveryRequest, CompileWorkflowExperienceRequest, ImportWorkflowExperienceRequest,
     DesktopObserveRequest, GetPolicyRequest, SetPolicyRequest, GetModelRequest, SetModelRequest,
     ListModelsRequest, CancelChatRequest, GetVisionRequest, SetVisionRequest,
-    GetDesktopAuthorizationRequest, SetDesktopAuthorizationRequest>;
+    GetDesktopAuthorizationRequest, SetDesktopAuthorizationRequest, ForgetUserMemoryRequest>;
 
 // ---------------------------------------------------------------------------
 // Responses
@@ -811,6 +817,11 @@ struct WorkflowDefinitionView {
     std::string definition_json;
 };
 
+struct UserMemoryForgotten {
+    std::string operation_id;
+    bool replayed = false;
+};
+
 /// DEC-147 capacity, or DEC-156 capacity plus one explicitly requested metadata record.
 struct WorkflowLearningStatus {
     bool enabled = false;
@@ -942,7 +953,7 @@ using ResponsePayload =
                  WorkflowRunStarted, WorkflowRunCancelled, WorkflowDefinitionView,
                  WorkflowExperienceDraft, WorkflowLearningStatus, WorkflowRecoveryStatus,
                  ObservationView, PolicyView, ModelConfiguration, ModelList, VisionConfiguration,
-                 DesktopAuthorizationConfiguration>;
+                 DesktopAuthorizationConfiguration, UserMemoryForgotten>;
 
 /// Stable error surface (DEC-007 item 4). `code` is from the mirage.ipc
 /// domain ("protocol_error", "unsupported", "invalid_argument", "not_found",
