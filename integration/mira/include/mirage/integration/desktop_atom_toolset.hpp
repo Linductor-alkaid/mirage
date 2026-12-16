@@ -19,6 +19,8 @@ namespace mirage::integration {
 /// disclosure. Recheck current permissions for every probe, including results.
 struct DeploymentTools final {
     std::shared_ptr<const mira::ToolCatalog> catalog;
+    // Each turn pins the initially visible names. Recheck disclosure, arguments and
+    // results live. Newly visible names require a fresh turn and alias check.
     std::function<bool(std::string_view session, std::string_view module,
                        const mira::ModuleToolSpec &, const mira::JsonValue *)>
         authorize;

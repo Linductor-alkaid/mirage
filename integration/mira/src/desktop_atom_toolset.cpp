@@ -1784,13 +1784,18 @@ std::shared_ptr<mira::BuiltinToolRegistry> DesktopAtomToolset::harness_view(
         throw std::runtime_error("invalid deployment tools");
     if (!catalog && !deployment)
         return std::make_shared<mira::BuiltinToolRegistry>();
+    // Fill once before publishing the view. Later grants must not introduce a
+    // tool that skipped the alias check, even if a caller already knows its ID.
+    using CheckedNames = std::optional<std::set<std::string>>;
+    auto checked = deployment ? std::make_shared<CheckedNames>() : nullptr;
     auto view = mira::ManagedConversation::project_tools(
         catalog, deployment, {},
-        [full_access, deployment, grant = std::move(grant)](std::string_view module,
-                                                            const mira::ModuleToolSpec &member,
-                                                            const mira::JsonValue *arguments) {
+        [full_access, deployment, checked,
+         grant = std::move(grant)](std::string_view module, const mira::ModuleToolSpec &member,
+                                   const mira::JsonValue *arguments) {
             if (deployment && deployment->contains(member.name)) {
-                return deployment_member(module, member, full_access) &&
+                return (!*checked || (*checked)->contains(member.name)) &&
+                       deployment_member(module, member, full_access) &&
                        grant(module, member, arguments);
             }
             if (module != "mirage.basic" && module != "mirage.desktop")
@@ -1820,10 +1825,14 @@ std::shared_ptr<mira::BuiltinToolRegistry> DesktopAtomToolset::harness_view(
     if (deployment) {
         // Per-request validation cannot see collisions on different discovery pages.
         std::set<std::string> aliases;
-        for (const auto &tool : view.value()->exposed_tools()) {
+        const auto visible = view.value()->exposed_tools();
+        auto &approved = checked->emplace();
+        for (const auto &tool : visible) {
             auto name = detail::model_tool_name(tool.wire_name);
             if (name.empty() || !aliases.insert(std::move(name)).second)
                 throw std::runtime_error("invalid deployment tool alias");
+            if (deployment->contains(tool.wire_name))
+                approved.insert(tool.wire_name);
         }
     }
     return std::move(view).value();

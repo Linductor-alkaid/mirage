@@ -147,7 +147,35 @@ void check_discovery_aliases() {
         MIRAGE_CHECK(tools.size() == 33 &&
                      std::ranges::find(tools, allowed, &ExposedToolSpec::wire_name) != tools.end());
     }
-    MIRAGE_CHECK(calls == 0);
+    bool first = true, second = false;
+    auto grant = [&](auto, const auto &tool, const auto *) {
+        return tool.name == "remote.inspect" ? first : tool.name != "remote_inspect" || second;
+    };
+    auto live = Atoms::harness_view({}, true, catalog, grant);
+    MIRAGE_CHECK(live->exposed_tools().size() == 33);
+    second = true;
+    MIRAGE_CHECK(live->exposed_tools().size() == 33);
+    first = false;
+    MIRAGE_CHECK(live->exposed_tools().size() == 32);
+    auto next = Atoms::harness_view({}, true, catalog, grant);
+    const auto tools = next->exposed_tools();
+    const auto found = std::ranges::find(tools, "remote_inspect", &ExposedToolSpec::wire_name);
+    MIRAGE_CHECK(tools.size() == 33 && found != tools.end());
+    if (found == tools.end())
+        return;
+    ToolProposal proposal;
+    proposal.provider_call_id = ProviderToolCallId{"late-grant"};
+    proposal.tool_id = found->tool_id;
+    proposal.wire_name = found->wire_name;
+    proposal.tool_version = found->version;
+    proposal.arguments = JsonValue{JsonValue::Object{}};
+    proposal.arguments_digest = canonical_json_digest(proposal.arguments);
+    proposal.operation_id = OperationId::generate();
+    auto denied = live->execute(proposal, make_control_context());
+    MIRAGE_CHECK((!denied || denied.value().failed) && calls == 0);
+    proposal.operation_id = OperationId::generate();
+    auto accepted = next->execute(proposal, make_control_context());
+    MIRAGE_CHECK(accepted && !accepted.value().failed && calls == 1);
 }
 
 void check_workflow_grants() {
@@ -235,6 +263,23 @@ void exercise(kairo::Executor &executor, McpHttpSession &session) {
     MIRAGE_CHECK(catalog);
     if (!catalog)
         return;
+    bool enabled = false;
+    const auto project = [&] {
+        return integration::DesktopAtomToolset::harness_view(
+            {}, false, catalog.value(), [&](auto, const auto &member, const auto *) {
+                return enabled && member.name == "remote_read";
+            });
+    };
+    const auto empty = project();
+    enabled = true;
+    MIRAGE_CHECK(empty->exposed_tools().empty());
+    const auto active = project();
+    MIRAGE_CHECK(active->exposed_tools().size() == 1);
+    enabled = false;
+    MIRAGE_CHECK(active->exposed_tools().empty());
+    enabled = true;
+    MIRAGE_CHECK(active->exposed_tools().size() == 1);
+    MIRAGE_CHECK(empty->exposed_tools().empty());
     bool granted = true;
     int argument_checks = 0;
     auto tools = std::make_shared<integration::DeploymentTools>();
