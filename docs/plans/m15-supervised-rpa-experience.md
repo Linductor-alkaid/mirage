@@ -23,7 +23,7 @@
 - [x] M15-29h 升级 Workflow 工具绑定，验证恢复、补丁及原生工具回归。
 - [x] M15-29i 启动器向托盘和后台服务传递 MCP 部署路径，验证实际调用、已运行服务及无效参数。
 - [x] M15-29j 桌面原子动作、观察和验证接入受管单轮执行，复核授权、协议恢复和观察生命周期。
-- [ ] M15-29k 迁移持久会话收发，复核产品会话身份、重启、重投、记忆和关闭。
+- [x] M15-29k 迁移持久会话收发，复核产品会话身份、重启、重投、记忆和关闭。
   - [x] M15-29k1 在工具派发前保存已接纳输入，验证写入拒绝、意外退出、重启和不重放。
   - [x] M15-29k2 按产品会话和消息身份去重，验证回执丢失、冲突、重启和工具调用次数。
   - [x] M15-29k3 同步 Mira 自管会话身份，验证受管桌面工具直接使用运行时签发的任务上下文。
@@ -59,7 +59,7 @@
   - [x] M15-29k33 联验对话轮次中途变更外部工具授权，验证撤权、跨页别名和新轮次重新授权。
   - [x] M15-29k34 接入 Mira 当前发言者社交工具与证据，验证跨轮召回、擦除和档案隔离。
   - [x] M15-29k35 核对受管轮次装配后的工具清单、模型提示、输出和历史预算，验证撤权与发现。
-  - [ ] M15-29k36 嵌入轮次接入承诺选择与交付确认，验证保存失败、撤权、重投、重启及独立到期任务。
+  - [x] M15-29k36 嵌入轮次接入承诺选择与交付确认，验证保存失败、撤权、重投、重启及独立到期任务。
 - [x] M15-29l 在服务与启动器接入获准的本地 MCP stdio 进程，隔离验证清单、会话授权、实际调用和停止。
 - [x] M15-29m HTTP 工具使用 Mira 的独立通知与回复续传，验证旧目录撤销、同轮桌面工具与关停。
 - [x] M15-29n 将 Workflow 桌面原子接入 Mira 工具目录，验证稳定身份、授权、知识回执、工作流发布和恢复。
@@ -1127,3 +1127,21 @@ python3 -B tests/manual/mcp_launcher_acceptance.py build/debug/apps/mirage --tra
 ```
 
 三次均通过。指定的其他历史在三档授权下均有六个社交工具，均无 `decide_follow_up`。只读桌面工具符合白名单，默认权限下切换焦点并验证了目标窗口。托盘默认入口在 HTTP 与 stdio 部署下均能调用已审核 MCP 工具，切换到 `chat_only` 后只保留社交工具和 `decide_follow_up`。
+
+### M15-29k36 与持久会话验收（2026-12-16）
+
+Linux x86_64、GCC 13.3、Debug，Mira `3209d0b`、Mirage `4229a71` 及测试 `14a2fad`。在临时 HOME、XDG 目录、私有 X11、Openbox 与 D-Bus 下使用回环模型和本地 MCP 夹具。以下命令分别核对离线依赖、构建、全量测试、公共头边界与格式。独立服务脚本自行隔离状态。
+
+```bash
+cmake -S . -B build/debug -DMIRAGE_FETCH_DEPENDENCIES=OFF -DMIRAGE_VERIFY_DEPENDENCIES=ON
+cmake --build build/debug -j6
+ctest --test-dir build/debug -j4 --output-on-failure
+cmake --build build/debug --target mirage-boundary-check mirage-format-check
+python3 -B tests/manual/unified_conversation_acceptance.py build/debug/apps/mirage-service
+```
+
+首次全量 150/150 通过。更新桌面脚本后复跑 149/150，`portal_screen_fixture` 在 `cast_failed` 分支未收到预期的 `portal_failed`，原断言未打印实际错误码。工具和 MCP 验收均通过。新建隔离环境后全量 150/150，`ctest --test-dir build/debug -R '^portal_screen_fixture$' --repeat until-fail:3 --output-on-failure` 连续三次通过。原因未确定，Mirage 维护者在再次出现时采集实际错误码与阶段信息。
+
+`tool_follow_up_acceptance` 覆盖空档案启动、保存失败后零承诺、重投、重启、主动提醒与前台输入交错、履约召回与其他历史隔离。独立服务脚本验证三档权限各 19 页长输入、工具回执和历史隔离。离线依赖、公共头、格式、变更文档链接和两份 IPC 示例通过。
+
+[部署说明](../examples/deployment-tools.md#默认历史中的跟进) 记录默认历史路由及删除行为。产品日志与目标库之间的中断仍需对账，见 Mira M37-08。Windows、真实模型和第三方 MCP 由两仓维护者待目标设备、授权服务及测试凭据就绪后补验。未操作用户桌面或真实档案，未执行远端 CI 或发布。

@@ -1,5 +1,7 @@
 # Mirage 实施总计划
 
+2026-12-16，[M15-29k36 和 M15-29k](m15-supervised-rpa-experience.md) 已完成持久会话的工具接入。默认历史的回复保存后由 Mira 核对并登记承诺，独立到期任务可在重启后投递。M15 其他工作继续推进。
+
 2026-12-16，[M15-29k35](m15-supervised-rpa-experience.md) 工具提示和上下文预算已接入 Mira 装配后的轮次视图。
 
 2026-12-16，[M15-29k34](m15-supervised-rpa-experience.md) 已联验当前发言者的画像工具、跨历史召回、档案隔离与本地清除。
