@@ -115,6 +115,8 @@ void reap_finished_drivers_locked(detail::ServiceCore &core, std::string_view pr
             it->second.future.wait_for(std::chrono::milliseconds{0}) == std::future_status::ready) {
             try {
                 it->second.future.get();
+            } catch (const kairo::TaskCancelled &) {
+                // Explicit queue cancellation was settled by the serial request.
             } catch (const std::exception &) {
                 if (failure_log != nullptr) {
                     std::cerr << failure_log << '\n';
@@ -437,6 +439,66 @@ void run_dialog_turn(const std::shared_ptr<detail::ServiceCore> &core, std::stri
 } // namespace
 
 namespace detail {
+
+static HostOutcome settle_unstarted_dialog(const std::shared_ptr<ServiceCore> &core,
+                                           const std::string &session, const std::string &turn) {
+    const auto result = core->host.cancel_task(TaskIdentity{turn});
+    integration::DialogCompletion cancelled;
+    cancelled.cancelled = true;
+    // An explicitly closed log stays absent. No model or tool ran.
+    settle_dialog_turn(core, session, turn, cancelled);
+    return result;
+}
+
+HostOutcome cancel_dialog_driver(const std::shared_ptr<ServiceCore> &core,
+                                 const std::string &session, const std::string &turn) {
+    {
+        std::lock_guard lock(core->drivers_mutex);
+        const auto driver = core->drivers.find("dialog-" + turn);
+        if (driver == core->drivers.end() ||
+            core->executor.request_task_cancel(driver->second.handle).result !=
+                kairo::TaskCancellationResult::RequestedBeforeStart)
+            return {true, {}}; // Running or already settled by the driver.
+    }
+    return settle_unstarted_dialog(core, session, turn);
+}
+
+bool stop_drivers(const std::shared_ptr<ServiceCore> &core,
+                  const decltype(ServiceCore::drivers) &drivers) {
+    constexpr std::string_view prefix = "dialog-";
+    std::set<std::string> queued;
+    for (const auto &[key, driver] : drivers) {
+        const auto stop = core->executor.request_task_cancel(driver.handle);
+        if (stop.result == kairo::TaskCancellationResult::RequestedBeforeStart &&
+            key.starts_with(prefix))
+            queued.insert(key.substr(prefix.size()));
+    }
+    if (queued.empty())
+        return true;
+    try {
+        return core->executor
+            .submit_on(core->serial,
+                       [core, queued = std::move(queued)] {
+                           // A failed admission can leave a staged driver awaiting collection.
+                           // Only active receipts still own a root task to settle.
+                           std::vector<std::pair<std::string, std::string>> active;
+                           {
+                               std::lock_guard lock(core->dialogs.mutex);
+                               for (const auto &[session, log] : core->dialogs.sessions)
+                                   if (queued.contains(log.in_flight_turn_id))
+                                       active.emplace_back(session, log.in_flight_turn_id);
+                           }
+                           bool clean = true;
+                           for (const auto &[session, turn] : active)
+                               if (!settle_unstarted_dialog(core, session, turn).ok)
+                                   clean = false;
+                           return clean;
+                       })
+            .get();
+    } catch (...) {
+        return false;
+    }
+}
 
 /// Worker-thread-safe session state persist (M5-08, DEC-021 backlog ①):
 /// snapshots the session registry, dialog threads and the raw journal appends
@@ -1476,22 +1538,11 @@ struct RuntimeService::Impl {
                             .reset(); // release transient raw previews at settlement
                     }
             }
-            bool cancelled_before_start = false;
-            {
-                std::lock_guard lock(core->drivers_mutex);
-                const auto it = core->drivers.find("dialog-" + turn);
-                if (it != core->drivers.end())
-                    cancelled_before_start =
-                        core->executor.request_task_cancel(it->second.handle).result ==
-                        kairo::TaskCancellationResult::RequestedBeforeStart;
-            }
-            if (cancelled_before_start) {
-                // The executor never enters a cancelled queued callable.
-                (void)core->host.cancel_task(TaskIdentity{turn});
-                integration::DialogCompletion cancelled;
-                cancelled.cancelled = true;
-                settle_dialog_turn(core, request->session_id, turn, cancelled);
-                refresh_pet_from_dialog();
+            const auto result = detail::cancel_dialog_driver(core, request->session_id, turn);
+            refresh_pet_from_dialog();
+            if (!result.ok) {
+                fail(connection_id, correlation_id, result.error.code, result.error.message);
+                return;
             }
             respond(connection_id, correlation_id, ipc::DialogTurnAccepted{turn});
             return;
@@ -2105,6 +2156,7 @@ struct RuntimeService::Impl {
             core->sessions.created_at_ms.erase(session_id);
         }
         detail::persist_session_state(core);
+        HostOutcome dialog_stop{true, {}};
         // The dialog thread dies with the session (DEC-027): the log entry is
         // removed (freeing the dialog registry slot for reuse) and any
         // in-flight turn's task is cancelled so it neither lingers nor
@@ -2125,20 +2177,18 @@ struct RuntimeService::Impl {
                 std::lock_guard raw_lock(core->journal_raw_mutex);
                 core->journal_raw.erase(session_id);
             }
-            if (!in_flight_turn.empty()) {
-                const std::string driver_key = "dialog-" + in_flight_turn;
-                std::lock_guard lock(core->drivers_mutex);
-                if (auto driver = core->drivers.find(driver_key);
-                    driver != core->drivers.end() && driver->second.handle.valid()) {
-                    core->executor.request_task_cancel(driver->second.handle);
-                }
-            }
+            if (!in_flight_turn.empty())
+                dialog_stop = detail::cancel_dialog_driver(core, session_id, in_flight_turn);
         }
         const std::string state = "closed";
         ipc::SessionUpdatedEvent event;
         event.session_id = session_id;
         event.state = state;
         core->events.publish_session_update(std::move(event));
+        if (!dialog_stop.ok) {
+            fail(connection_id, correlation_id, dialog_stop.error.code, dialog_stop.error.message);
+            return;
+        }
         respond(connection_id, correlation_id, ipc::SessionClosed{std::move(session_id), state});
     }
 
@@ -4026,39 +4076,21 @@ struct RuntimeService::Impl {
             }
             overlay_worker = kairo::WorkerHandle{};
         }
-        std::vector<kairo::TaskHandle> handles;
-        std::vector<std::future<void>> driver_futures;
-        std::vector<std::future<void>> dialog_futures;
+        decltype(core->drivers) drivers;
         {
             std::lock_guard lock(core->drivers_mutex);
-            handles.reserve(core->drivers.size());
-            driver_futures.reserve(core->drivers.size());
-            for (auto &[id, submission] : core->drivers) {
-                handles.push_back(submission.handle);
-                auto &futures = id.starts_with("dialog-") ? dialog_futures : driver_futures;
-                futures.push_back(std::move(submission.future));
-            }
-            core->drivers.clear();
-        }
-        for (const auto &handle : handles) {
-            core->executor.request_task_cancel(handle);
+            drivers.swap(core->drivers);
         }
         std::vector<std::string> ids;
         {
+            // Release provider waits before queued dialog settlement needs the serial lane.
             std::lock_guard lock(core->registry.mutex);
             ids = core->registry.ids();
+            for (auto &[id, record] : core->registry.tasks)
+                record.cancel.request_cancel();
         }
+        const bool dialogs_clean = detail::stop_drivers(core, drivers);
         for (const auto &id : ids) {
-            // End in-flight desktop actions promptly: the desktop cancel
-            // tokens break provider calls out of their budgets, the executor
-            // stop tokens stop the drivers between steps.
-            {
-                std::lock_guard lock(core->registry.mutex);
-                if (auto entry = core->registry.tasks.find(id);
-                    entry != core->registry.tasks.end()) {
-                    entry->second.cancel.request_cancel();
-                }
-            }
             // By-value id capture: a timed-out wait abandons the future and
             // the closure may run after this loop iteration ended.
             auto cancelled = core->executor.submit_on(core->serial, [core = core, id] {
@@ -4112,11 +4144,9 @@ struct RuntimeService::Impl {
         // Dialog drivers settle experience on the serial lane, including
         // cancelled turns. Keep learning storage and tool connections alive
         // until every dialog releases its view and finishes that write.
-        for (auto &future : dialog_futures) {
-            if (future.valid())
-                future.wait();
-            driver_futures.push_back(std::move(future));
-        }
+        for (auto &[key, driver] : drivers)
+            if (key.starts_with("dialog-") && driver.future.valid())
+                driver.future.wait();
         // The workflow surface converges before its Executor (DEC-023 pinned
         // order: WorkflowRuntime shutdown -> MiraRuntime stop -> Executor
         // shutdown): cancel active runs and drain their drives while the
@@ -4140,10 +4170,10 @@ struct RuntimeService::Impl {
         // can still settle the write (same ordering rationale as recovery).
         persist_session_state(core);
         const bool mcp_clean = shutdown_executor(true);
-        for (auto &future : driver_futures) {
+        for (auto &[key, driver] : drivers) {
             try {
-                if (future.valid()) {
-                    future.get();
+                if (driver.future.valid()) {
+                    driver.future.get();
                 }
             } catch (const std::exception &) {
             }
@@ -4162,13 +4192,15 @@ struct RuntimeService::Impl {
         publish_host_status(host_shutdown.ok && host_shutdown.report.clean ? HostStatus::Stopped
                                                                            : HostStatus::Failed);
         core->serial.shutdown();
-        run_report.clean = mcp_clean && learning_clean && host_shutdown.ok &&
+        run_report.clean = dialogs_clean && mcp_clean && learning_clean && host_shutdown.ok &&
                            host_shutdown.report.clean && frontend_clean && pet_clean &&
                            !product_failed.load() && core->actions->input_released();
         if (!run_report.clean) {
             run_report.diagnostic =
                 host_shutdown.ok ? host_shutdown.report.diagnostic : host_shutdown.error.message;
         }
+        if (!dialogs_clean)
+            run_report.diagnostic = "queued dialog cancellation failed";
         if (!mcp_clean)
             run_report.diagnostic = "MCP close failed";
         if (!learning_clean)

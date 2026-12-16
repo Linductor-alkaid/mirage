@@ -896,6 +896,14 @@ mirage_add_test(workflow_recovery_service_test
     TIMEOUT 120
     )
 
+mirage_add_test(queued_dialog_test
+    SOURCES runtime/queued_dialog_test.cpp
+    INCLUDE_DIRS ${CMAKE_SOURCE_DIR}/runtime/service/src ${CMAKE_SOURCE_DIR}/integration/mirador/src
+    LIBS Mirage::runtime_service Mirage::integration_mira Mirage::integration_mirador Mirage::persistence Mirage::kairo_consumer
+    LABELS "integration;runtime"
+    TIMEOUT 30
+    )
+
 mirage_add_test(runtime_service_test
     SOURCES runtime/runtime_service_test.cpp
     LIBS Mirage::runtime_service Mirage::integration_mira Mirage::platform Mirage::desktop Mirage::ipc Mirage::persistence Mirage::permission Mirage::kairo_consumer

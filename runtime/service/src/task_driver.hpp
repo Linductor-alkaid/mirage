@@ -10,6 +10,15 @@
 
 namespace mirage::runtime::detail {
 
+/// Serial lane. A queued cancellation bypasses the worker's settlement path.
+HostOutcome cancel_dialog_driver(const std::shared_ptr<ServiceCore> &core,
+                                 const std::string &session, const std::string &turn);
+
+/// External owner only, after stopping intake. Request every stop before
+/// waiting for queued dialog settlement. The owner still consumes all futures.
+bool stop_drivers(const std::shared_ptr<ServiceCore> &core,
+                  const decltype(ServiceCore::drivers) &drivers);
+
 /// Body of one M1 task driver, running as a cancellable executor task
 /// (DEC-007 item 5/7). Walks the task's scripted steps in order; every
 /// desktop action is bracketed with the host operation surface
