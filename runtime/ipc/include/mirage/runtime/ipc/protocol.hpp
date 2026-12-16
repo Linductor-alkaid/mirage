@@ -202,13 +202,19 @@ struct DeleteSessionRequest {
 /// the reply rides the notification / `session.chat.history` snapshot.
 /// Errors: `unavailable` (model layer not configured), `not_found` (unknown
 /// session), `invalid_state` (a turn is already in flight for this
-/// session), `invalid_argument` (text over the service budget).
+/// session), `invalid_argument` (message identity conflict).
 struct SessionChatRequest {
     std::string session_id;
     std::string text;
     std::string access = "chat_only"; ///< No desktop access unless explicitly requested.
     std::string reasoning = "";       ///< empty/default or minimal/low/medium/high
     std::string replace_turn_id = {}; ///< DEC-039: replace exactly the latest settled turn
+    // Generate once per new submission. Copies and retries retain this identity.
+    std::string message_id = conversation::generate_id();
+};
+struct ChatReceiptRequest {
+    std::string session_id;
+    std::string message_id;
 };
 struct CancelChatRequest {
     std::string session_id;
@@ -425,14 +431,14 @@ using Request = std::variant<
     CancelTaskRequest, PauseTaskRequest, ResumeTaskRequest, ShutdownRequest, ProductControlRequest,
     SubscribeEventsRequest, UnsubscribeEventsRequest, RespondPermissionRequest,
     ListPermissionsRequest, ListSessionsRequest, OpenSessionRequest, SessionHistoryRequest,
-    CloseSessionRequest, DeleteSessionRequest, SessionChatRequest, ChatHistoryRequest,
-    WorkflowListRequest, WorkflowSaveRequest, WorkflowPublishRequest, WorkflowDeleteRequest,
-    WorkflowAtomCatalogRequest, WorkflowRunsRequest, WorkflowRunRequest, WorkflowCancelRunRequest,
-    WorkflowGetRequest, WorkflowLearningStatusRequest, WorkflowRecoveryRequest,
-    CompileWorkflowExperienceRequest, ImportWorkflowExperienceRequest, DesktopObserveRequest,
-    GetPolicyRequest, SetPolicyRequest, GetModelRequest, SetModelRequest, ListModelsRequest,
-    CancelChatRequest, GetVisionRequest, SetVisionRequest, GetDesktopAuthorizationRequest,
-    SetDesktopAuthorizationRequest>;
+    CloseSessionRequest, DeleteSessionRequest, SessionChatRequest, ChatReceiptRequest,
+    ChatHistoryRequest, WorkflowListRequest, WorkflowSaveRequest, WorkflowPublishRequest,
+    WorkflowDeleteRequest, WorkflowAtomCatalogRequest, WorkflowRunsRequest, WorkflowRunRequest,
+    WorkflowCancelRunRequest, WorkflowGetRequest, WorkflowLearningStatusRequest,
+    WorkflowRecoveryRequest, CompileWorkflowExperienceRequest, ImportWorkflowExperienceRequest,
+    DesktopObserveRequest, GetPolicyRequest, SetPolicyRequest, GetModelRequest, SetModelRequest,
+    ListModelsRequest, CancelChatRequest, GetVisionRequest, SetVisionRequest,
+    GetDesktopAuthorizationRequest, SetDesktopAuthorizationRequest>;
 
 // ---------------------------------------------------------------------------
 // Responses

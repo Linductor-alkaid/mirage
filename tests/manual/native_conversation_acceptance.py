@@ -63,6 +63,8 @@ class Wire:
         return obj
 
     def call(self, op, **fields):
+        if op == 'session.chat' and 'message_id' not in fields:
+            fields['message_id'] = os.urandom(16).hex()
         self.seq += 1
         data = json.dumps(dict(v=1, id=self.seq, op=op, **fields)).encode()
         self.sock.sendall(struct.pack('<I', len(data)) + data)

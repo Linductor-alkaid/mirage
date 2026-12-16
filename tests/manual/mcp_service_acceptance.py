@@ -106,7 +106,16 @@ def exercise(binary, root, endpoint, marker, *signing_tools):
                                     (owner, 'read_only')]:
                 if access == 'read_only':
                     model.tool_sequence = [('remote_read', {})]
-                calls = chat(model, wire, session, 'Read status', access=access)
+                message_id = {'default': '1', 'chat_only': '2', 'read_only': '3'}[access] * 32
+                calls = chat(model, wire, session, 'Read status', access=access, message_id=message_id)
+                original = latest(wire, session)
+                replay = wire.call('session.chat', session_id=session, text='Read status',
+                                   access=access, message_id=message_id)
+                assert replay['turn_id'] == original['turn_id'] and latest(wire, session) == original
+                if session == other:
+                    other_turn = original['turn_id']
+                elif access == 'default':
+                    assert original['turn_id'] != other_turn
                 for call in calls:
                     names = {tool['function']['name'] for tool in call.get('tools', [])}
                     assert ('remote_read' in names) == (session == owner and access != 'chat_only'), names
@@ -137,18 +146,27 @@ def exercise(binary, root, endpoint, marker, *signing_tools):
         with service(binary, root, model, 128000, '--mcp-config', path, crash=True) as wire:
             model.tool_sequence = [('remote_read', {})]
             sid = wire.call('session.open')['session_id']
-            turn = wire.call('session.chat', session_id=sid, text='Interrupted status check',
-                             access='read_only')['turn_id']
+            submission = dict(session_id=sid, text='Interrupted status check', access='read_only',
+                              message_id='4' * 32)
+            receipt = dict(session_id=sid, message_id=submission['message_id'])
+            turn = wire.call('session.chat', **submission)['turn_id']
             deadline = time.monotonic() + 5
             while not marker.exists() and time.monotonic() < deadline:
                 model.handle_request()
-            assert marker.exists() and latest(wire, sid)['status'] == 'pending'
+            pending = latest(wire, sid)
+            assert marker.exists() and pending['status'] == 'pending'
+            assert wire.call('session.chat.receipt', **receipt)['turn_id'] == turn
+            assert wire.call('session.chat', **submission)['turn_id'] == turn
+            assert latest(wire, sid)['sequence'] == pending['sequence']
         with service(binary, root, model, 128000, '--mcp-config', path) as wire:
             interrupted = latest(wire, sid)
             assert interrupted['turn_id'] == turn and interrupted['status'] == 'failed', interrupted
             assert interrupted['user_text'] == 'Interrupted status check'
             assert 'verify' in interrupted['error'] and not interrupted.get('parts'), interrupted
-            calls = chat(model, wire, sid, 'Continue after restart', access='read_only')
+            assert wire.call('session.chat.receipt', **receipt)['turn_id'] == turn
+            assert wire.call('session.chat', **submission)['turn_id'] == turn
+            assert latest(wire, sid) == interrupted and interrupted['sequence'] == pending['sequence']
+            calls = chat(model, wire, sid, submission['text'], access='read_only')
             assert len(calls) == 1 and latest(wire, sid)['sequence'] > interrupted['sequence']
 
 

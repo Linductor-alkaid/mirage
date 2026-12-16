@@ -690,7 +690,7 @@ int main(int argc, char **argv) {
              R"({"v":1,"id":9,"op":"session.chat","session_id":"session","text":"goal","agent":true})")
              .ok);
     const auto restricted = ipc::decode_request(
-        R"({"v":1,"id":9,"op":"session.chat","session_id":"session","text":"goal"})");
+        R"({"v":1,"id":9,"op":"session.chat","session_id":"session","text":"goal","message_id":"abcdabcdabcdabcdabcdabcdabcdabcd"})");
     MIRAGE_CHECK(restricted.ok &&
                  std::get<ipc::SessionChatRequest>(restricted.body).access == "chat_only");
     const auto roundtrip = ipc::decode_request(
@@ -800,13 +800,26 @@ int main(int argc, char **argv) {
     MIRAGE_CHECK(!invalid_replacement.ok && invalid_replacement.error.code == "invalid_state");
     const auto unchanged = client.call(ipc::ChatHistoryRequest{session, 40}, 2s);
     MIRAGE_CHECK(std::get<ipc::DialogHistory>(unchanged.payload).turns.back().turn_id == obsolete);
-    const auto replacement = client.call(
-        ipc::SessionChatRequest{session, "修改后的输入", "read_only", "", obsolete}, 2s);
+    const ipc::SessionChatRequest revision{session, "修改后的输入", "read_only", "", obsolete};
+    const auto replacement = client.call(revision, 2s);
     MIRAGE_CHECK(replacement.ok &&
                  std::get<ipc::DialogTurnAccepted>(replacement.payload).replaces_turn_id ==
                      obsolete);
     auto replaced = wait_turn(client, session);
     MIRAGE_CHECK(replaced && replaced->status == "ok" && replaced->turn_id != obsolete);
+    const auto retry = client.call(revision, 2s);
+    MIRAGE_CHECK(retry.ok &&
+                 std::get<ipc::DialogTurnAccepted>(retry.payload).turn_id == replaced->turn_id &&
+                 std::get<ipc::DialogTurnAccepted>(retry.payload).replaces_turn_id == obsolete);
+    for (auto field :
+         {&ipc::SessionChatRequest::text, &ipc::SessionChatRequest::access,
+          &ipc::SessionChatRequest::reasoning, &ipc::SessionChatRequest::replace_turn_id}) {
+        auto conflict = revision;
+        conflict.*field = field == &ipc::SessionChatRequest::access ? "default" : "high";
+        const auto rejected = client.call(conflict, 2s);
+        MIRAGE_CHECK(!rejected.ok && rejected.error.code == "invalid_argument" &&
+                     rejected.error.message == "chat message identity conflict");
+    }
     std::string wire;
     MIRAGE_CHECK(provider->wire.try_load(wire));
     MIRAGE_CHECK(wire.find("修改后的输入") != std::string::npos &&
@@ -831,8 +844,11 @@ int main(int argc, char **argv) {
     const auto persist_refused = client.call(
         ipc::SessionChatRequest{session, "不应替换", "read_only", "", replaced->turn_id}, 2s);
     MIRAGE_CHECK(!persist_refused.ok && persist_refused.error.code == "unavailable");
-    const auto append_refused =
-        client.call(ipc::SessionChatRequest{session, "不应追加", "read_only"}, 2s);
+    const ipc::SessionChatRequest blocked_append{session, "不应追加", "read_only"};
+    const auto append_refused = client.call(blocked_append, 2s);
+    MIRAGE_CHECK(
+        client.call(ipc::ChatReceiptRequest{session, blocked_append.message_id}, 2s).error.code ==
+        "not_found");
     MIRAGE_CHECK(!append_refused.ok && append_refused.error.code == "unavailable");
     MIRAGE_CHECK(std::filesystem::remove(admission_blocker));
     const auto after_failure = client.call(ipc::ChatHistoryRequest{session, 40}, 2s);
@@ -843,6 +859,9 @@ int main(int argc, char **argv) {
     const auto active_revision = client.call(
         ipc::SessionChatRequest{session, "活动修改", "read_only", "", replaced->turn_id}, 2s);
     MIRAGE_CHECK(active_revision.ok);
+    MIRAGE_CHECK(
+        client.call(ipc::ChatReceiptRequest{session, revision.message_id}, 2s).error.code ==
+        "not_found");
     const auto pending_disk = persistence::SessionStateStore(config.session_state_directory).load();
     const auto pending_session =
         std::find_if(pending_disk.state.sessions.begin(), pending_disk.state.sessions.end(),

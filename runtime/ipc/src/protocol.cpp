@@ -27,6 +27,7 @@ constexpr const char *kOpSessionList = "session.list";
 constexpr const char *kOpSessionDelete = "session.delete";
 constexpr const char *kOpSessionOpen = "session.open";
 constexpr const char *kOpSessionClose = "session.close";
+constexpr const char *kOpChatReceipt = "session.chat.receipt";
 constexpr const char *kOpSessionChat = "session.chat";
 constexpr const char *kOpSessionChatHistory = "session.chat.history";
 constexpr const char *kOpPolicyGet = "policy.get";
@@ -1132,6 +1133,7 @@ std::string encode_request(std::uint64_t id, const Request &body) {
                 put(object, "session_id", value.session_id);
             } else if constexpr (std::is_same_v<T, SessionChatRequest>) {
                 put(object, "op", kOpSessionChat);
+                put(object, "message_id", value.message_id);
                 put(object, "session_id", value.session_id);
                 put(object, "text", value.text);
                 if (value.access != "chat_only")
@@ -1140,6 +1142,10 @@ std::string encode_request(std::uint64_t id, const Request &body) {
                     put(object, "reasoning", value.reasoning);
                 if (!value.replace_turn_id.empty())
                     put(object, "replace_turn_id", value.replace_turn_id);
+            } else if constexpr (std::is_same_v<T, ChatReceiptRequest>) {
+                put(object, "op", kOpChatReceipt);
+                put(object, "session_id", value.session_id);
+                put(object, "message_id", value.message_id);
             } else if constexpr (std::is_same_v<T, GetDesktopAuthorizationRequest>) {
                 put(object, "op", "desktop.authorization.get");
             } else if constexpr (std::is_same_v<T, SetDesktopAuthorizationRequest>) {
@@ -1486,7 +1492,7 @@ RequestDecode decode_request(std::string_view payload) {
         close.session_id = *session_id;
         result.body = std::move(close);
     } else if (*op == kOpSessionChat) {
-        SessionChatRequest chat;
+        SessionChatRequest chat{.session_id = {}, .text = {}, .message_id = {}};
         const auto session_id = string_member(object, "session_id");
         if (!session_id || session_id->empty()) {
             result.error = "session.chat requires a non-empty 'session_id'";
@@ -1505,8 +1511,7 @@ RequestDecode decode_request(std::string_view payload) {
         }
         if (const auto *value = member(object, "access")) {
             const auto *text_value = value->as_string();
-            if (!text_value || (*text_value != "default" && *text_value != "read_only" &&
-                                *text_value != "chat_only")) {
+            if (!text_value || !conversation::valid_access(*text_value)) {
                 result.error = "invalid access mode";
                 return result;
             }
@@ -1514,10 +1519,7 @@ RequestDecode decode_request(std::string_view payload) {
         }
         if (const auto *value = member(object, "reasoning")) {
             const auto *text_value = value->as_string();
-            if (!text_value ||
-                (!text_value->empty() && *text_value != "minimal" && *text_value != "low" &&
-                 *text_value != "medium" && *text_value != "high" && *text_value != "none" &&
-                 *text_value != "adaptive" && *text_value != "xhigh" && *text_value != "max")) {
+            if (!text_value || !conversation::valid_reasoning(*text_value)) {
                 result.error = "invalid reasoning level";
                 return result;
             }
@@ -1531,7 +1533,21 @@ RequestDecode decode_request(std::string_view payload) {
             }
             chat.replace_turn_id = *replacement;
         }
+        const auto message = string_member(object, "message_id");
+        if (!message || !conversation::valid_message_id(*message)) {
+            result.error = "session.chat requires a 32-digit lowercase hex message_id";
+            return result;
+        }
+        chat.message_id = *message;
         result.body = std::move(chat);
+    } else if (*op == kOpChatReceipt) {
+        const auto session = string_member(object, "session_id");
+        const auto message = string_member(object, "message_id");
+        if (!session || session->empty() || !message || !conversation::valid_message_id(*message)) {
+            result.error = "session.chat.receipt requires session_id and valid message_id";
+            return result;
+        }
+        result.body = ChatReceiptRequest{*session, *message};
     } else if (*op == "desktop.authorization.get") {
         result.body = GetDesktopAuthorizationRequest{};
     } else if (*op == "desktop.authorization.set") {

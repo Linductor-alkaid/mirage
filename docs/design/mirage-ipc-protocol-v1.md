@@ -86,7 +86,8 @@
 | `session.list` | 无（M5-04 落地） | `{"sessions":[SessionSummary...]}`（§6.4，含主会话，可为空数组） | — |
 | `session.open` | 无（M5-04 落地） | `{"session_id"}`（§6.4） | `unavailable`（会话容量饱和，§6.4）、`pinned_runtime`（透传） |
 | `session.close` | `session_id`（string，非空，M5-06 落地，DEC-026 挂账②） | `{"session_id","state"}`（§6.4，state 为关闭后会话状态名） | `invalid_state`（主会话不可关闭）、`not_found`（未知会话）、`pinned_runtime`（透传） |
-| `session.chat` | `session_id`（string，非空）、`text`（string，非空）、`access`（可选，缺省 `chat_only`）、`reasoning`（可选） | `{"turn_id"}`（§6.7） | `unavailable`（模型层未配置）、`not_found`（未知会话）、`invalid_state`（该会话已有在途对话轮）、`invalid_argument`（参数无效） |
+| `session.chat.receipt` | `session_id`、`message_id` | 同下，仅查询 | `not_found`（查无保留的回执） |
+| `session.chat` | `session_id`（string，非空）、`message_id`（32 位小写十六进制）、`text`（string，非空）、`access`（可选，缺省 `chat_only`）、`reasoning`（可选） | `{"turn_id"}`（§6.7） | `unavailable`（模型层未配置）、`not_found`（未知会话）、`invalid_state`（该会话已有在途对话轮）、`invalid_argument`（参数无效） |
 | `session.chat.history` | `session_id`（string，非空）、`limit`（可选正整数；M5-06 落地，DEC-027） | `{"session_id","turns":[...],"truncated"}`（§6.7） | `not_found`（未知会话） |
 | `policy.get` | 无（M5-07 落地，DEC-028） | `{"rules":{...},"read_roots":[...]}`（§6.8） | — |
 | `policy.set` | `rules`（object：全 DEC-010 能力 → allow/confirm/deny）、`read_roots`（可选 string 数组 ≤64 项；M5-07 落地，DEC-028） | `{"rules":{...},"read_roots":[...]}`（§6.8） | `invalid_argument`（能力缺失 / 能力或规则越词表 / 越界） |
@@ -447,7 +448,9 @@ owner 的嵌入仍兼容注册表投影。五秒预算覆盖权限、采集与�
 
 ### 6.7 对话面载荷（session.chat.* 载荷，M5-06，DEC-027）
 
-`session.chat` 成功载荷：`{"turn_id"}`——受理回执，对话轮异步执行；settled
+按 [DEC-161](../decisions/DEC-161-host-tool-catalog.md)，`message_id` 标识一次主动发送，独立于每帧 `id`。同一会话内重投保留的消息时，原文、`access`、`reasoning`、`replace_turn_id` 与首次一致才返回原回执，冲突返回 `invalid_argument`。超时用 `session.chat.receipt` 按会话和消息 ID 查询。查询不会派发任务，历史已淘汰或替换时也不会重新创建轮次。
+
+`session.chat` 成功载荷为 `turn_id` 和可选的 `replaces_turn_id`，对话轮异步执行；settled
 回复/错误经 `session.chat_updated` 事件与 `session.chat.history` 快照投递。
 `session.chat.history` 成功载荷：`{"session_id","turns":[...],"truncated"}`。
 

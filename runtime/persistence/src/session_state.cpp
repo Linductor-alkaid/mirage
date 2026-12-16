@@ -3,6 +3,7 @@
 #include <mira/json.hpp>
 
 #include <string>
+#include <unordered_set>
 
 #include "json_document.hpp"
 
@@ -86,6 +87,14 @@ static std::string encode_session_state_with_trace_budget(const SessionState &st
             const auto &turn = session.chat_turns[index];
             JsonValue turn_object = make_object();
             put(turn_object, "turn_id", JsonValue{turn.turn_id});
+            if (!turn.submission.message_id.empty()) {
+                auto metadata = make_object();
+                put(metadata, "message_id", JsonValue{turn.submission.message_id});
+                put(metadata, "access", JsonValue{turn.submission.access});
+                put(metadata, "reasoning", JsonValue{turn.submission.reasoning});
+                put(metadata, "replace_turn_id", JsonValue{turn.submission.replaces_turn_id});
+                put(turn_object, "submission", std::move(metadata));
+            }
             put(turn_object, "status", JsonValue{turn.status});
             put(turn_object, "user_text", JsonValue{turn.user_text});
             if (turn.status == "ok") {
@@ -315,17 +324,40 @@ SessionStateDecode decode_session_state(std::string_view body) {
                                std::to_string(kMaxSessionStateTurnsPerSession) + " entries";
                 return result;
             }
+            std::unordered_set<std::string> message_ids;
             for (const JsonValue &entry : *turns) {
                 if (!entry.is_object() ||
-                    has_unknown_member(entry, {"turn_id", "status", "user_text", "reply_text",
-                                               "error", "sequence", "recorded_at_ms", "parts",
-                                               "process_sequence", "timings", "event_trace"})) {
+                    has_unknown_member(entry,
+                                       {"turn_id", "status", "user_text", "reply_text", "error",
+                                        "sequence", "recorded_at_ms", "parts", "process_sequence",
+                                        "timings", "event_trace", "submission"})) {
                     result.error = "chat turns must carry only 'turn_id', 'status', 'user_text', "
                                    "'reply_text', 'error', 'sequence', 'recorded_at_ms', 'parts' "
-                                   "'process_sequence', 'timings' and 'event_trace'";
+                                   "'process_sequence', 'timings', 'event_trace' and 'submission'";
                     return result;
                 }
                 PersistedChatTurn turn;
+                if (const auto *metadata = member(entry, "submission")) {
+                    const auto text = [metadata](std::string_view key) {
+                        const auto *value = member(*metadata, key);
+                        return value ? value->as_string() : nullptr;
+                    };
+                    const auto *id = text("message_id");
+                    const auto *access = text("access");
+                    const auto *reasoning = text("reasoning");
+                    const auto *replacement = text("replace_turn_id");
+                    if (has_unknown_member(
+                            *metadata, {"message_id", "access", "reasoning", "replace_turn_id"}) ||
+                        !id || !conversation::valid_message_id(*id) ||
+                        !message_ids.insert(*id).second || !access ||
+                        !conversation::valid_access(*access) || !reasoning ||
+                        !conversation::valid_reasoning(*reasoning) || !replacement ||
+                        replacement->size() > 128) {
+                        result.error = "invalid or duplicate chat submission";
+                        return result;
+                    }
+                    turn.submission = {*id, *access, *reasoning, *replacement};
+                }
                 if (const auto *field = member(entry, "event_trace")) {
                     const auto *trace_version = member(*field, "version");
                     const auto *events = member(*field, "events");

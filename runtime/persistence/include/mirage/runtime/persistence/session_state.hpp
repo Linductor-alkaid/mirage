@@ -47,6 +47,7 @@ struct PersistedChatTurn {
     std::vector<conversation::Part> parts = {};
     std::uint64_t process_sequence = 0;
     conversation::Timings timings = {};
+    conversation::Submission submission = {};
     std::string event_trace; ///< Optional local model/perception metadata envelope.
 };
 

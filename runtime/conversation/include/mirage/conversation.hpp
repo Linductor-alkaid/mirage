@@ -7,6 +7,16 @@
 #include <vector>
 
 namespace mirage::conversation {
+// DEC-161: the turn already owns the original text. Empty identity denotes legacy history.
+struct Submission {
+    std::string message_id, access, reasoning, replaces_turn_id;
+    friend bool operator==(const Submission &, const Submission &) = default;
+};
+std::string generate_id();
+bool valid_message_id(std::string_view value);
+bool valid_access(std::string_view value);
+bool valid_reasoning(std::string_view value);
+
 // DEC-049: display projection only; never replayed as instructions/tool authority.
 // DEC-093: categorized budget allocation for tool/text/thinking.
 inline constexpr std::size_t max_parts = 96;

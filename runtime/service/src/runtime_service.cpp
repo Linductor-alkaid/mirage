@@ -43,14 +43,12 @@
 #include <algorithm>
 #include <atomic>
 #include <chrono>
-#include <cstdio>
 #include <ctime>
 #include <functional>
 #include <future>
 #include <iostream>
 #include <memory>
 #include <optional>
-#include <random>
 #include <set>
 #include <string>
 #include <string_view>
@@ -133,21 +131,6 @@ std::int64_t wall_now_ms() {
     return std::chrono::duration_cast<std::chrono::milliseconds>(
                std::chrono::system_clock::now().time_since_epoch())
         .count();
-}
-
-/// 32-hex dialog turn identity (the pinned id wire form); a correlation id,
-/// not a secret — std::random_device suffices.
-std::string make_turn_id() {
-    std::random_device source;
-    std::string out;
-    out.reserve(32);
-    while (out.size() < 32) {
-        char buffer[16]{};
-        std::snprintf(buffer, sizeof(buffer), "%08x", source());
-        out += buffer;
-    }
-    out.resize(32);
-    return out;
 }
 
 /// Snapshot only the authorized session's settled history. Mira segments,
@@ -256,7 +239,7 @@ void settle_dialog_turn(const std::shared_ptr<detail::ServiceCore> &core,
                 record.error_kind = event.error_kind;
                 event.status = status;
                 event.user_text = record.user_text;
-                event.replaces_turn_id = record.replaces_turn_id;
+                event.replaces_turn_id = record.submission.replaces_turn_id;
                 event.sequence = record.sequence;
                 settled = true;
                 break;
@@ -372,7 +355,7 @@ void run_dialog_turn(const std::shared_ptr<detail::ServiceCore> &core, std::stri
                 event.status = "pending";
                 event.user_text = record->user_text;
                 event.sequence = record->sequence;
-                event.replaces_turn_id = record->replaces_turn_id;
+                event.replaces_turn_id = record->submission.replaces_turn_id;
                 event.parts = parts;
                 event.timings = timings;
                 event.process_sequence = ++record->process_sequence;
@@ -506,6 +489,7 @@ bool persist_session_state(const std::shared_ptr<ServiceCore> &core,
                 for (const auto &record : dialogs->second.turns) {
                     persistence::PersistedChatTurn turn;
                     turn.turn_id = record.turn_id;
+                    turn.submission = record.submission;
                     turn.user_text = record.user_text;
                     turn.sequence = record.sequence;
                     turn.recorded_at_ms = record.recorded_at_ms;
@@ -607,7 +591,8 @@ struct RuntimeService::Impl {
     /// M10-06 (DEC-095): bounded retained-command-output store; null without
     /// config.basic_output_directory (exec stays preview-only).
     std::unique_ptr<BasicOutputStore> basic_outputs;
-    pet::Projection pet_projection{make_turn_id()}; // serial context, one presentation only
+    pet::Projection pet_projection{
+        conversation::generate_id()}; // serial context, one presentation only
     std::uint64_t published_pet_revision = 0;
     pet::BubbleProjection bubble_projection; // serial-context-only
     std::optional<pet::Status> published_pet;
@@ -1494,6 +1479,12 @@ struct RuntimeService::Impl {
                     }
             }
             respond(connection_id, correlation_id, ipc::DialogTurnAccepted{turn});
+            return;
+        }
+        if (auto *request = std::get_if<ipc::ChatReceiptRequest>(&decoded.body)) {
+            if (!reply_to_submission(connection_id, correlation_id, request->session_id,
+                                     request->message_id, nullptr))
+                fail(connection_id, correlation_id, "not_found", "no retained chat receipt");
             return;
         }
         if (auto *request = std::get_if<ipc::SessionChatRequest>(&decoded.body)) {
@@ -2743,6 +2734,42 @@ struct RuntimeService::Impl {
         handle_model_get(connection, correlation, std::move(warning));
     }
 
+    // Admission and removal are serialized on the service loop. Never recreate a
+    // task to resolve a receipt, even after model settings or permissions change.
+    bool reply_to_submission(std::uint64_t connection_id, std::uint64_t correlation_id,
+                             const std::string &session, const std::string &message,
+                             const ipc::SessionChatRequest *retry) {
+        ipc::DialogTurnAccepted receipt;
+        bool conflict = false;
+        {
+            std::lock_guard sessions_lock(core->sessions.mutex);
+            if (!core->sessions.contains(session))
+                return false;
+            std::lock_guard dialogs_lock(core->dialogs.mutex);
+            const auto log = core->dialogs.sessions.find(session);
+            if (log == core->dialogs.sessions.end())
+                return false;
+            const auto &turns = log->second.turns;
+            const auto found = std::find_if(turns.rbegin(), turns.rend(), [&](const auto &turn) {
+                return turn.submission.message_id == message;
+            });
+            if (found == turns.rend())
+                return false;
+            const auto &submission = found->submission;
+            conflict =
+                retry && (found->user_text != retry->text || submission.access != retry->access ||
+                          submission.reasoning != retry->reasoning ||
+                          submission.replaces_turn_id != retry->replace_turn_id);
+            receipt = {found->turn_id, submission.replaces_turn_id};
+        }
+        if (conflict)
+            fail(connection_id, correlation_id, "invalid_argument",
+                 "chat message identity conflict");
+        else
+            respond(connection_id, correlation_id, std::move(receipt));
+        return true;
+    }
+
     /// Serial thread: accept one dialog turn (DEC-027, M5-06; DEC-025
     /// backlog item 3). The model inference is a bounded long-running work
     /// unit, so the handler only validates, registers the pending turn and
@@ -2752,6 +2779,9 @@ struct RuntimeService::Impl {
     /// settles through the model layer's own deadlines and cancellation.
     void handle_session_chat(std::uint64_t connection_id, std::uint64_t correlation_id,
                              ipc::SessionChatRequest request) {
+        if (reply_to_submission(connection_id, correlation_id, request.session_id,
+                                request.message_id, &request))
+            return;
         { // Consume finished task outcomes before reusing bounded driver slots.
             std::lock_guard lock(core->drivers_mutex);
             reap_finished_drivers_locked(*core, "dialog-", "mirage-service: model driver failed");
@@ -2768,8 +2798,7 @@ struct RuntimeService::Impl {
         }
         const auto options = mirage::integration::reasoning_options(
             core->model.dialect, core->model.model_selector, core->model.supports_reasoning);
-        if ((request.access != "default" && request.access != "read_only" &&
-             request.access != "chat_only") ||
+        if (!conversation::valid_access(request.access) ||
             std::none_of(options.begin(), options.end(),
                          [&](const auto &entry) { return entry.value == request.reasoning; })) {
             fail(connection_id, correlation_id, "invalid_argument",
@@ -2879,8 +2908,9 @@ struct RuntimeService::Impl {
             detail::DialogTurnRecord record;
             record.pet_text_feed = pet_feed;
             record.agent_task_id = agent_task_id;
-            record.replaces_turn_id = request.replace_turn_id;
-            record.turn_id = make_turn_id();
+            record.submission = {request.message_id, request.access, request.reasoning,
+                                 request.replace_turn_id};
+            record.turn_id = conversation::generate_id();
             record.status = "pending";
             record.user_text = request.text;
             record.sequence = log.next_sequence++;
@@ -4569,6 +4599,7 @@ RuntimeService::start(std::shared_ptr<mirage::integration::DesktopEnvironmentBin
                     for (const auto &turn : session.chat_turns) {
                         detail::DialogTurnRecord record;
                         record.turn_id = turn.turn_id;
+                        record.submission = turn.submission;
                         record.status = turn.status;
                         record.user_text = turn.user_text;
                         record.reply_text = turn.reply_text;

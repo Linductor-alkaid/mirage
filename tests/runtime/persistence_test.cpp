@@ -814,6 +814,7 @@ void scenario_session_state_round_trip() {
         persistence::PersistedJournalEntry{"outcome", "task-0001", {}, "Completed", 3});
     persistence::PersistedChatTurn ok_turn;
     ok_turn.turn_id = "7c9e66794742f64b6f4b1c9d2e0f1a3b";
+    ok_turn.submission = {"1234567890abcdef1234567890abcdef", "read_only", "high", "old-turn"};
     ok_turn.status = "ok";
     ok_turn.user_text = "列出当前应用";
     ok_turn.reply_text = "当前有两个应用窗口。";
@@ -864,6 +865,13 @@ void scenario_session_state_round_trip() {
     }
     MIRAGE_CHECK(back.chat_turns.size() == 2);
     if (back.chat_turns.size() == 2) {
+        MIRAGE_CHECK(back.chat_turns[0].submission == ok_turn.submission);
+        MIRAGE_CHECK(back.chat_turns[1].submission.message_id.empty()); // Legacy record.
+        auto bad = state;
+        bad.sessions.front().chat_turns.back().submission = ok_turn.submission;
+        MIRAGE_CHECK(!persistence::decode_session_state(persistence::encode_session_state(bad)).ok);
+        bad.sessions.front().chat_turns.back().submission = {"invalid", "default", {}, {}};
+        MIRAGE_CHECK(!persistence::decode_session_state(persistence::encode_session_state(bad)).ok);
         MIRAGE_CHECK(back.chat_turns[0].turn_id == ok_turn.turn_id);
         MIRAGE_CHECK(back.chat_turns[0].status == "ok");
         MIRAGE_CHECK(back.chat_turns[0].reply_text == "当前有两个应用窗口。");

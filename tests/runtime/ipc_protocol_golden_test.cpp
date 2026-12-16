@@ -545,6 +545,7 @@ ipc::Request request_from_body(const mira::JsonValue &body) {
     }
     if (op == "session.chat") {
         ipc::SessionChatRequest chat;
+        chat.message_id = vector_string(body, "message_id");
         chat.session_id = vector_string(body, "session_id");
         chat.text = vector_string(body, "text");
         if (body.find("access"))
@@ -555,6 +556,9 @@ ipc::Request request_from_body(const mira::JsonValue &body) {
             chat.replace_turn_id = vector_string(body, "replace_turn_id");
         return chat;
     }
+    if (op == "session.chat.receipt")
+        return ipc::ChatReceiptRequest{vector_string(body, "session_id"),
+                                       vector_string(body, "message_id")};
     if (op == "session.chat.history") {
         ipc::ChatHistoryRequest history;
         history.session_id = vector_string(body, "session_id");
@@ -807,12 +811,17 @@ void check_request_equal(const std::string &name, const ipc::Request &expected,
                 const auto &chat = std::get<ipc::SessionChatRequest>(actual);
                 check_string_equal(name, "chat session_id", chat.session_id,
                                    expected_value.session_id);
+                check_string_equal(name, "message_id", chat.message_id, expected_value.message_id);
                 check_string_equal(name, "chat text", chat.text, expected_value.text);
                 check_string_equal(name, "chat access", chat.access, expected_value.access);
                 check_string_equal(name, "chat reasoning", chat.reasoning,
                                    expected_value.reasoning);
                 check_string_equal(name, "replace_turn_id", chat.replace_turn_id,
                                    expected_value.replace_turn_id);
+            } else if constexpr (std::is_same_v<T, ipc::ChatReceiptRequest>) {
+                const auto &receipt = std::get<ipc::ChatReceiptRequest>(actual);
+                MIRAGE_CHECK(receipt.session_id == expected_value.session_id);
+                MIRAGE_CHECK(receipt.message_id == expected_value.message_id);
             } else if constexpr (std::is_same_v<T, ipc::ChatHistoryRequest>) {
                 const auto &history = std::get<ipc::ChatHistoryRequest>(actual);
                 check_string_equal(name, "chat history session_id", history.session_id,
