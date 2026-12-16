@@ -163,6 +163,9 @@ def check_follow_up(binary, root, server):
             return conn.execute('SELECT count(*) FROM delegation_decisions').fetchone()[0]
 
     with service(binary, root, server, 128000) as wire:
+        assert not wire.call('session.chat.history')['turns']
+    assert not list(state.glob('follow-ups-*'))
+    with service(binary, root, server, 128000) as wire:
         def break_save(request):
             check_presented_tools(request)
             assert social_tools(request, primary=True), request.get('tools')

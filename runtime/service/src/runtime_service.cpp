@@ -424,7 +424,7 @@ void run_dialog_turn(const std::shared_ptr<detail::ServiceCore> &core, std::stri
     };
     std::shared_ptr<const mira::PendingFollowUp> pending;
     std::optional<mira::ManagedFollowUpBinding> follow_up;
-    if (core->follow_ups && session_id == core->primary_history)
+    if (session_id == core->primary_history && core->follow_ups)
         follow_up.emplace(*core->follow_ups, core->follow_up_route, pending);
     mirage::integration::DialogCompletion completion =
         core->model_layer ? core->model_layer->complete_turn(
@@ -728,6 +728,14 @@ bool stop_follow_ups(ServiceCore &core) {
 bool start_follow_ups(const std::shared_ptr<ServiceCore> &core, std::filesystem::path root) try {
     if (!core->session_state_store || !core->dispatch_environment || !core->model_layer)
         return true;
+    // Empty histories have no durable ID. Wait for a saved admission before
+    // opening a route, or every idle launch would orphan an empty database.
+    {
+        std::lock_guard lock(core->dialogs.mutex);
+        const auto primary = core->dialogs.sessions.find(core->primary_history);
+        if (primary == core->dialogs.sessions.end() || primary->second.turns.empty())
+            return true;
+    }
     const auto identity = core->host.agent_identity();
     auto provider = core->model_layer->follow_up_provider();
     if (!identity || !provider)
@@ -3226,8 +3234,14 @@ struct RuntimeService::Impl {
         const auto persist = [&] {
             using Storage = mira::ManagedConversation::TurnPersistence;
             const auto saved = detail::persist_session_state(core, {}, false, true, session_id);
-            if (saved.ok)
+            if (saved.ok) {
+                // The admitted driver is gated until acknowledge. Only the
+                // default history driver borrows this owner.
+                if (session_id == core->primary_history && !core->follow_ups &&
+                    !detail::start_follow_ups(core, config.session_state_directory))
+                    std::cerr << "mirage-service: follow-up dispatch unavailable\n";
                 return Storage::Accepted;
+            }
             return saved.durability_uncertain ? Storage::Uncertain : Storage::NotWritten;
         };
         const auto acknowledge = [&] {
