@@ -25,6 +25,7 @@ struct Trial {
     std::atomic_int requests{0}, reads{0}, replies{0};
     std::atomic_bool saw_content{false}, saw_window{false};
     bool discovery = false;
+    bool recalled_episode = false, recalled_commitment = false;
     std::vector<TaskId> owners;
     JsonValue old_input;
     ToolId window_tool;
@@ -51,11 +52,12 @@ class Reader final : public IModelProvider {
         };
         const int round = ++trial_.requests;
         const int read_round = trial_.discovery ? 3 : 1;
-        const int last_call = round > 6 ? 10 : trial_.discovery ? 5 : 1;
-        const bool expect_read = round >= read_round && round <= read_round + 1;
+        const int last_call = !trial_.discovery ? 2 : round > 6 ? 10 : 5;
+        const bool expect_read =
+            trial_.discovery ? round >= read_round && round <= read_round + 1 : trial_.read_allowed;
         if ((tool("read") != request.tools.end()) != expect_read ||
             (tool("desktop.window.front") != request.tools.end()) !=
-                ((round >= 5 && round <= 6) || round >= 10) ||
+                (trial_.discovery && ((round >= 5 && round <= 6) || round >= 10)) ||
             (tool("decide_follow_up") == request.tools.end()) !=
                 (profile().capabilities.limits.max_tools_per_request == 4) ||
             tool("write") != request.tools.end() || tool("edit") != request.tools.end() ||
@@ -65,6 +67,15 @@ class Reader final : public IModelProvider {
             throw std::runtime_error("unexpected managed tool exposure");
         for (const auto &input : request.input)
             for (const auto &part : input.content) {
+                if (!trial_.discovery && round == 5) {
+                    if (const auto *text = std::get_if<TextPart>(&part)) {
+                        trial_.recalled_episode |=
+                            text->text.find("=conversation answered") != std::string::npos;
+                        trial_.recalled_commitment |=
+                            text->text.find("pending goals=1, active recurring plans=0") !=
+                            std::string::npos;
+                    }
+                }
                 const auto *result = std::get_if<ToolResultPart>(&part);
                 if (!result)
                     continue;
@@ -100,6 +111,14 @@ class Reader final : public IModelProvider {
             if (round == read_round) {
                 call.provider_name = "read";
                 call.arguments = JsonValue{JsonValue::Object{{"path", "note.txt"}}};
+            } else if (!trial_.discovery) {
+                if (!trial_.saw_content)
+                    throw std::runtime_error("missing read result before follow-up");
+                call.provider_name = "decide_follow_up";
+                call.arguments = JsonValue{JsonValue::Object{{"choice", "accept"},
+                                                             {"quote", "done"},
+                                                             {"after_seconds", 3600},
+                                                             {"interval_seconds", 0}}};
             } else if (round == 1) {
                 call.provider_name = "discover_tools";
                 call.arguments = JsonValue{JsonValue::Object{{"query", "read"}}};
@@ -241,13 +260,14 @@ void exercise(kairo::Executor &executor, std::size_t slots) {
                                         ++trial.replies;
                                     return ReplyDelivery::Delivered;
                                 }};
-    auto opened = ManagedConversation::open(std::move(config), std::move(channel));
+    auto opened = ManagedConversation::open(config, channel);
     if (!opened) {
         std::fprintf(stderr, "open failed: %s\n", opened.error().safe_message.c_str());
         MIRAGE_CHECK(opened);
         return;
     }
     ConversationMessage message{principal, "input-1", "desktop", "local", "Read note.txt"};
+    const auto original = message;
     const auto receive = [&] { return opened.value()->receive(message, make_control_context()); };
     auto first = receive();
     if (!first)
@@ -259,7 +279,7 @@ void exercise(kairo::Executor &executor, std::size_t slots) {
     message.text = "Read note.txt";
     auto replay = receive();
     MIRAGE_CHECK(replay && replay.value().duplicate);
-    MIRAGE_CHECK(trial.requests == (discovery ? 6 : 2) && trial.saw_content);
+    MIRAGE_CHECK(trial.requests == (discovery ? 6 : 3) && trial.saw_content);
     MIRAGE_CHECK(trial.saw_window == discovery && simulated->input_log.empty());
     MIRAGE_CHECK(trial.reads == 1 && trial.replies == 1);
     MIRAGE_CHECK(session.observation_of(workspace.root() / "note.txt").has_value());
@@ -280,11 +300,35 @@ void exercise(kairo::Executor &executor, std::size_t slots) {
         MIRAGE_CHECK(trial.input_grants == 0 && simulated->input_log.empty());
         MIRAGE_CHECK(trial.requests == 11 && trial.reads == 1 && trial.replies == 2);
     } else {
+        MIRAGE_CHECK(first && !first.value().memory_error && !first.value().needs_reconciliation &&
+                     first.value().delegation &&
+                     first.value().delegation->choice == DelegationChoice::Accept &&
+                     first.value().delegation->obligation && !first.value().delegation->recurring);
         trial.read_allowed = false;
         message.text = "Check available tools after revocation";
         const auto second = receive();
         MIRAGE_CHECK(second && !second.value().duplicate);
-        MIRAGE_CHECK(trial.requests == 3 && trial.reads == 1 && trial.replies == 2);
+        MIRAGE_CHECK(trial.requests == 4 && trial.reads == 1 && trial.replies == 2);
+        MIRAGE_CHECK(opened.value()->close());
+        auto reopened = ManagedConversation::open(config, channel);
+        MIRAGE_CHECK(reopened);
+        if (!reopened)
+            return;
+        const auto duplicate = reopened.value()->receive(original, make_control_context());
+        MIRAGE_CHECK(first && duplicate && duplicate.value().duplicate &&
+                     !duplicate.value().needs_reconciliation &&
+                     duplicate.value().delivery_id == first.value().delivery_id &&
+                     duplicate.value().delegation == first.value().delegation);
+        MIRAGE_CHECK(trial.requests == 4 && trial.owners.size() == 2 && trial.replies == 2);
+        message.input_id = "input-3";
+        message.text = "How was the conversation answered?";
+        const auto recalled = reopened.value()->receive(message, make_control_context());
+        MIRAGE_CHECK(recalled && !recalled.value().memory_error && !recalled.value().duplicate);
+        MIRAGE_CHECK(trial.recalled_episode && trial.recalled_commitment);
+        MIRAGE_CHECK(trial.requests == 5 && trial.owners.size() == 3 && trial.reads == 1 &&
+                     trial.replies == 3);
+        MIRAGE_CHECK(reopened.value()->close());
+        return;
     }
     MIRAGE_CHECK(opened.value()->close());
 }
