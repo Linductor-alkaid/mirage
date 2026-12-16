@@ -102,6 +102,8 @@ Linux Debug 私有桌面全量 144/144，格式、公共头检查通过。真实
 
 2026-12-16，M15-29k1 在旧版 `8c60c91` 强制终止已发出 MCP 调用的服务，重启后 `session.chat.history` 拒绝查询原会话。修复后 `persistence_test`、`native_agent_integration_test`、`mcp_service_acceptance`、`mcp_offline_approval` 及隔离夹具 6/6 通过。临时文件占用时拒绝追加和替换，历史和序号保持不变。强制退出前远端收到一次调用，重启后只重新发现工具，原轮次显示失败且同一会话可继续。完整收发迁移和新 IPC 请求重投去重仍属 M15-29k。
 
+2026-12-16，`029ddc5` Linux Debug 私有 X11 全量 144/144 通过，格式和公共头检查通过。再次验证三档权限各 19 页、重启历史、桌面窗口激活和托盘同轮混合工具。使用回环模型、独立 MCP 服务与隔离产品状态。Windows、native frontend 和第三方云端服务由 Mirage 维护者在目标系统、图形环境与授权就绪后补验。
+
 ## M15-28 感知归属迁移
 
 按 [DEC-160](../decisions/DEC-160-agent-perception.md) 分步消费 Mira M39。
