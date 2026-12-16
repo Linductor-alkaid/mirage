@@ -41,6 +41,12 @@ def sign_reviewed_listing(root, digest_tool, openssl):
                   inputSchema=dict(type='object', additionalProperties=False))
              for name in ('hidden', 'remote_read')]
     source = root / 'tools.json'
+    # An ungranted member on the first page must also be safe to deploy.
+    for name in ('wait', 'decide.follow-up', 'run_workflow', 'memory.start'):
+        source.write_text(json.dumps([dict(tools[0], name=name), tools[1]]))
+        rejected = subprocess.run([digest_tool, 'fixture.mcp', 'fixture', '1', '4096', source],
+                                  capture_output=True, timeout=5)
+        assert rejected.returncode == 1 and not rejected.stdout, rejected
     source.write_text(json.dumps(tools))
     digest = root / 'digest.bin'
     value = subprocess.check_output([digest_tool, 'fixture.mcp', 'fixture', '1', '4096', source],

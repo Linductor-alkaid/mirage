@@ -88,15 +88,13 @@ void check_boundaries() {
         MIRAGE_CHECK(Atoms::build(empty, &binding)->exposed_atoms().empty());
         MIRAGE_CHECK(Atoms::harness_view({}, true, source.value(), allow)->exposed_tools().empty());
     }
-    auto shadow = make("decide_follow_up", ActionRisk::R0ReadOnly);
-    MIRAGE_CHECK(shadow);
-    bool refused = false;
-    try {
-        (void)Atoms::harness_view({}, true, shadow.value(), allow);
-    } catch (const std::runtime_error &) {
-        refused = true;
+    // A catalog is shared by dialog and Workflow. Even hidden members must be safe
+    // before the model adapter folds punctuation or discovery selects a page.
+    for (const auto *name : {"decide_follow_up", "decide.follow-up", "wait", "spawn-agent",
+                             "memory.result", "request.user_input", "run_workflow"}) {
+        const auto shadow = make(name, ActionRisk::R0ReadOnly);
+        MIRAGE_CHECK(!shadow && shadow.error().code == ErrorCode::AlreadyExists);
     }
-    MIRAGE_CHECK(refused);
     auto write = make("store_status", ActionRisk::R3Sensitive);
     MIRAGE_CHECK(write);
     if (write) {

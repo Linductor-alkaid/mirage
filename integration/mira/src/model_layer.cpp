@@ -482,8 +482,7 @@ void capture_context_usage(DialogCompletion &completion, const mira::ModelRespon
 }
 
 bool ModelLayerConfig::valid(std::string &error) const {
-    if (deployment_tools && (!deployment_tools->catalog || !deployment_tools->authorize ||
-                             deployment_tools->catalog->contains("wait"))) {
+    if (deployment_tools && (!deployment_tools->catalog || !deployment_tools->authorize)) {
         error = "invalid deployment tools";
         return false;
     }

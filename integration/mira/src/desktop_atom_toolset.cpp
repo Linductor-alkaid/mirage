@@ -1544,7 +1544,7 @@ DesktopAtomToolset::admit_workflow(mira::HostToolModule module, const Deployment
     if (deployment && deployment->authorize_workflow) {
         shared = deployment->catalog;
         grant = deployment->authorize_workflow;
-        if (!shared || shared->contains("wait"))
+        if (!shared)
             throw std::runtime_error("invalid workflow deployment tools");
     }
     if (!module.manifest.tools.empty()) {
@@ -1778,7 +1778,7 @@ DesktopAtomToolset::harness_catalog(const DesktopToolContext &desktop,
 std::shared_ptr<mira::BuiltinToolRegistry> DesktopAtomToolset::harness_view(
     const std::shared_ptr<const mira::ToolCatalog> &catalog, bool full_access,
     std::shared_ptr<const mira::ToolCatalog> deployment, mira::ToolGrant grant) {
-    if (deployment && (!grant || deployment->contains("wait")))
+    if (deployment && !grant)
         throw std::runtime_error("invalid deployment tools");
     if (!catalog && !deployment)
         return std::make_shared<mira::BuiltinToolRegistry>();
