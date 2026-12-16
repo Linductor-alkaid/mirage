@@ -62,7 +62,7 @@ def exercise(cli, root, endpoint, mode):
                 launch()
             wire = Wire(socket)
             with contextlib.closing(wire.sock):
-                owner = wire.call('session.open')['session_id']
+                owner = None if mode == 'tray' else wire.call('session.open')['session_id']
                 model.tool_sequence = [('remote_read', {})]
                 if mode == 'tray':
                     model.tool_sequence += [('desktop_vision_content', {'action': 'navigation'}),

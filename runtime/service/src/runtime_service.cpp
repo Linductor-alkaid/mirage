@@ -2843,7 +2843,6 @@ struct RuntimeService::Impl {
             }
             detail::DialogTurnRecord record;
             record.pet_text_feed = pet_feed;
-            record.agent_task_id = agent_task_id;
             record.submission = {request.message_id, request.access, request.reasoning,
                                  request.replace_turn_id};
             record.turn_id = conversation::generate_id();

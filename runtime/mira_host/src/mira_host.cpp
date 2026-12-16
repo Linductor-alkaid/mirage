@@ -253,28 +253,14 @@ MiraHost::start(std::shared_ptr<mirage::integration::DesktopEnvironmentBinding> 
 
     impl_->status.store(HostStatus::Starting);
 
-    if (const auto initialized = impl_->runtime.initialize(); !initialized) {
+    const auto binding_id = impl_->runtime.initialize(environment, impl_->config.command_wait);
+    if (!binding_id) {
         impl_->status.store(HostStatus::Failed);
-        return failed(pinned_error(initialized.error()));
+        return failed(pinned_error(binding_id.error()));
     }
     impl_->runtime_initialized = true;
-
-    const auto session = impl_->runtime.open_session(environment);
-    if (!session) {
-        impl_->release_pinned_runtime();
-        impl_->status.store(HostStatus::Failed);
-        return failed(pinned_error(session.error()));
-    }
-    impl_->session_id = session.value().id;
+    impl_->session_id = binding_id.value();
     impl_->environment = environment;
-    const auto receipt = session.value().command.receipt(impl_->config.command_wait);
-    if (!receipt || receipt.value().status != mira::ReceiptStatus::Accepted) {
-        impl_->release_pinned_runtime();
-        impl_->status.store(HostStatus::Failed);
-        return failed(receipt ? host_error("pinned_runtime", "session open command was rejected")
-                              : pinned_error(receipt.error()));
-    }
-
     impl_->status.store(HostStatus::Running);
     return HostOutcome{true, {}};
 }
@@ -299,7 +285,7 @@ TaskSubmissionResult MiraHost::submit_task(const std::string &goal) {
     // via its input seam, not by rewriting the goal.
     mira::TaskSpec task_spec;
     task_spec.goal = goal;
-    const auto submission = impl_->runtime.submit_task(impl_->session_id, std::move(task_spec));
+    const auto submission = impl_->runtime.submit_task(std::move(task_spec));
     if (!submission) {
         return TaskSubmissionResult{false, {}, pinned_error(submission.error())};
     }

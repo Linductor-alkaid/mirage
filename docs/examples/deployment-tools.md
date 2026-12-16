@@ -33,7 +33,7 @@ mirage-service --config /path/to/service.json --mcp-config /path/to/mcp.json
 }
 ```
 
-- `sessions` 填入 `session.open` 返回的产品会话 ID。使用 `["*"]` 会授权所有有身份的会话，包括以后新建的会话。纯聊天仍然看不到工具。
+- `sessions` 填入产品历史 ID。默认历史可通过省略 `session_id` 的 `session.chat.history` 获取，额外历史使用 `session.open` 的返回值。空历史不会持久化。使用 `["*"]` 会授权所有有身份的会话，包括以后新建的会话。纯聊天仍然看不到工具。
 - `read_tools` 是允许调用的只读工具名。授权范围包括符合该工具参数规格的全部调用。完整访问的会话也受这份名单限制。需按实参细分授权时使用下方 C++ 接口。
 - 使用模块版本 `1.0.0` 和 `ed25519` 算法，按 [Mira 离线审批说明](../../third_party/mira/docs/api/model-agent-loop.md#固定公钥验证进程外清单) 签署完整清单。并发上限和结果字节预算参与签名。签名不覆盖端点、授权范围和公钥本身。部署文件是信任根，不能交给模型或不受信任的工具改写。
 - 使用 HTTPS 和系统信任库。仅对本机测试开放 `http://127.0.0.1:端口/路径`。此入口不支持凭据、URL 查询参数、重定向或 stdio。`service.json` 和模型设置界面不保存部署信息。

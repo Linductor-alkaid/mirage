@@ -294,7 +294,7 @@ class MiraHost {
     HostStatus status() const;
 
     /// Binds the desktop environment bridge and starts hosting: initializes
-    /// the pinned runtime, then opens the primary session on it. `binding`
+    /// Mira with the environment it will use for task admission. `binding`
     /// must be a mirage::integration::DesktopEnvironmentBinding whose most
     /// derived type also implements the pinned environment contract; a
     /// binding that does not fails start() closed (invalid_argument).
