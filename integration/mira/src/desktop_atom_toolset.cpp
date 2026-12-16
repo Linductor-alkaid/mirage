@@ -1432,34 +1432,39 @@ AtomRegistration knowledge_activate(const DesktopToolContext &desktop) {
     return registration;
 }
 
-} // namespace
+constexpr std::string_view workflow_module_id = "mirage.workflow";
 
-struct DesktopAtomToolset::Impl final {
-    std::shared_ptr<mira::BuiltinToolRegistry> registry =
-        std::make_shared<mira::BuiltinToolRegistry>();
-};
+mira::HostToolModule desktop_source(std::string_view id) {
+    mira::HostToolModule source;
+    auto &manifest = source.manifest;
+    manifest.module_id = id;
+    manifest.version = {1, 0, 0};
+    manifest.origin = mira::ToolModuleOrigin::HostProvided;
+    manifest.signer = "mirage";
+    manifest.resources = {1, mira::kDefaultToolBridgeLimits.max_result_bytes};
+    return source;
+}
 
-std::shared_ptr<DesktopAtomToolset>
-DesktopAtomToolset::build(mirage::desktop::DesktopEnvironment *environment, AtomPermissionGate gate,
-                          const AtomOverlayFeed &feed,
-                          std::shared_ptr<mirage::desktop::ActionCoordinator> actions,
-                          detail::PetExclusion exclude_pet) {
-    auto toolset = std::shared_ptr<DesktopAtomToolset>(new DesktopAtomToolset());
-    toolset->impl_ = std::make_unique<Impl>();
-    if (environment == nullptr) {
-        return toolset; // No environment, no atoms: the empty registry is honest.
-    }
+mira::HostToolModule workflow_module(mirage::desktop::DesktopEnvironment *environment,
+                                     AtomPermissionGate gate, const AtomOverlayFeed &feed,
+                                     std::shared_ptr<mirage::desktop::ActionCoordinator> actions,
+                                     const detail::PetExclusion &exclude_pet) {
+    auto source = desktop_source(workflow_module_id);
+    if (!environment)
+        return source;
 
     // Candidates are materialized per available provider; registration is
     // fail closed on the pinned side (schema subset, wire-name collisions),
     // so a rejected atom aborts the build instead of silently shrinking the
     // catalog.
-    const auto register_atom = [&registry = *toolset->impl_->registry,
-                                exclude_pet](AtomRegistration &&candidate) {
+    const auto register_atom = [registry = DesktopToolSink(source),
+                                &exclude_pet](AtomRegistration &&candidate,
+                                              DesktopToolSink::ResultShape shape =
+                                                  DesktopToolSink::ResultShape::Object) {
         candidate.handler = detail::exclude_pet_during(candidate.spec.wire_name,
                                                        std::move(candidate.handler), exclude_pet);
         const auto registered =
-            registry.register_tool(std::move(candidate.spec), std::move(candidate.handler));
+            registry.register_tool(std::move(candidate.spec), std::move(candidate.handler), shape);
         if (!registered) {
             // Internal invariant: the static table registers clean schemas
             // and unique wire names; a failure here is a build-order bug.
@@ -1513,31 +1518,68 @@ DesktopAtomToolset::build(mirage::desktop::DesktopEnvironment *environment, Atom
             desktop.gate = gate;
             desktop.overlay = feed;
             desktop.actions = actions;
-            register_atom(knowledge_activate(desktop));
+            register_atom(knowledge_activate(desktop), DesktopToolSink::ResultShape::String);
         }
     }
-    return toolset;
+    return source;
+}
+} // namespace
+
+std::shared_ptr<DesktopAtomToolset>
+DesktopAtomToolset::admit_workflow(mira::HostToolModule module) {
+    auto tools = std::shared_ptr<DesktopAtomToolset>(new DesktopAtomToolset());
+    if (module.manifest.tools.empty()) {
+        tools->registry_ = std::make_shared<mira::BuiltinToolRegistry>();
+        return tools;
+    }
+    mira::ModuleTrustConfig trust;
+    trust.host_provided_allowlist = {std::string(workflow_module_id)};
+    std::vector<mira::HostToolModule> modules;
+    modules.push_back(std::move(module));
+    auto catalog = mira::ToolCatalog::create(std::move(trust), std::move(modules));
+    if (!catalog)
+        throw std::runtime_error("workflow tool admission failed: " + catalog.error().safe_message);
+    // Platform permission is resource-specific and remains inside each gated handler.
+    auto view =
+        catalog.value()->view({}, [](std::string_view id, const mira::ModuleToolSpec &,
+                                     const JsonValue *) { return id == workflow_module_id; });
+    if (!view)
+        throw std::runtime_error("workflow tool projection failed: " + view.error().safe_message);
+    tools->registry_ = std::move(view).value();
+    return tools;
+}
+
+std::shared_ptr<DesktopAtomToolset>
+DesktopAtomToolset::build(mirage::desktop::DesktopEnvironment *environment, AtomPermissionGate gate,
+                          const AtomOverlayFeed &feed,
+                          std::shared_ptr<mirage::desktop::ActionCoordinator> actions,
+                          detail::PetExclusion exclude_pet) {
+    return admit_workflow(
+        workflow_module(environment, std::move(gate), feed, std::move(actions), exclude_pet));
 }
 
 std::shared_ptr<DesktopAtomToolset> DesktopAtomToolset::build(const DesktopToolContext &desktop) {
-    auto tools = build(desktop.environment.get(), desktop.gate, desktop.overlay, desktop.actions,
-                       desktop.exclude_pet);
-    detail::register_local_visual_knowledge(*tools->registry(), desktop);
+    auto source = workflow_module(desktop.environment.get(), desktop.gate, desktop.overlay,
+                                  desktop.actions, desktop.exclude_pet);
+    DesktopToolSink sink(source);
+    detail::register_local_visual_knowledge(sink, desktop);
     if (desktop.environment && desktop.environment->application() && desktop.actions &&
         (desktop.gate || desktop.authorize)) {
         auto handoff = verified_application_handoff(desktop);
         handoff.handler = detail::exclude_pet_during(
             handoff.spec.wire_name, std::move(handoff.handler), desktop.exclude_pet);
-        if (!tools->registry()->register_tool(std::move(handoff.spec), std::move(handoff.handler)))
+        if (!sink.register_tool(std::move(handoff.spec), std::move(handoff.handler),
+                                DesktopToolSink::ResultShape::String))
             throw std::logic_error("workflow application handoff registration rejected");
     }
-    return tools;
+    return admit_workflow(std::move(source));
 }
 
 DesktopAtomToolset::~DesktopAtomToolset() = default;
 
 mira::Result<void> DesktopToolSink::register_tool(mira::BuiltinToolSpec spec,
-                                                  mira::BuiltinToolHandler handler) const {
+                                                  mira::BuiltinToolHandler handler,
+                                                  ResultShape shape) const {
     if (registry_)
         return registry_->register_tool(std::move(spec), std::move(handler));
     mira::ModuleToolSpec member;
@@ -1545,7 +1587,8 @@ mira::Result<void> DesktopToolSink::register_tool(mira::BuiltinToolSpec spec,
     member.version = spec.version;
     member.description = std::move(spec.description);
     member.arguments_schema = std::move(spec.parameters_schema);
-    member.result_schema.root = JsonValue{JsonValue::Object{{"type", "object"}}};
+    member.result_schema.root =
+        JsonValue{JsonValue::Object{{"type", shape == ResultShape::String ? "string" : "object"}}};
     member.side_effect =
         spec.has_side_effects ? mira::ActionRisk::R3Sensitive : mira::ActionRisk::R0ReadOnly;
     if (!handler || !module_->handlers.emplace(member.name, std::move(handler)).second) {
@@ -1562,13 +1605,7 @@ namespace {
 mira::HostToolModule desktop_module(const DesktopToolContext &desktop,
                                     const mirage::desktop::CancelToken &cancel,
                                     const Decorator &decorate) {
-    mira::HostToolModule source;
-    auto &manifest = source.manifest;
-    manifest.module_id = "mirage.desktop";
-    manifest.version = {1, 0, 0};
-    manifest.origin = mira::ToolModuleOrigin::HostProvided;
-    manifest.signer = "mirage";
-    manifest.resources = {1, mira::kDefaultToolBridgeLimits.max_result_bytes};
+    auto source = desktop_source("mirage.desktop");
     if (!desktop.environment)
         return source;
     auto observation = std::make_shared<HarnessObservation>();
@@ -1758,12 +1795,12 @@ std::shared_ptr<mira::BuiltinToolRegistry> DesktopAtomToolset::harness_view(
 }
 
 std::shared_ptr<mira::BuiltinToolRegistry> DesktopAtomToolset::registry() const {
-    return impl_->registry;
+    return registry_;
 }
 
 std::vector<DesktopAtomView> DesktopAtomToolset::exposed_atoms() const {
     std::vector<DesktopAtomView> atoms;
-    for (const auto &tool : impl_->registry->exposed_tools()) {
+    for (const auto &tool : registry_->exposed_tools()) {
         DesktopAtomView view;
         view.wire_name = tool.wire_name;
         view.version = std::to_string(tool.version.major) + "." +

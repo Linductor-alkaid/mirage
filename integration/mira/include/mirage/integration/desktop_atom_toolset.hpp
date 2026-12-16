@@ -36,8 +36,8 @@ struct DesktopAtomView final {
     std::string parameters_schema_json;
 };
 
-/// The desktop atom toolset (DEC-024): builds the pinned BuiltIn tool
-/// registry that carries Mirage's desktop capability atoms, so workflow
+/// The desktop atom toolset (DEC-024, DEC-161) projects the admitted
+/// mirage.workflow module into one binding's execution view, so workflow
 /// ToolCall steps dispatch real provider actions and
 /// `workflow.atom.catalog` projects the exposed view. Provider atoms and the
 /// DEC-067 local semantic composite register only when their prerequisites
@@ -103,8 +103,8 @@ class DesktopAtomToolset final {
   private:
     DesktopAtomToolset() = default;
 
-    struct Impl;
-    std::unique_ptr<Impl> impl_;
+    static std::shared_ptr<DesktopAtomToolset> admit_workflow(mira::HostToolModule module);
+    std::shared_ptr<mira::BuiltinToolRegistry> registry_;
 };
 
 } // namespace mirage::integration

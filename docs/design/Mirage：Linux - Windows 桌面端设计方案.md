@@ -907,8 +907,8 @@ M1 阶段 Local IPC 的落地形态由 [DEC-007](../decisions/DEC-007-local-ipc-
   可运行投影）、`workflow.save`（草稿 = pinned `not_validated` 版本，可解析
   不可运行）、`workflow.publish`（pinned DryRun 门禁入库，内容寻址 + 幂等）、
   `workflow.delete`（产品目录条目移除；pinned 版本历史追加式不可变）、
-  `workflow.atom.catalog`（宿主 BuiltIn 注册表 exposed view 承载，DEC-022：
-  不自建第二套目录模型）、`workflow.runs`（运行状态快照事实源）、
+  `workflow.atom.catalog`（按 [DEC-161](../decisions/DEC-161-host-tool-catalog.md) 将桌面原子以 `mirage.workflow` 模块准入，由 Mira 执行视图承载。
+  动态发布的工作流在同一视图内提供调用入口，平台授权在执行时复核）、`workflow.runs`（运行状态快照事实源）、
   `workflow.run`（库路径准入 + 异步驱动）、`workflow.cancel`（幂等取消）。
   hello 以 `workflows` 能力成员通告。
 - **运行监控事件化**：`workflow.run_updated`（run_id、workflow_id、状态、纪

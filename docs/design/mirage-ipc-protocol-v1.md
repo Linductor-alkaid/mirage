@@ -258,7 +258,7 @@
 | `runnable` | boolean | head 记录是否可运行（`dry_run_passed` / `validated` 为 true，W-04） |
 | `updated_at_ms` | integer | 非负整数；服务侧最近一次 save / publish 的墙钟时刻 |
 
-`tools[i]`（`ExposedTool`，成员按 wire 顺序；宿主 BuiltIn 注册表 exposed view，
+`tools[i]`（`ExposedTool`，成员按 wire 顺序；Mira 工作流执行视图，
 DEC-022 决策 1：目录经 pinned 投影承载，不自建第二套目录模型）：
 
 | 成员 | 类型 | 约束 |

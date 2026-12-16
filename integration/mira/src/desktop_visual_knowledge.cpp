@@ -25,8 +25,7 @@ mira::Error failure(const char *code, bool effects = false) {
 }
 } // namespace
 
-void register_local_visual_knowledge(mira::BuiltinToolRegistry &registry,
-                                     const DesktopToolContext &desktop) {
+void register_local_visual_knowledge(DesktopToolSink registry, const DesktopToolContext &desktop) {
     if (!desktop.environment || !desktop.actions || !desktop.mark || !desktop.ocr ||
         !desktop.with_visual_reference || !desktop.environment->window() ||
         !desktop.environment->screen() || !desktop.environment->input() ||
@@ -68,7 +67,8 @@ void register_local_visual_knowledge(mira::BuiltinToolRegistry &registry,
                     return failure("knowledge_initialization_failed");
                 }
             },
-            desktop.exclude_pet));
+            desktop.exclude_pet),
+        DesktopToolSink::ResultShape::String);
     if (!registered)
         throw std::logic_error("local visual knowledge registration rejected");
 }
