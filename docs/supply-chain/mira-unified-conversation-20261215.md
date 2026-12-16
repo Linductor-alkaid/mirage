@@ -61,3 +61,7 @@ M15-29k22 按 [DEC-161](../decisions/DEC-161-host-tool-catalog.md) 从 `da36407`
 ## 2026-12-16 工具历史与受管记忆合并
 
 M15-29k25 按 [DEC-161](../decisions/DEC-161-host-tool-catalog.md) 从 `71ffc4b` 升级至 `9b51137f5825b8d7c5c91a74672a7f5d372840f2`。核对 `ManagedTurnExecution` 的记忆借用时限、Gateway 已绑定时拒绝和历史候选额度。离线配置已核对 gitlink、锁和嵌套依赖。无新增依赖、许可、权限或网络请求。回退时一并恢复 gitlink 和锁。远端构建前需发布 Mira 修订。验证见 [M15](../plans/m15-supervised-rpa-experience.md)。
+
+## 2026-12-16 当前档案偏好
+
+M15-29k26 从 `9b51137` 升级到 `e1e5336`。无关键词的自动召回只允许本人已确认的活跃偏好进入处理器。无新增第三方依赖、许可、凭据或链接目标。回退时同步撤销宿主偏好接线并恢复 gitlink 和依赖锁。远端构建前须发布 Mira 修订。验证见 [M15](../plans/m15-supervised-rpa-experience.md)。

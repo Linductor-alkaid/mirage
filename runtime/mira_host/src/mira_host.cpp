@@ -10,6 +10,7 @@
 #include <mira/workflow_recovery.hpp>
 #include <mira/workflow_runtime.hpp>
 #include <mirage/integration/workflow_learning_memory.hpp>
+#include <mirage/integration/workflow_learning_store.hpp>
 #include <mirage/integration/workflow_recovery_model.hpp>
 
 #include <algorithm>
@@ -183,7 +184,7 @@ struct MiraHost::Impl {
     mira::MiraRuntime runtime;
     std::atomic<HostStatus> status{HostStatus::Stopped};
     mira::SessionId session_id;
-    std::string agent_subject;
+    std::shared_ptr<const integration::LocalAgentIdentity> agent_identity;
     // Shared with the workflow runtime.
     std::shared_ptr<mira::IEnvironment> environment;
     bool runtime_initialized = false;
@@ -288,7 +289,8 @@ HostOutcome MiraHost::start(std::shared_ptr<mirage::integration::DesktopEnvironm
         impl_->status.store(HostStatus::Failed);
         return failed(host_error("pinned_runtime", "local profile binding failed"));
     }
-    impl_->agent_subject = mira::memory_user_scope(bound.value().principal).subject_id;
+    impl_->agent_identity =
+        std::make_shared<const integration::LocalAgentIdentity>(bound.value().principal);
     impl_->session_id = binding_id.value();
     impl_->environment = environment;
     impl_->status.store(HostStatus::Running);
@@ -334,8 +336,8 @@ TaskSubmissionResult MiraHost::submit_task(const std::string &goal) {
         true, TaskIdentity{submission.value().id.to_string()}, {}, primary_session()};
 }
 
-std::string MiraHost::agent_subject() const {
-    return status() == HostStatus::Running ? impl_->agent_subject : std::string{};
+std::shared_ptr<const integration::LocalAgentIdentity> MiraHost::agent_identity() const {
+    return status() == HostStatus::Running ? impl_->agent_identity : nullptr;
 }
 
 SessionIdentity MiraHost::primary_session() const {

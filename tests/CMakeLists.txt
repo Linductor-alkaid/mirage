@@ -1936,7 +1936,10 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND TARGET mirage-service AND Python3_Inte
     add_test(NAME tool_history_acceptance COMMAND "${Python3_EXECUTABLE}" -B
         "${CMAKE_CURRENT_SOURCE_DIR}/manual/unified_conversation_acceptance.py"
         "$<TARGET_FILE:mirage-service>" --tool-history)
-    set_tests_properties(tool_history_acceptance PROPERTIES LABELS "integration;runtime" TIMEOUT 60)
+    add_test(NAME tool_preferences_acceptance COMMAND "${Python3_EXECUTABLE}" -B
+        "${CMAKE_CURRENT_SOURCE_DIR}/manual/unified_conversation_acceptance.py"
+        "$<TARGET_FILE:mirage-service>" --tool-preferences "$<TARGET_FILE:workflow_learning_store_test>")
+    set_tests_properties(tool_history_acceptance tool_preferences_acceptance PROPERTIES LABELS "integration;runtime" TIMEOUT 60)
 endif()
 if(UNIX AND Python3_Interpreter_FOUND)
     add_test(NAME workflow_recovery_cli_test

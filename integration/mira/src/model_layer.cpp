@@ -1812,6 +1812,30 @@ DialogCompletion ModelLayer::complete_turn(
             return evidence;
         };
     }
+    // The serialized turn owns both the recall service and the gateway sink.
+    std::unique_ptr<mira::MemoryAgentService> memory;
+    struct ResetUseSink {
+        mira::ModelGateway &gateway;
+        ~ResetUseSink() { gateway.set_memory_use_sink({}); }
+    } reset_use_sink{*impl_->gateway};
+    if (learning) {
+        auto recalled = learning->recall_preferences(impl_->executor, turn, turn_context);
+        if (!recalled) {
+            completion.cancelled = cancel.cancelled() || turn_context.cancelled();
+            completion.failed = !completion.cancelled;
+            completion.error = "local preference recall failed";
+            return finish();
+        }
+        memory = std::move(recalled.value());
+        turn.memory = memory.get();
+        if (memory)
+            impl_->gateway->set_memory_use_sink([&](const auto &use) {
+                auto saved = learning->record_preference_use(use, turn_context);
+                if (!saved)
+                    std::cerr << "mirage-service: preference usage unavailable\n";
+                return saved;
+            });
+    }
     auto result = mira::ManagedConversation::execute_turn(*impl_->gateway, std::move(turn),
                                                           user_text, turn_context);
     auto annotate = [&](std::string &message) {

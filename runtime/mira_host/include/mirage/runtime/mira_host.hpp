@@ -17,6 +17,7 @@ class Executor;
 namespace mirage::integration {
 struct WorkflowRecoveryModel;
 struct WorkflowLearningMemory;
+struct LocalAgentIdentity;
 } // namespace mirage::integration
 
 namespace mirage::runtime {
@@ -301,8 +302,8 @@ class MiraHost {
     /// Fails on any non-Stopped state.
     HostOutcome start(std::shared_ptr<mirage::integration::DesktopEnvironmentBinding> binding,
                       const std::string &local_profile = {});
-    /// Opaque partition confirmed by the bound Runtime, never supplied by an IPC client.
-    std::string agent_subject() const;
+    /// Local identity confirmed by the bound Runtime, never supplied by an IPC client.
+    std::shared_ptr<const integration::LocalAgentIdentity> agent_identity() const;
 
     /// Admits a task with the given goal. Requires Running.
     TaskSubmissionResult submit_task(const std::string &goal);

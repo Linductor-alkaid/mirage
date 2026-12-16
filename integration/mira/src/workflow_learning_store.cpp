@@ -2,6 +2,7 @@
 #include <limits>
 #include <mira/json.hpp>
 #include <mira/memory_consolidation.hpp>
+#include <mira/model_gateway.hpp>
 #include <mirage/integration/workflow_learning_store.hpp>
 
 namespace mirage::integration {
@@ -21,6 +22,7 @@ constexpr std::string_view agent_task_kind = "mirage.agent.task.v1";
 } // namespace
 class WorkflowLearningStore::Impl final : public mira::IMemory {
   public:
+    std::shared_ptr<const LocalAgentIdentity> identity;
     std::optional<mira::MemoryScope> tasks;
     std::unique_ptr<mira::SqliteMemoryStore> store;
     mira::Result<mira::MemoryQueryResult> query(const mira::MemoryQuery &q) const override {
@@ -49,8 +51,10 @@ WorkflowLearningStore::~WorkflowLearningStore() {
 std::unique_ptr<WorkflowLearningStore>
 WorkflowLearningStore::open(kairo::Executor &executor, const std::filesystem::path &directory,
                             std::uint64_t max_bytes, std::string &error,
-                            std::string agent_subject) {
-    if (!agent_subject.empty() && !mira::digest_from_hex(agent_subject)) {
+                            std::shared_ptr<const LocalAgentIdentity> identity) {
+    if (identity &&
+        (identity->principal.tenant_id.is_nil() || identity->principal.user_id.is_nil() ||
+         identity->principal.host_id.is_nil() || !identity->principal.grants.empty())) {
         error = "invalid Agent experience subject";
         return {};
     }
@@ -88,9 +92,13 @@ WorkflowLearningStore::open(kairo::Executor &executor, const std::filesystem::pa
         return {};
     }
     auto impl = std::make_shared<Impl>();
-    if (!agent_subject.empty())
-        impl->tasks = mira::MemoryScope{mira::MemoryScopeKind::Agent,
-                                        "mirage.agent.tasks.v2/" + agent_subject, std::nullopt};
+    impl->identity = std::move(identity);
+    if (impl->identity)
+        impl->tasks =
+            mira::MemoryScope{mira::MemoryScopeKind::Agent,
+                              "mirage.agent.tasks.v2/" +
+                                  mira::memory_user_scope(impl->identity->principal).subject_id,
+                              std::nullopt};
     impl->store = std::move(opened.value());
     return std::unique_ptr<WorkflowLearningStore>(new WorkflowLearningStore(std::move(impl)));
 }
@@ -259,6 +267,67 @@ WorkflowLearningStore::tool_experience(const std::string &session_id, const std:
     else
         return std::nullopt;
     return mira::ConversationToolExperience{outcome, static_cast<std::uint64_t>(count)};
+}
+
+mira::Result<std::unique_ptr<mira::MemoryAgentService>>
+WorkflowLearningStore::recall_preferences(kairo::Executor &executor,
+                                          const mira::ManagedTurnExecution &turn,
+                                          const mira::OperationContext &context) const {
+    if (!impl_->store)
+        return closed();
+    if (!impl_->identity)
+        return std::unique_ptr<mira::MemoryAgentService>{};
+    mira::MemoryAgentConfig config;
+    config.recall_groups = {
+        {{mira::MemoryKind::Preference}, config.max_records, config.max_result_bytes, true}};
+    auto service = std::make_unique<mira::MemoryAgentService>(
+        executor, impl_, turn.events, turn.runtime, mira::MemoryAgentProcessor{}, config);
+    if (auto ready = service->initialize(); !ready)
+        return ready.error();
+    mira::MemoryWorkBinding binding;
+    binding.principal = impl_->identity->principal;
+    binding.scopes = {mira::memory_user_scope(binding.principal)};
+    binding.work = turn.spec;
+    binding.work.goal = "Recall confirmed local preferences";
+    binding.request_current = [context] {
+        return !context.cancelled_or_expired(mira::Timestamp::now());
+    };
+    if (auto bound = service->bind(std::move(binding)); !bound)
+        return bound.error();
+    mira::MemoryAgentRequest request;
+    request.task = context.task;
+    auto job = service->submit(std::move(request), context);
+    if (!job)
+        return job.error();
+    const auto &result = job.value().result.get();
+    if (!result)
+        return result.error();
+    if (auto reaped = service->reap(); !reaped)
+        return reaped.error();
+    return service;
+}
+
+mira::Result<void>
+WorkflowLearningStore::record_preference_use(const mira::MemoryUseReceipt &use,
+                                             const mira::OperationContext &context) const {
+    if (!impl_->store || !impl_->identity)
+        return closed();
+    const auto digest =
+        mira::memory_erasure_scope_digest(mira::memory_user_scope(impl_->identity->principal));
+    if (use.task != context.task || use.session != context.session ||
+        use.task_epoch != context.task_epoch ||
+        std::ranges::any_of(use.records,
+                            [&](const auto &ref) { return ref.scope_digest != digest; })) {
+        auto error = closed();
+        error.code = mira::ErrorCode::PermissionDenied;
+        error.safe_message = "preference usage outside the bound turn";
+        return error;
+    }
+    const auto saved = impl_->store->record_memory_use(
+        use, context, [&] { return !context.cancelled_or_expired(mira::Timestamp::now()); });
+    if (!saved)
+        return saved.error();
+    return {};
 }
 
 bool WorkflowLearningStore::close(std::string &error) {

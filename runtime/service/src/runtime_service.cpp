@@ -4703,7 +4703,7 @@ RuntimeService::start(std::shared_ptr<mirage::integration::DesktopEnvironmentBin
         std::string error;
         impl_->core->workflow_learning = mirage::integration::WorkflowLearningStore::open(
             impl_->core->executor, directory, impl_->config.workflow_learning_max_bytes, error,
-            impl_->core->host.agent_subject());
+            impl_->core->host.agent_identity());
         if (!impl_->core->workflow_learning) {
             impl_->core->host.shutdown();
             if (impl_->core->model_layer)

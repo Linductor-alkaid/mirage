@@ -3,6 +3,7 @@
 #include <filesystem>
 #include <mira/json.hpp>
 #include <mira/managed_conversation.hpp>
+#include <mira/memory_agent.hpp>
 #include <mira/sqlite_memory_store.hpp>
 #include <mirage/integration/agent_task_experience.hpp>
 #include <mirage/integration/workflow_learning_memory.hpp>
@@ -12,6 +13,11 @@ namespace kairo {
 class Executor;
 }
 namespace mirage::integration {
+/// Snapshot of the verified Runtime binding. Never decoded from a product request.
+struct LocalAgentIdentity final {
+    mira::PrincipalContext principal;
+};
+
 /// DEC-146: external process owner. Drain Host/Workflow before close(), and
 /// close before Executor shutdown. The facade survives as a closed handle;
 /// the SQLite connection and worker do not survive close().
@@ -20,7 +26,7 @@ class WorkflowLearningStore final {
     /// Without a Runtime subject only the independent Workflow binding is available.
     static std::unique_ptr<WorkflowLearningStore>
     open(kairo::Executor &, const std::filesystem::path &directory, std::uint64_t max_bytes,
-         std::string &safe_error, std::string agent_subject = {});
+         std::string &safe_error, std::shared_ptr<const LocalAgentIdentity> identity = {});
     ~WorkflowLearningStore();
     std::shared_ptr<WorkflowLearningMemory> binding() const;
     mira::Result<mira::SqliteMemoryCapacitySnapshot> capacity_snapshot() const;
@@ -32,6 +38,12 @@ class WorkflowLearningStore final {
                                                                     const std::string &event_id,
                                                                     const std::string &user_text,
                                                                     std::string &safe_error) const;
+    /// Borrow the turn trace solely for read-only recall. No memory control operations.
+    mira::Result<std::unique_ptr<mira::MemoryAgentService>>
+    recall_preferences(kairo::Executor &, const mira::ManagedTurnExecution &,
+                       const mira::OperationContext &) const;
+    mira::Result<void> record_preference_use(const mira::MemoryUseReceipt &,
+                                             const mira::OperationContext &) const;
     bool close(std::string &safe_error);
 
   private:

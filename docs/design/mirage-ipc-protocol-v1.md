@@ -457,6 +457,8 @@ Mira `admit_turn` 先让服务登记可取消任务，再按部署配置保存�
 
 新接纳的 `turn_id` 取自 Mira 根任务 ID，可与该轮工具经验的 `task_id` 对照。客户端仍按 `message_id` 查询回执。旧轮次沿用保存的 ID。读取回执不会恢复执行权限。子任务和工作流运行各有独立身份。
 
+服务使用 Runtime 绑定的本地档案。持久历史和学习库均启用时，每轮向 Mira 提供当前用户的偏好读取范围。已有的人工确认记录可跨本档案的获准历史参与模型上下文选择。`session.chat` 不接收档案或记忆范围。使用回执只记录本轮模型实际采用的候选，不改变工具授权、对话终态或消息重投规则。
+
 `session.chat` 成功载荷为 `turn_id` 和可选的 `replaces_turn_id`，对话轮异步执行；settled
 回复/错误经 `session.chat_updated` 事件与 `session.chat.history` 快照投递。
 `session.chat.history` 成功载荷：`{"session_id","turns":[...],"truncated"}`。

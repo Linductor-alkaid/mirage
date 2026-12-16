@@ -149,7 +149,14 @@ def check_output_scope(binary, root, server):
     print('Retained output history isolation passed')
 
 
-def check_saved_tool_reply(binary, root, server):
+def check_saved_tool_reply(binary, root, server, fixture=None):
+    approved, pending = 'approved-juniper-801', 'unconfirmed-willow-802'
+    if fixture:
+        with service(binary, root, server, 128000):
+            pass
+        state = root / 'STATE_HOME' / 'mirage'
+        profile_id = (state / 'local-profile.v1').read_text()
+        subprocess.run([fixture, '--seed', state, profile_id], check=True)
     workspace = root / 'workspace'
     workspace.mkdir()
     proof = 'read-before-crash'
@@ -163,11 +170,15 @@ def check_saved_tool_reply(binary, root, server):
         server.tool_sequence = [('read', dict(path='note.txt'))]
         calls = chat(server, wire, None, **submission)
         assert len(calls) == 2 and proof in json.dumps(calls[-1]['messages'])
+        if fixture:
+            assert all(approved in json.dumps(call['messages']) for call in calls)
+            assert pending not in json.dumps(calls)
     # The service has already been killed. Check durable evidence, then age
     # the record in the private fixture to exercise production time rendering.
     path, = (root / 'STATE_HOME' / 'mirage' / 'sessions').glob('*.json')
     saved = json.loads(path.read_text())
     prior, = saved['sessions'][0]['chat_turns']
+    assert approved not in json.dumps(saved) and pending not in json.dumps(saved)
     source = prior['settlement_event_id']
     assert source and source == prior['event_trace']['settlement_event_id']
     assert prior['recorded_at_ms'] > 0
@@ -183,6 +194,8 @@ def check_saved_tool_reply(binary, root, server):
             calls = chat(server, wire, session, '星河计划的编号是什么？')
             assert len(calls) == 1 and not calls[0].get('tools')
             messages = json.dumps(calls[0]['messages'], ensure_ascii=False)
+            if fixture:
+                assert approved in messages and pending not in messages
             assert (marker in messages) == (session is None)
             assert messages.count('Recorded tool calls: 1. Loop outcome: Answered.') == int(session is None)
             assert messages.count('[2023-11-14 22:10]') == int(session is None)
@@ -198,6 +211,7 @@ def check_saved_tool_reply(binary, root, server):
         wire.call('workflow.learning.experience', turn_id=prior['turn_id'], expected_error='not_found')
         messages = json.dumps(chat(server, wire, None, '星河计划的编号是什么？')[-1]['messages'])
         assert marker in messages and 'Recorded tool calls:' not in messages
+        assert approved not in messages and pending not in messages
     profile.write_text('bad')
     with service(binary, root, server, 128000, startup_error='local profile unavailable'):
         pass
@@ -206,6 +220,12 @@ def check_saved_tool_reply(binary, root, server):
     with service(binary, root, server, 128000) as wire:
         record = wire.call('workflow.learning.experience', turn_id=prior['turn_id'])['agent_experience']
         assert record['tool_calls'] == 1 and original not in json.dumps(record)
+        if fixture:
+            calls = chat(server, wire, None, '星河计划的编号是什么？')
+            assert len(calls) == 1 and not calls[0].get('tools')
+            assert approved in json.dumps(calls) and pending not in json.dumps(calls)
+    if fixture:
+        subprocess.run([fixture, '--verify', state, profile_id], check=True)
     print('Tool reply survived abrupt exit, retry, scoped recall and local profile isolation')
 
 
@@ -395,7 +415,9 @@ if __name__ == '__main__':
     with HTTPServer(('127.0.0.1', 0), Model) as server, tempfile.TemporaryDirectory() as tmp:
         server.timeout = .025
         binary = Path(sys.argv[1]).resolve(strict=True)
-        if sys.argv[2:] == ['--tool-history']:
+        if len(sys.argv) == 4 and sys.argv[2] == '--tool-preferences':
+            check_saved_tool_reply(binary, Path(tmp), server, Path(sys.argv[3]).resolve(strict=True))
+        elif sys.argv[2:] == ['--tool-history']:
             check_tool_history(binary, server)
         else:
             run(binary, Path(tmp), server)
