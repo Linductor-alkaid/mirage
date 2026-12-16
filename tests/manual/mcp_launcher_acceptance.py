@@ -35,6 +35,32 @@ def scenario(mode):
     return '/resume-eof' if mode == 'headless' else '/watch'
 
 
+def workflow_catalog(wire):
+    return {t['wire_name'] for t in wire.call('workflow.atom.catalog')['tools']}
+
+
+def run_read_workflow(wire):
+    names = workflow_catalog(wire)
+    assert 'remote_read' in names and 'hidden' not in names, names
+    definition = dict(schema_version=dict(major=1, minor=0), workflow_id='a' * 32,
+                      name='Read signed status', summary='Read only', parameters=[],
+                      steps=[dict(step_id='b' * 32, kind='tool_call', max_attempts=1,
+                                  arguments=dict(tool='remote_read'))],
+                      default_policy='strict', allowed_policies=['strict', 'dry_run'])
+    published = wire.call('workflow.publish', definition=definition)
+    started = wire.call('workflow.run', workflow_id=definition['workflow_id'],
+                        digest=published['digest'], policy='strict')
+    deadline = time.monotonic() + 5
+    while time.monotonic() < deadline:
+        for run in wire.call('workflow.runs')['runs']:
+            if run['run_id'] == started['run_id'] and run['state'] in (
+                    'completed', 'failed', 'waiting_agent', 'cancelled'):
+                assert run['state'] == 'completed', run
+                return
+        time.sleep(.02)
+    raise TimeoutError('MCP workflow did not settle')
+
+
 def exercise(cli, root, endpoint, mode):
     # Own the daemon even after the CLI detaches, including failure paths.
     assert ctypes.CDLL(None).prctl(36, 1, 0, 0, 0) == 0
@@ -44,6 +70,8 @@ def exercise(cli, root, endpoint, mode):
     path = root / 'reviewed tools.json'
     local = endpoint == 'stdio'
     deployment = reviewed_deployment(root, 'stdio' if local else endpoint + scenario(mode))
+    if mode != 'headless':
+        deployment['workflow_read_tools'] = ['remote_read']
     executable = root / 'local MCP server'
     options = ['--mcp-config', path]
     if local:
@@ -112,10 +140,15 @@ def exercise(cli, root, endpoint, mode):
                     listing = tool_result(calls[-1], 'desktop_window_list')
                     assert listing['observation_scope'] and listing['environment_epoch'] > 0
                 assert tool_result(calls[1], 'remote_read') == {'remote': True}
+                if mode == 'headless':
+                    assert 'remote_read' not in workflow_catalog(wire)
+                else:
+                    run_read_workflow(wire)
                 if not local and scenario(mode) == '/watch':
                     with contextlib.closing(HTTPConnection(endpoint.removeprefix('http://'), timeout=5)) as control:
                         control.request('GET', '/revoke')
                         assert control.getresponse().status == 204
+                    assert 'remote_read' not in workflow_catalog(wire)
                     after = chat(model, wire, owner, 'Check again', access='read_only')
                     names = {tool['function']['name'] for tool in after[0].get('tools', [])}
                     assert 'remote_read' not in names, names
@@ -164,6 +197,7 @@ if __name__ == '__main__':
                     expected = ['initialize', 'notifications/initialized', 'tools/list', 'tools/list', 'tools/call']
                     if scenario(mode) == '/watch':
                         assert mcp.watches['/watch'] == 1 and not mcp.streams
+                        expected.append('tools/call')  # One chat and one strict workflow.
                     else:
                         expected.append('resume')
                     assert mcp.requests[scenario(mode)] == expected + ['delete'], mcp.requests

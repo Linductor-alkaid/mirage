@@ -1432,6 +1432,17 @@ AtomRegistration knowledge_activate(const DesktopToolContext &desktop) {
     return registration;
 }
 
+bool deployment_member(std::string_view module, const mira::ModuleToolSpec &member,
+                       bool full_access) {
+    const auto &name = member.name;
+    if (module.starts_with("mirage.") || name.starts_with("desktop.") ||
+        name.starts_with("desktop_") || name.starts_with("desktop-") ||
+        name.starts_with("workflow.") || name == "read" || name == "write" || name == "edit" ||
+        name == "exec")
+        return false;
+    return full_access || member.side_effect == mira::ActionRisk::R0ReadOnly;
+}
+
 constexpr std::string_view workflow_module_id = "mirage.workflow";
 
 mira::HostToolModule desktop_source(std::string_view id) {
@@ -1526,23 +1537,40 @@ mira::HostToolModule workflow_module(mirage::desktop::DesktopEnvironment *enviro
 } // namespace
 
 std::shared_ptr<DesktopAtomToolset>
-DesktopAtomToolset::admit_workflow(mira::HostToolModule module) {
+DesktopAtomToolset::admit_workflow(mira::HostToolModule module, const DeploymentTools *deployment) {
     auto tools = std::shared_ptr<DesktopAtomToolset>(new DesktopAtomToolset());
-    if (module.manifest.tools.empty()) {
+    std::shared_ptr<const mira::ToolCatalog> local, shared;
+    mira::ToolGrant grant;
+    if (deployment && deployment->authorize_workflow) {
+        shared = deployment->catalog;
+        grant = deployment->authorize_workflow;
+        if (!shared || shared->contains("wait"))
+            throw std::runtime_error("invalid workflow deployment tools");
+    }
+    if (!module.manifest.tools.empty()) {
+        mira::ModuleTrustConfig trust;
+        trust.host_provided_allowlist = {std::string(workflow_module_id)};
+        std::vector<mira::HostToolModule> modules;
+        modules.push_back(std::move(module));
+        auto catalog = mira::ToolCatalog::create(std::move(trust), std::move(modules));
+        if (!catalog)
+            throw std::runtime_error("workflow tool admission failed: " +
+                                     catalog.error().safe_message);
+        local = std::move(catalog).value();
+    } else if (!shared) {
         tools->registry_ = std::make_shared<mira::BuiltinToolRegistry>();
         return tools;
     }
-    mira::ModuleTrustConfig trust;
-    trust.host_provided_allowlist = {std::string(workflow_module_id)};
-    std::vector<mira::HostToolModule> modules;
-    modules.push_back(std::move(module));
-    auto catalog = mira::ToolCatalog::create(std::move(trust), std::move(modules));
-    if (!catalog)
-        throw std::runtime_error("workflow tool admission failed: " + catalog.error().safe_message);
-    // Platform permission is resource-specific and remains inside each gated handler.
-    auto view =
-        catalog.value()->view({}, [](std::string_view id, const mira::ModuleToolSpec &,
-                                     const JsonValue *) { return id == workflow_module_id; });
+    // Only local atoms can use the platform gate. A deployed module cannot
+    // acquire that authority by claiming the same module ID on an empty host.
+    auto view = mira::ManagedConversation::project_tools(
+        local, shared, {},
+        [shared, grant = std::move(grant)](std::string_view id, const mira::ModuleToolSpec &member,
+                                           const JsonValue *arguments) {
+            if (shared && shared->contains(member.name))
+                return deployment_member(id, member, false) && grant(id, member, arguments);
+            return id == workflow_module_id;
+        });
     if (!view)
         throw std::runtime_error("workflow tool projection failed: " + view.error().safe_message);
     tools->registry_ = std::move(view).value();
@@ -1558,7 +1586,8 @@ DesktopAtomToolset::build(mirage::desktop::DesktopEnvironment *environment, Atom
         workflow_module(environment, std::move(gate), feed, std::move(actions), exclude_pet));
 }
 
-std::shared_ptr<DesktopAtomToolset> DesktopAtomToolset::build(const DesktopToolContext &desktop) {
+std::shared_ptr<DesktopAtomToolset> DesktopAtomToolset::build(const DesktopToolContext &desktop,
+                                                              const DeploymentTools *deployment) {
     auto source = workflow_module(desktop.environment.get(), desktop.gate, desktop.overlay,
                                   desktop.actions, desktop.exclude_pet);
     DesktopToolSink sink(source);
@@ -1572,7 +1601,7 @@ std::shared_ptr<DesktopAtomToolset> DesktopAtomToolset::build(const DesktopToolC
                                 DesktopToolSink::ResultShape::String))
             throw std::logic_error("workflow application handoff registration rejected");
     }
-    return admit_workflow(std::move(source));
+    return admit_workflow(std::move(source), deployment);
 }
 
 DesktopAtomToolset::~DesktopAtomToolset() = default;
@@ -1759,12 +1788,7 @@ std::shared_ptr<mira::BuiltinToolRegistry> DesktopAtomToolset::harness_view(
                                                             const mira::ModuleToolSpec &member,
                                                             const mira::JsonValue *arguments) {
             if (deployment && deployment->contains(member.name)) {
-                const auto &name = member.name;
-                if (module.starts_with("mirage.") || name.starts_with("desktop.") ||
-                    name.starts_with("desktop_") || name.starts_with("desktop-") ||
-                    name == "read" || name == "write" || name == "edit" || name == "exec")
-                    return false;
-                return (full_access || member.side_effect == mira::ActionRisk::R0ReadOnly) &&
+                return deployment_member(module, member, full_access) &&
                        grant(module, member, arguments);
             }
             if (module != "mirage.basic" && module != "mirage.desktop")

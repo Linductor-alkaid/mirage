@@ -22,6 +22,8 @@ struct DeploymentTools final {
     std::function<bool(std::string_view session, std::string_view module,
                        const mira::ModuleToolSpec &, const mira::JsonValue *)>
         authorize;
+    // Separate service-wide read grant. An absent grant never inherits session access.
+    mira::ToolGrant authorize_workflow{};
 };
 
 /// Wire-facing projection of one registered desktop atom — the
@@ -71,7 +73,8 @@ class DesktopAtomToolset final {
 
     /// DEC-069: same provider atoms plus workflow-only OCR/template knowledge when
     /// the external context supplies the running vision and complete action path.
-    static std::shared_ptr<DesktopAtomToolset> build(const DesktopToolContext &desktop);
+    static std::shared_ptr<DesktopAtomToolset> build(const DesktopToolContext &desktop,
+                                                     const DeploymentTools *deployment = nullptr);
 
     using Decorator = mirage::integration::Decorator;
 
@@ -103,7 +106,8 @@ class DesktopAtomToolset final {
   private:
     DesktopAtomToolset() = default;
 
-    static std::shared_ptr<DesktopAtomToolset> admit_workflow(mira::HostToolModule module);
+    static std::shared_ptr<DesktopAtomToolset>
+    admit_workflow(mira::HostToolModule module, const DeploymentTools *deployment = nullptr);
     std::shared_ptr<mira::BuiltinToolRegistry> registry_;
 };
 

@@ -85,6 +85,9 @@ def exercise(binary, root, endpoint, marker, *signing_tools):
 
     reject('invalid MCP deployment', unexpected='forbidden')
     reject('invalid MCP deployment', sessions=[])
+    reject('invalid MCP deployment', workflow_read_tools=[])
+    reject('invalid MCP deployment', workflow_read_tools=['remote_read', 'remote_read'])
+    reject('invalid MCP read grant', workflow_read_tools=['missing'], endpoint=endpoint + '/missing-workflow')
     reject('invalid MCP deployment', sessions=['*', 'ignored'])
     reject('invalid MCP deployment', endpoint='http://example.invalid/')
     reject('invalid MCP deployment', endpoint=endpoint + '/managed?token=private')
@@ -99,9 +102,11 @@ def exercise(binary, root, endpoint, marker, *signing_tools):
         with service(binary, root, model, 128000) as wire:
             owner = wire.call('session.open')['session_id']
             chat(model, wire, owner, 'Remember my session')
-        write(sessions=[owner])
+        write(sessions=[owner], workflow_read_tools=['hidden'])
         with service(binary, root, model, 128000, '--mcp-config', path) as wire:
             other = wire.call('session.open')['session_id']
+            atoms = {t['wire_name'] for t in wire.call('workflow.atom.catalog')['tools']}
+            assert 'hidden' in atoms and 'remote_read' not in atoms, atoms
             for session, access in [(other, 'default'), (owner, 'chat_only'), (owner, 'default'),
                                     (owner, 'read_only')]:
                 if access == 'read_only':
@@ -195,5 +200,6 @@ if __name__ == '__main__':
                                 '/blocked': discovery + ['tools/call', 'delete'],
                                 'interrupted': discovery + ['tools/call'], '/crash': discovery + ['delete'],
                                 '/tamper': discovery + ['delete'], '/budget': discovery + ['delete'],
-                                '/drift': discovery + ['delete'], '/missing': discovery + ['delete']}, mcp.requests
+                                '/drift': discovery + ['delete'], '/missing': discovery + ['delete'],
+                                '/missing-workflow': discovery + ['delete']}, mcp.requests
         print('Signed MCP service acceptance passed')

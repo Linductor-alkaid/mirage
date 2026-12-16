@@ -908,6 +908,7 @@ M1 阶段 Local IPC 的落地形态由 [DEC-007](../decisions/DEC-007-local-ipc-
   不可运行）、`workflow.publish`（pinned DryRun 门禁入库，内容寻址 + 幂等）、
   `workflow.delete`（产品目录条目移除；pinned 版本历史追加式不可变）、
   `workflow.atom.catalog`（按 [DEC-161](../decisions/DEC-161-host-tool-catalog.md) 将桌面原子以 `mirage.workflow` 模块准入，由 Mira 执行视图承载。
+  工作流可按服务单独授权使用已准入的只读部署工具，共享连接和撤销状态。
   动态发布的工作流在同一视图内提供调用入口，平台授权在执行时复核）、`workflow.runs`（运行状态快照事实源）、
   `workflow.run`（库路径准入 + 异步驱动）、`workflow.cancel`（幂等取消）。
   hello 以 `workflows` 能力成员通告。

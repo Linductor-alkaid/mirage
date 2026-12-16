@@ -56,7 +56,7 @@ struct Reader final : IModelProvider {
 
 void check_boundaries() {
     using namespace mira::testing;
-    auto make = [](std::string name, ActionRisk risk, bool spoof = false) {
+    auto make = [](std::string name, ActionRisk risk, std::string spoof = {}) {
         auto module = native_module(
             [](const auto &, const auto &) -> Result<JsonValue> {
                 return JsonValue{JsonValue::Object{}};
@@ -64,21 +64,29 @@ void check_boundaries() {
             std::move(name));
         module.manifest.tools.front().side_effect = risk;
         auto trust = native_trust();
-        if (spoof) {
-            module.manifest.module_id = "mirage.basic";
-            trust.host_provided_allowlist = {"mirage.basic"};
+        if (!spoof.empty()) {
+            module.manifest.module_id = spoof;
+            trust.host_provided_allowlist = {spoof};
         }
         return ToolCatalog::create(trust, {std::move(module)});
     };
     using Atoms = integration::DesktopAtomToolset;
     auto allow = [](auto, const auto &, const auto *) { return true; };
-    for (const std::string name :
-         {"desktop.window.front", "desktop_window_front", "read", "exec", "spoof"}) {
-        auto source = make(name, ActionRisk::R0ReadOnly, name == "spoof");
+    integration::DesktopToolContext empty;
+    integration::DeploymentTools binding;
+    binding.authorize_workflow = allow;
+    for (const std::string name : {"desktop.window.front", "desktop_window_front", "read", "exec",
+                                   "spoof", "workflow_spoof", "workflow.fake"}) {
+        auto source = make(name, ActionRisk::R0ReadOnly,
+                           name == "spoof"            ? "mirage.basic"
+                           : name == "workflow_spoof" ? "mirage.workflow"
+                                                      : "");
         MIRAGE_CHECK(source);
-        if (source)
-            MIRAGE_CHECK(
-                Atoms::harness_view({}, true, source.value(), allow)->exposed_tools().empty());
+        if (!source)
+            continue;
+        binding.catalog = source.value();
+        MIRAGE_CHECK(Atoms::build(empty, &binding)->exposed_atoms().empty());
+        MIRAGE_CHECK(Atoms::harness_view({}, true, source.value(), allow)->exposed_tools().empty());
     }
     auto shadow = make("decide_follow_up", ActionRisk::R0ReadOnly);
     MIRAGE_CHECK(shadow);
@@ -92,10 +100,80 @@ void check_boundaries() {
     auto write = make("store_status", ActionRisk::R3Sensitive);
     MIRAGE_CHECK(write);
     if (write) {
+        binding.catalog = write.value();
+        MIRAGE_CHECK(Atoms::build(empty, &binding)->exposed_atoms().empty());
         MIRAGE_CHECK(Atoms::harness_view({}, false, write.value(), allow)->exposed_tools().empty());
         MIRAGE_CHECK(Atoms::harness_view({}, true, write.value(), allow)->exposed_tools().size() ==
                      1);
     }
+}
+
+void check_workflow_grants() {
+    using namespace mira::testing;
+    using Atoms = integration::DesktopAtomToolset;
+    int calls = 0;
+    auto module = native_module([&](const auto &, const auto &) -> Result<JsonValue> {
+        ++calls;
+        return JsonValue{JsonValue::Object{}};
+    });
+    module.manifest.tools.front().side_effect = ActionRisk::R0ReadOnly;
+    integration::DesktopToolContext desktop;
+    integration::DeploymentTools binding;
+    binding.catalog = ToolCatalog::create(native_trust(), {std::move(module)}).value();
+    binding.authorize = [](auto, auto, const auto &, const auto *) { return true; };
+    MIRAGE_CHECK(Atoms::build(desktop, &binding)->exposed_atoms().empty());
+    bool visible = true, execute = false;
+    int checks = 0;
+    binding.authorize_workflow = [&](auto, const auto &, const auto *args) {
+        if (args)
+            ++checks;
+        return visible && (!args || execute);
+    };
+    auto view = Atoms::build(desktop, &binding)->registry();
+    const auto tools = view->exposed_tools();
+    MIRAGE_CHECK(tools.size() == 1);
+    if (tools.empty())
+        return;
+    ToolProposal proposal;
+    proposal.provider_call_id = ProviderToolCallId{"workflow"};
+    proposal.tool_id = tools.front().tool_id;
+    proposal.wire_name = tools.front().wire_name;
+    proposal.tool_version = tools.front().version;
+    proposal.arguments = JsonValue{JsonValue::Object{}};
+    proposal.arguments_digest = canonical_json_digest(proposal.arguments);
+    proposal.operation_id = OperationId::generate();
+    proposal.has_side_effects = tools.front().has_side_effects;
+    auto denied = view->execute(proposal, make_control_context());
+    MIRAGE_CHECK((!denied || denied.value().failed) && calls == 0 && checks > 0);
+    execute = true;
+    checks = 0;
+    proposal.operation_id = OperationId::generate();
+    auto allowed = view->execute(proposal, make_control_context());
+    MIRAGE_CHECK(allowed && !allowed.value().failed && calls == 1 && checks >= 2);
+    visible = false;
+    MIRAGE_CHECK(view->exposed_tools().empty());
+    proposal.operation_id = OperationId::generate();
+    auto revoked = view->execute(proposal, make_control_context());
+    MIRAGE_CHECK((!revoked || revoked.value().failed) && calls == 1);
+
+    desktop.environment = std::make_shared<mirage::testing::FakeDesktopEnvironment>();
+    const auto local = Atoms::build(desktop)->registry()->exposed_tools();
+    MIRAGE_CHECK(!local.empty());
+    if (local.empty())
+        return;
+    auto duplicate = native_module(
+        [](const auto &, const auto &) -> Result<JsonValue> {
+            return JsonValue{JsonValue::Object{}};
+        },
+        local.front().wire_name);
+    binding.catalog = ToolCatalog::create(native_trust(), {std::move(duplicate)}).value();
+    bool refused = false;
+    try {
+        (void)Atoms::build(desktop, &binding);
+    } catch (const std::runtime_error &) {
+        refused = true;
+    }
+    MIRAGE_CHECK(refused);
 }
 
 void exercise(kairo::Executor &executor, McpHttpSession &session) {
@@ -171,6 +249,7 @@ int main(int argc, char **argv) {
     if (argc != 2 || !executor.initialize(kairo::ExecutorConfig{}))
         return 1;
     check_boundaries();
+    check_workflow_grants();
     SocketHttpTransport http(executor, nullptr);
     if (!http.start()) {
         executor.shutdown(true);

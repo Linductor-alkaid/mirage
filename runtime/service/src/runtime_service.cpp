@@ -4618,7 +4618,6 @@ RuntimeService::start(std::shared_ptr<mirage::integration::DesktopEnvironmentBin
         request.resource = resource;
         return permission->authorize(request, cancelled).allowed;
     };
-    impl_->core->workflow_tools = mirage::integration::DesktopAtomToolset::build(workflow_desktop);
     if (impl_->config.workflow_learning_enabled) {
         const auto directory = impl_->config.workflow_learning_directory.empty()
                                    ? persistence::default_state_directory() / "workflow-learning"
@@ -4642,13 +4641,23 @@ RuntimeService::start(std::shared_ptr<mirage::integration::DesktopEnvironmentBin
             return outcome;
         }
     }
-    HostOutcome workflow_surface = impl_->core->host.attach_workflow_surface(
-        impl_->core->executor, impl_->core->workflow_bridge, impl_->core->workflow_tools,
-        impl_->core->workflow_learning ? impl_->core->workflow_learning->binding() : nullptr);
+    HostOutcome workflow_surface{false, {"invalid_argument", "workflow tool admission failed"}};
+    try {
+        impl_->core->workflow_tools = mirage::integration::DesktopAtomToolset::build(
+            workflow_desktop, impl_->core->model.deployment_tools.get());
+    } catch (...) {
+        // Reject the deployment through the usual startup rollback path.
+    }
+    if (impl_->core->workflow_tools)
+        workflow_surface = impl_->core->host.attach_workflow_surface(
+            impl_->core->executor, impl_->core->workflow_bridge, impl_->core->workflow_tools,
+            impl_->core->workflow_learning ? impl_->core->workflow_learning->binding() : nullptr);
     if (workflow_surface.ok)
         workflow_surface = impl_->restore_workflow_catalog();
     if (!workflow_surface.ok) {
         impl_->core->host.shutdown();
+        if (impl_->core->model_layer)
+            impl_->core->model_layer->shutdown();
         impl_->publish_host_status(impl_->core->host.status());
         if (impl_->core->ocr_pipeline)
             impl_->core->ocr_pipeline->stop();

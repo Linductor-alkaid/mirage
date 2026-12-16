@@ -22,14 +22,17 @@ struct Config {
     McpHttpConfig endpoint;
     mira::McpAdmissionOptions admission;
     std::string public_key;
-    Names sessions, tools;
+    Names sessions, tools, workflow_tools;
 };
 
 bool decode(std::string_view document, std::string_view executable, Config &config) {
     auto parsed = mira::parse_json(document);
-    if (!parsed || !parsed.value().is_object() || parsed.value().as_object()->size() != 10)
+    if (!parsed || !parsed.value().is_object())
         return false;
     const auto &root = parsed.value();
+    const bool workflow = root.find("workflow_read_tools") != nullptr;
+    if (root.as_object()->size() != (workflow ? 11u : 10u))
+        return false;
     auto text = [&](const char *key, std::string &out) {
         const auto *field = root.find(key);
         if (!field || !field->is_string())
@@ -61,6 +64,7 @@ bool decode(std::string_view document, std::string_view executable, Config &conf
         !text("signer", admission.signer) || !text("public_key", config.public_key) ||
         !text("signature", admission.signature) || !names("sessions", config.sessions) ||
         !names("read_tools", config.tools) ||
+        (workflow && !names("workflow_read_tools", config.workflow_tools)) ||
         (config.sessions.contains("*") && config.sessions.size() != 1))
         return false;
     // Deployment files contain no URL credentials or query tokens.
@@ -149,28 +153,46 @@ std::shared_ptr<const DeploymentTools> McpDeployment::open(kairo::Executor &exec
     mira::ModuleTrustConfig trust;
     trust.trusted_out_of_process_signers = {config.admission.signer};
     trust.verifier = &verifier;
-    auto catalog =
-        mira::ToolCatalog::create(trust, {}, {state_->session->source(executor, config.admission)});
+    auto source = state_->session->source(executor, config.admission);
+    // Hidden registrations also reserve wire names in a view. Keep the entire
+    // dynamic publication namespace available to the workflow host.
+    if (!config.workflow_tools.empty()) {
+        for (const auto &tool : source.listing.tools)
+            if (tool.name.starts_with("workflow."))
+                return {};
+    }
+    auto catalog = mira::ToolCatalog::create(trust, {}, {std::move(source)});
     if (!catalog)
         return {};
     error = "invalid MCP read grant";
     auto tools = std::make_shared<DeploymentTools>();
     tools->catalog = std::move(catalog).value();
-    const auto allowed = std::make_shared<const Names>(std::move(config.tools));
-    auto read = [allowed](auto, const auto &tool, const auto *) {
-        return allowed->contains(tool.name);
-    };
-    // Preflight with the same reserved-name and read-only policy as live turns.
-    auto view = DesktopAtomToolset::harness_view({}, false, tools->catalog, read);
-    if (view->exposed_tools().size() != allowed->size())
-        return {};
-    tools->authorize =
-        [sessions = std::move(config.sessions), read, id = config.admission.module_id](
-            std::string_view owner, std::string_view module, const auto &member, const auto *args) {
-            return !owner.empty() && (sessions.contains("*") || sessions.contains(owner)) &&
-                   module == id && member.side_effect == mira::ActionRisk::R0ReadOnly &&
-                   read(module, member, args);
+    const auto validate = [&](Names names) -> mira::ToolGrant {
+        const auto count = names.size();
+        mira::ToolGrant read = [allowed = std::move(names), id = config.admission.module_id](
+                                   std::string_view module, const mira::ModuleToolSpec &tool,
+                                   const auto *) {
+            return module == id && tool.side_effect == mira::ActionRisk::R0ReadOnly &&
+                   allowed.contains(tool.name);
         };
+
+        auto view = DesktopAtomToolset::harness_view({}, false, tools->catalog, read);
+        return view->exposed_tools().size() == count ? read : mira::ToolGrant{};
+    };
+    auto read = validate(std::move(config.tools));
+    if (!read)
+        return {};
+    if (!config.workflow_tools.empty()) {
+        tools->authorize_workflow = validate(std::move(config.workflow_tools));
+        if (!tools->authorize_workflow)
+            return {};
+    }
+    tools->authorize = [sessions = std::move(config.sessions),
+                        read = std::move(read)](std::string_view owner, std::string_view module,
+                                                const auto &member, const auto *args) {
+        return !owner.empty() && (sessions.contains("*") || sessions.contains(owner)) &&
+               read(module, member, args);
+    };
     error.clear();
     return tools;
 #else

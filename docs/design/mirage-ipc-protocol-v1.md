@@ -258,6 +258,8 @@
 | `runnable` | boolean | head 记录是否可运行（`dry_run_passed` / `validated` 为 true，W-04） |
 | `updated_at_ms` | integer | 非负整数；服务侧最近一次 save / publish 的墙钟时刻 |
 
+`workflow.atom.catalog` 包含当前服务独立授权给工作流的只读部署工具，默认不含此类工具。该授权与会话历史无关，执行前仍会复核。见 [DEC-161](../decisions/DEC-161-host-tool-catalog.md)。
+
 `tools[i]`（`ExposedTool`，成员按 wire 顺序；Mira 工作流执行视图，
 DEC-022 决策 1：目录经 pinned 投影承载，不自建第二套目录模型）：
 

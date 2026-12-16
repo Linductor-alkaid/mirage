@@ -1,6 +1,6 @@
-# 给 Mirage 会话接入外部工具
+# 给 Mirage 会话和工作流接入外部工具
 
-服务启动时可装配一个已签名的 HTTP 或 Linux 本地 stdio MCP 目录。嵌入 `RuntimeService` 的 C++ 宿主也可以直接提供原生或 MCP 目录和实时授权函数。两种入口共用 [DEC-161](../decisions/DEC-161-host-tool-catalog.md) 的会话授权规则，不能同时指定。
+服务启动时可装配一个已签名的 HTTP 或 Linux 本地 stdio MCP 目录。嵌入 `RuntimeService` 的 C++ 宿主也可以直接提供原生或 MCP 目录和实时授权函数。两种入口共用 [DEC-161](../decisions/DEC-161-host-tool-catalog.md) 的授权规则，不能同时指定。
 
 ## 通过启动参数接入
 
@@ -39,6 +39,12 @@ mirage-service --config /path/to/service.json --mcp-config /path/to/mcp.json
 - 使用 HTTPS 和系统信任库。仅对本机测试开放 `http://127.0.0.1:端口/路径`。HTTP 入口不支持凭据、URL 查询参数或重定向。`service.json` 和模型设置界面不保存部署信息。
 
 服务声明支持清单变化通知时，Mira 在首次列举前建立独立 HTTP GET。请确保服务器按时发送心跳，默认空闲读取期限为 30 秒。HTTP 405 表示仅使用带内通知。监听断流、清单变化或非法通知会撤销本代远端目录。重新连接需重启并重新验签。工具的 SSE 响应中断后，若有有效游标，Mira 可通过 GET 续取一次，不会重新提交原调用。
+
+### 为工作流单独授权
+
+默认只有会话使用上面的名单，即使 `sessions` 为 `["*"]`，工作流也不会继承。要向**该服务内所有工作流**开放只读工具，可在模板中额外加入 `"workflow_read_tools": ["remote_read"]`。该字段适用于 HTTP 和 stdio。名单必须非空、无重复，且每个名字都能在签署的清单内找到。`sessions` 和 `read_tools` 仍需填写。两个工具名单可以不同。
+
+启动后通过 `workflow.atom.catalog` 核对工具。在 `tool_call` 步骤的 `arguments.tool` 中填写 `wire_name`。发布时的 DryRun 不调用工具，执行时与会话共享同一连接、配额和撤销状态。清单撤销后，重新查询目录即可确认工具已消失。工作流按当前部署解析工具，更换服务或签署新清单前请检查存量工作流的参数和用途。启用工作流授权时，整份部署清单须留出 `workflow.` 前缀供动态发布使用，包括未授权的成员。
 
 ### 启动 Linux 本地 stdio 服务
 
@@ -80,6 +86,12 @@ binding->authorize = [policy](std::string_view session, std::string_view module,
     return module == "office.status" && tool.name == "remote_read" &&
            policy->allows(session, module, tool, args);
 };
+// 可选。独立授权给整个服务内的工作流，仅支持 R0ReadOnly。
+binding->authorize_workflow = [policy](std::string_view module, const mira::ModuleToolSpec &tool,
+                                       const mira::JsonValue *args) {
+    return module == "office.status" && tool.name == "remote_read" &&
+           policy->allows_workflow(module, tool, args);
+};
 config.model.deployment_tools = std::move(binding);
 ```
 
@@ -92,7 +104,7 @@ config.model.deployment_tools = std::move(binding);
 | 只读 | 仅显式授权且风险为 `R0ReadOnly` 的成员 |
 | 完整 | 逐项检查宿主授权，执行前复核实参 |
 
-避免使用 `mirage.*` 模块 ID、桌面工具名及其下划线别名、`read`、`write`、`edit`、`exec`、`wait` 和 Mira 发现控制工具名。目录重名冲突会阻止该轮执行。带副作用的外部工具需要在实现中验证结果，桌面输入继续使用桌面原子及其验证流程。
+避免使用 `mirage.*` 模块 ID、`workflow.` 前缀、桌面工具名及其下划线别名、`read`、`write`、`edit`、`exec`、`wait` 和 Mira 发现控制工具名。目录重名冲突会阻止该轮执行。嵌入目录中的隐藏名也占用注册位置，可能导致工作流装配或发布失败。带副作用的外部工具需要在实现中验证结果，桌面输入继续使用桌面原子及其验证流程。
 
 生产会话由 Mira 合并当轮桌面目录和部署目录。Mira 为后续行动和记忆保留工具名，例如 `decide_follow_up`、`deliver_follow_up` 和 `retain_preference`，即使当轮未启用这些工具也会拒绝重名。Mirage 继续校验宿主命名空间、会话权限和实参。
 
