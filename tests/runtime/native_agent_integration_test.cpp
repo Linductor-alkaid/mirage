@@ -35,6 +35,7 @@
 struct PendingSync {
     std::filesystem::path document;
     std::string message;
+    std::shared_ptr<kairo::comm::PhaseGate> pause = {};
 };
 static std::atomic<std::shared_ptr<const PendingSync>> fail_directory_sync;
 extern "C" int __real_fsync(int);
@@ -47,6 +48,10 @@ extern "C" int __wrap_fsync(int fd) {
         std::string body{std::istreambuf_iterator<char>{input}, {}};
         if (body.find(target->message) != std::string::npos &&
             fail_directory_sync.compare_exchange_strong(target, nullptr)) {
+            if (target->pause) {
+                (void)target->pause->advance_to(1);
+                (void)target->pause->wait_for(2, std::chrono::seconds{5});
+            }
             errno = EIO;
             return -1;
         }
@@ -1007,6 +1012,43 @@ int main(int argc, char **argv) {
                                         entry.chat_turns.back().turn_id == retained_turn->turn_id &&
                                         entry.chat_turns.back().status == "failed";
                              }));
+    // Fail only the terminal save, after admission and a real wait tool call.
+    for (const bool after_rename : {false, true}) {
+        provider->hold.store(true);
+        provider->force_tool.store(true);
+        const auto before = provider->calls.load();
+        const ipc::SessionChatRequest request{session, "核对工具结果", "default"};
+        const auto ack = client.call(request, 2s);
+        MIRAGE_CHECK(ack.ok);
+        const auto gate = std::make_shared<kairo::comm::PhaseGate>("terminal-sync");
+        if (after_rename) {
+            fail_directory_sync.store(std::make_shared<const PendingSync>(
+                config.session_state_directory / "sessions" / (session + ".json"),
+                request.message_id, gate));
+        } else {
+            MIRAGE_CHECK(reserve_save_blocker(admission_blocker));
+        }
+        provider->hold.store(false);
+        if (after_rename) {
+            MIRAGE_CHECK(gate->wait_for(1, 3s));
+            const auto snapshot = client.call(ipc::ChatHistoryRequest{session, 1}, 2s);
+            MIRAGE_CHECK(snapshot.ok &&
+                         std::get<ipc::DialogHistory>(snapshot.payload).turns.back().status ==
+                             "pending");
+            (void)gate->advance_to(2);
+        }
+        const auto result = wait_turn(client, session);
+        MIRAGE_CHECK(result && result->status == "failed" && result->reply_text.empty() &&
+                     result->error.find("verify") != std::string::npos);
+        if (!after_rename)
+            MIRAGE_CHECK(std::filesystem::remove(admission_blocker));
+        const auto terminal_retry = client.call(request, 2s);
+        MIRAGE_CHECK(ack.ok && terminal_retry.ok && result &&
+                     std::get<ipc::DialogTurnAccepted>(ack.payload).turn_id == result->turn_id &&
+                     std::get<ipc::DialogTurnAccepted>(terminal_retry.payload).turn_id ==
+                         result->turn_id &&
+                     provider->calls.load() == before + 2);
+    }
     provider->bad_tool.store(true);
     MIRAGE_CHECK(client.call(ipc::SessionChatRequest{session, "非法提案", "default"}, 2s).ok);
     turn = wait_turn(client, session);

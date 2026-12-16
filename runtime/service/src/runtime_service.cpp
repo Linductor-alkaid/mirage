@@ -157,6 +157,27 @@ snapshot_dialog_history(const std::shared_ptr<detail::ServiceCore> &core,
     return history;
 }
 
+// History snapshots and live updates must agree about reply and error presence.
+void project_dialog_turn(const detail::DialogTurnRecord &record, auto &entry) {
+    entry.turn_id = record.turn_id;
+    entry.status = record.status;
+    entry.user_text = record.user_text;
+    entry.reply_text = record.reply_text;
+    entry.has_reply = record.status == "ok";
+    entry.error = record.error;
+    entry.has_error = record.status == "failed";
+    entry.error_kind = record.error_kind;
+    entry.has_error_kind = record.status == "failed" && !record.error_kind.empty();
+    entry.sequence = record.sequence;
+    entry.context_usage = record.context_usage;
+    entry.parts = record.parts;
+    entry.timings = record.timings;
+    entry.process_sequence = record.process_sequence;
+}
+
+constexpr auto unconfirmed_dialog =
+    "Dialog result could not be confirmed. Please verify external actions before retrying.";
+
 /// Settles one dialog turn (DEC-027): records the outcome, clears the
 /// in-flight latch and publishes the notification. Worker-thread entry (the
 /// dialog task); the Topic publish is thread-safe and per-connection queues
@@ -165,94 +186,92 @@ snapshot_dialog_history(const std::shared_ptr<detail::ServiceCore> &core,
 void settle_dialog_turn(const std::shared_ptr<detail::ServiceCore> &core,
                         const std::string &session_id, const std::string &turn_id,
                         const mirage::integration::DialogCompletion &completion) {
-    std::string status;
-    ipc::ChatTurnUpdatedEvent event;
-    event.session_id = session_id;
-    event.turn_id = turn_id;
+    detail::DialogTurnRecord terminal;
+    terminal.turn_id = turn_id;
     if (completion.ok) {
-        status = "ok";
-        event.reply_text = completion.reply_text;
-        event.has_reply = true;
+        terminal.status = "ok";
+        terminal.reply_text = completion.reply_text;
         if (completion.input_tokens)
-            event.context_usage =
+            terminal.context_usage =
                 ipc::ContextUsage{*completion.input_tokens, completion.context_window_tokens,
                                   completion.usage_model, completion.input_tokens_estimated};
     } else {
-        status = "failed";
-        event.error =
+        terminal.status = "failed";
+        terminal.error =
             completion.cancelled ? std::string{"dialog turn was cancelled"} : completion.error;
-        event.has_error = true;
         // MIRA-20261022-001 / DEC-112: the structured category rides the
         // settlement so consumers never parse summary text.
         if (completion.output_limit_truncated) {
-            event.error_kind = "output_limit";
-            event.has_error_kind = true;
+            terminal.error_kind = "output_limit";
         }
     }
+    // Serialize with admission and deletion. Readers keep seeing pending while
+    // the candidate is saved, without holding the dialog registry across I/O.
+    std::unique_lock state_lock(core->session_state_mutex);
     {
         std::lock_guard lock(core->dialogs.mutex);
         const auto found = core->dialogs.sessions.find(session_id);
-        if (found == core->dialogs.sessions.end()) {
-            return; // the session closed: the thread is gone, nothing to settle
-        }
-        auto &log = found->second;
-        bool settled = false;
-        for (auto &record : log.turns) {
-            if (record.turn_id == turn_id) {
-                if (record.status != "pending")
-                    return; // terminal settlement is idempotent
-                event.timings = completion.timings.empty() ? record.timings : completion.timings;
-                event.parts = completion.parts;
-                conversation::bound_parts(event.parts);
-                const bool invalid_parts = !conversation::valid_parts(event.parts);
-                if (invalid_parts)
-                    std::cerr << "mirage-service: invalid terminal process projection; retaining "
-                                 "last valid snapshot\n";
-                if (event.parts.empty() || invalid_parts)
-                    event.parts = record.parts;
-                for (auto &part : event.parts)
-                    if (part.status == "pending" || part.status == "running")
-                        part.status = completion.cancelled ? "cancelled" : "failed";
-                if (!completion.cancelled && !completion.reply_text.empty())
-                    conversation::retain_terminal_reply(event.parts, completion.reply_text);
-                record.parts = event.parts;
-                record.timings = event.timings;
-                record.event_trace = completion.event_trace;
-                if (!event.parts.empty() || record.process_sequence)
-                    ++record.process_sequence;
-                event.process_sequence = record.process_sequence;
-                record.status = status;
-                record.model_in_flight = false;
-                record.pet_text_feed.reset(); // release transient raw previews at settlement
-                record.pet_tool_phase.clear();
-                // M8: was_cancelled tracks user-initiated cancel, not deadline expiry.
-                // cancel_requested is set only when the user explicitly sends CancelChatRequest.
-                // completion.cancelled may also be true on deadline; that should show task_failure.
-                record.was_cancelled = record.cancel_requested;
-                record.pet_completion_order = core->pet_completion_order.fetch_add(1) + 1;
-                record.recorded_at_ms = wall_now_ms(); // DEC-079: last canonical record update.
-                record.reply_text = event.reply_text;
-                record.context_usage = event.context_usage;
-                if (completion.ok) {
-                    log.context_usage = event.context_usage;
-                    log.context_usage_sequence = record.sequence;
-                }
-                record.error = event.error;
-                record.error_kind = event.error_kind;
-                event.status = status;
-                event.user_text = record.user_text;
-                event.replaces_turn_id = record.submission.replaces_turn_id;
-                event.sequence = record.sequence;
-                settled = true;
-                break;
-            }
-        }
-        if (log.in_flight_turn_id == turn_id) {
-            log.in_flight_turn_id.clear();
-        }
-        if (!settled) {
+        if (found == core->dialogs.sessions.end() || found->second.turns.empty())
             return;
+        const auto &record = found->second.turns.back();
+        if (record.turn_id != turn_id || record.status != "pending")
+            return;
+        terminal.timings = completion.timings.empty() ? record.timings : completion.timings;
+        terminal.parts = completion.parts;
+        conversation::bound_parts(terminal.parts);
+        const bool invalid_parts = !conversation::valid_parts(terminal.parts);
+        if (invalid_parts)
+            std::cerr << "mirage-service: invalid terminal process projection; retaining "
+                         "last valid snapshot\n";
+        if (terminal.parts.empty() || invalid_parts)
+            terminal.parts = record.parts;
+        for (auto &part : terminal.parts)
+            if (part.status == "pending" || part.status == "running")
+                part.status = completion.cancelled ? "cancelled" : "failed";
+        if (!completion.cancelled && !completion.reply_text.empty())
+            conversation::retain_terminal_reply(terminal.parts, completion.reply_text);
+        terminal.process_sequence = record.process_sequence;
+        if (!terminal.parts.empty() || terminal.process_sequence)
+            ++terminal.process_sequence;
+        terminal.user_text = record.user_text;
+        terminal.sequence = record.sequence;
+        terminal.submission = record.submission;
+        terminal.cancel_requested = record.cancel_requested;
+    }
+    terminal.recorded_at_ms = wall_now_ms();
+    terminal.event_trace = completion.event_trace;
+    const auto saved = persist_session_state(core, {}, false, true, session_id, &terminal);
+    if (!saved.ok) {
+        // The tool may have acted. Keep its receipt, with no unconfirmed reply
+        // or previews in the failed history. A retry only resolves the receipt.
+        terminal.status = "failed";
+        terminal.error = unconfirmed_dialog;
+        terminal.error_kind.clear();
+        terminal.reply_text.clear();
+        terminal.parts.clear();
+        terminal.context_usage.reset();
+    }
+    ipc::ChatTurnUpdatedEvent event;
+    project_dialog_turn(terminal, event);
+    event.session_id = session_id;
+    event.replaces_turn_id = terminal.submission.replaces_turn_id;
+    {
+        std::lock_guard lock(core->dialogs.mutex);
+        auto found = core->dialogs.sessions.find(session_id);
+        if (found == core->dialogs.sessions.end() || found->second.turns.empty())
+            return;
+        auto &log = found->second;
+        auto &record = log.turns.back();
+        if (record.turn_id != turn_id || record.status != "pending")
+            return;
+        if (terminal.status == "ok") {
+            log.context_usage = terminal.context_usage;
+            log.context_usage_sequence = terminal.sequence;
         }
+        terminal.was_cancelled = terminal.cancel_requested;
+        terminal.pet_completion_order = core->pet_completion_order.fetch_add(1) + 1;
+        record = std::move(terminal);
+        log.in_flight_turn_id.clear();
     }
     core->events.publish_chat_turn(std::move(event));
     // DEC-085: classified tool failures surface as dedicated error events so
@@ -266,7 +285,6 @@ void settle_dialog_turn(const std::shared_ptr<detail::ServiceCore> &core,
         tool_error.failure_count = failure.count;
         core->events.publish_tool_error(std::move(tool_error));
     }
-    persist_session_state(core);
 }
 
 using AgentTaskLearner =
@@ -352,14 +370,9 @@ void run_dialog_turn(const std::shared_ptr<detail::ServiceCore> &core, std::stri
                 }
                 phase_changed = previous_phase != record->pet_tool_phase;
                 event.session_id = session_id;
-                event.turn_id = turn_id;
-                event.status = "pending";
-                event.user_text = record->user_text;
-                event.sequence = record->sequence;
+                ++record->process_sequence;
+                project_dialog_turn(*record, event);
                 event.replaces_turn_id = record->submission.replaces_turn_id;
-                event.parts = parts;
-                event.timings = timings;
-                event.process_sequence = ++record->process_sequence;
             }
             core->events.publish_chat_turn(std::move(event));
             if (phase_changed)
@@ -508,7 +521,8 @@ bool stop_drivers(const std::shared_ptr<ServiceCore> &core,
 persistence::SaveResult persist_session_state(const std::shared_ptr<ServiceCore> &core,
                                               const std::string &omit_session, bool keep_identity,
                                               bool caller_holds_state_lock,
-                                              const std::string &only_session) {
+                                              const std::string &only_session,
+                                              const DialogTurnRecord *terminal) {
     if (core->session_state_store == nullptr) {
         return {true, {}};
     }
@@ -545,12 +559,19 @@ persistence::SaveResult persist_session_state(const std::shared_ptr<ServiceCore>
             const auto dialogs = core->dialogs.sessions.find(session_id);
             if (dialogs != core->dialogs.sessions.end() && session_id != omit_session) {
                 const auto &log = dialogs->second;
-                session.context_usage_sequence = log.context_usage_sequence;
-                if (log.context_usage)
+                if (terminal && (only_session != session_id || log.turns.empty() ||
+                                 log.turns.back().turn_id != terminal->turn_id))
+                    return {false, "missing dialog to settle"};
+                const bool update_usage = terminal && terminal->status == "ok";
+                const auto &usage = update_usage ? terminal->context_usage : log.context_usage;
+                session.context_usage_sequence =
+                    update_usage ? terminal->sequence : log.context_usage_sequence;
+                if (usage)
                     session.context_usage = persistence::PersistedContextUsage{
-                        log.context_usage->input_tokens, log.context_usage->window_tokens,
-                        log.context_usage->model, log.context_usage->estimated};
-                for (const auto &record : dialogs->second.turns) {
+                        usage->input_tokens, usage->window_tokens, usage->model, usage->estimated};
+                for (const auto &current : log.turns) {
+                    const auto &record =
+                        terminal && &current == &log.turns.back() ? *terminal : current;
                     persistence::PersistedChatTurn turn;
                     turn.turn_id = record.turn_id;
                     turn.submission = record.submission;
@@ -561,8 +582,7 @@ persistence::SaveResult persist_session_state(const std::shared_ptr<ServiceCore>
                         // DEC-161: recovery is terminal. Never persist live previews or
                         // reissue an operation whose external effect is unknown.
                         turn.status = "failed";
-                        turn.error = "Dialog result was not saved. Please verify external actions "
-                                     "before retrying.";
+                        turn.error = unconfirmed_dialog;
                         session.chat_turns.push_back(std::move(turn));
                         continue;
                     }
@@ -3085,21 +3105,8 @@ struct RuntimeService::Impl {
             for (std::size_t index = log.turns.size(); index > log.turns.size() - count; --index) {
                 const detail::DialogTurnRecord &record = log.turns[index - 1];
                 ipc::DialogTurnEntry entry;
-                entry.turn_id = record.turn_id;
-                entry.status = record.status;
-                entry.user_text = record.user_text;
-                entry.reply_text = record.reply_text;
-                entry.has_reply = record.status == "ok";
-                entry.error = record.error;
-                entry.has_error = record.status == "failed";
-                entry.error_kind = record.error_kind;
-                entry.has_error_kind = record.status == "failed" && !record.error_kind.empty();
-                entry.sequence = record.sequence;
+                project_dialog_turn(record, entry);
                 entry.recorded_at_ms = record.recorded_at_ms;
-                entry.context_usage = record.context_usage;
-                entry.parts = record.parts;
-                entry.timings = record.timings;
-                entry.process_sequence = record.process_sequence;
                 ipc::DialogHistory sample;
                 sample.session_id = history.session_id;
                 sample.context_usage = history.context_usage;

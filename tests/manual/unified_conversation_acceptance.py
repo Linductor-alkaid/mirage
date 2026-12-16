@@ -124,6 +124,27 @@ def chat(server, wire, session, text, *, expected_reply='answer', **fields):
     raise TimeoutError('chat settlement')
 
 
+def check_saved_tool_reply(binary, root, server):
+    workspace = root / 'workspace'
+    workspace.mkdir()
+    proof = 'read-before-crash'
+    (workspace / 'note.txt').write_text(proof)
+    submission = dict(text='Read the note', access='read_only', message_id='6' * 32)
+    with service(binary, root, server, 128000, '--enable-basic-tools', '--workspace', workspace,
+                 '--read-root', workspace, '--perm', 'filesystem.read=allow', crash=True) as wire:
+        server.tool_sequence = [('read', dict(path='note.txt'))]
+        calls = chat(server, wire, None, **submission)
+        assert len(calls) == 2 and proof in json.dumps(calls[-1]['messages'])
+    # Kill immediately after observing the settled reply. Restart without tools.
+    with service(binary, root, server, 128000) as wire:
+        entry = latest(wire, None)
+        assert entry['status'] == 'ok' and entry['reply_text'] == 'answer', entry
+        receipt = wire.call('session.chat.receipt', message_id=submission['message_id'])
+        assert wire.call('session.chat', **submission)['turn_id'] == receipt['turn_id'] == entry['turn_id']
+        assert latest(wire, None) == entry
+    print('Confirmed tool reply survived abrupt exit and retry without tools')
+
+
 def check_default_history(binary, root, server):
     with service(binary, root, server, 128000) as wire:
         chat(server, wire, None, 'Private legacy message')
@@ -278,6 +299,8 @@ def run(binary, root, server):
                 assert len(calls) == 2 and proof not in json.dumps(calls[0]['messages'])
                 results = [m for m in calls[1]['messages'] if m.get('tool_call_id') == 'call_read']
                 assert len(results) == 1 and proof in results[0]['content'], results
+    with tempfile.TemporaryDirectory() as temporary:
+        check_saved_tool_reply(binary, Path(temporary), server)
     with tempfile.TemporaryDirectory() as temporary:
         check_default_history(binary, Path(temporary), server)
     check_receipt_retention(binary, root, server)
