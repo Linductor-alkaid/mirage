@@ -106,6 +106,50 @@ void check_boundaries() {
     }
 }
 
+void check_discovery_aliases() {
+    using namespace mira::testing;
+    using Atoms = integration::DesktopAtomToolset;
+    int calls = 0;
+    auto module = native_module(
+        [&](const auto &, const auto &) -> Result<JsonValue> {
+            ++calls;
+            return JsonValue{JsonValue::Object{}};
+        },
+        "remote.inspect");
+    module.manifest.tools.front().side_effect = ActionRisk::R0ReadOnly;
+    // Sorted names place the two aliases on opposite sides of the discovery page limit.
+    for (int i = 0; i < 33; ++i) {
+        auto extra = module.manifest.tools.front();
+        extra.name = i == 32 ? "remote_inspect" : "remote.status" + std::to_string(i);
+        module.handlers.emplace(extra.name, module.handlers.begin()->second);
+        module.manifest.tools.push_back(std::move(extra));
+    }
+    const auto catalog = ToolCatalog::create(native_trust(), {std::move(module)}).value();
+    bool refused = false;
+    try {
+        (void)Atoms::harness_view({}, true, catalog,
+                                  [](auto, const auto &, const auto *) { return true; });
+    } catch (const std::runtime_error &) {
+        refused = true;
+    }
+    MIRAGE_CHECK(refused && calls == 0);
+    integration::DeploymentTools binding;
+    binding.catalog = catalog;
+    binding.authorize_workflow = [](auto, const auto &, const auto *) { return true; };
+    MIRAGE_CHECK(
+        Atoms::build(integration::DesktopToolContext{}, &binding)->exposed_atoms().size() == 34);
+    for (const std::string allowed : {"remote.inspect", "remote_inspect"}) {
+        auto view =
+            Atoms::harness_view({}, true, catalog, [allowed](auto, const auto &tool, const auto *) {
+                return tool.name == allowed || tool.name.starts_with("remote.status");
+            });
+        const auto tools = view->exposed_tools();
+        MIRAGE_CHECK(tools.size() == 33 &&
+                     std::ranges::find(tools, allowed, &ExposedToolSpec::wire_name) != tools.end());
+    }
+    MIRAGE_CHECK(calls == 0);
+}
+
 void check_workflow_grants() {
     using namespace mira::testing;
     using Atoms = integration::DesktopAtomToolset;
@@ -247,6 +291,7 @@ int main(int argc, char **argv) {
     if (argc != 2 || !executor.initialize(kairo::ExecutorConfig{}))
         return 1;
     check_boundaries();
+    check_discovery_aliases();
     check_workflow_grants();
     SocketHttpTransport http(executor, nullptr);
     if (!http.start()) {

@@ -167,24 +167,24 @@ std::shared_ptr<const DeploymentTools> McpDeployment::open(kairo::Executor &exec
     error = "invalid MCP read grant";
     auto tools = std::make_shared<DeploymentTools>();
     tools->catalog = std::move(catalog).value();
-    const auto validate = [&](Names names) -> mira::ToolGrant {
-        const auto count = names.size();
-        mira::ToolGrant read = [allowed = std::move(names), id = config.admission.module_id](
-                                   std::string_view module, const mira::ModuleToolSpec &tool,
-                                   const auto *) {
+    const auto read_grant = [&](Names names) -> mira::ToolGrant {
+        return [allowed = std::move(names), id = config.admission.module_id](
+                   std::string_view module, const mira::ModuleToolSpec &tool, const auto *) {
             return module == id && tool.side_effect == mira::ActionRisk::R0ReadOnly &&
                    allowed.contains(tool.name);
         };
-
-        auto view = DesktopAtomToolset::harness_view({}, false, tools->catalog, read);
-        return view->exposed_tools().size() == count ? read : mira::ToolGrant{};
     };
-    auto read = validate(std::move(config.tools));
-    if (!read)
+    const auto count = config.tools.size();
+    auto read = read_grant(std::move(config.tools));
+    if (DesktopAtomToolset::harness_view({}, false, tools->catalog, read)->exposed_tools().size() !=
+        count)
         return {};
     if (!config.workflow_tools.empty()) {
-        tools->authorize_workflow = validate(std::move(config.workflow_tools));
-        if (!tools->authorize_workflow)
+        // Workflow resolves canonical atom names directly, without a provider alias.
+        const auto workflow_count = config.workflow_tools.size();
+        tools->authorize_workflow = read_grant(std::move(config.workflow_tools));
+        if (DesktopAtomToolset::build(DesktopToolContext{}, tools.get())->exposed_atoms().size() !=
+            workflow_count)
             return {};
     }
     tools->authorize = [sessions = std::move(config.sessions),

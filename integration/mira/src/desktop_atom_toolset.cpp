@@ -4,6 +4,7 @@
 
 #include "desktop_action_verification.hpp"
 #include "desktop_visual_knowledge.hpp"
+#include "tool_alias_provider.hpp"
 #include "tool_geometry.hpp"
 
 #include <mirage/desktop/accessibility_provider.hpp>
@@ -23,6 +24,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <optional>
+#include <set>
 #include <stdexcept>
 #include <utility>
 
@@ -1815,6 +1817,15 @@ std::shared_ptr<mira::BuiltinToolRegistry> DesktopAtomToolset::harness_view(
         });
     if (!view)
         throw std::runtime_error("desktop tool projection failed: " + view.error().safe_message);
+    if (deployment) {
+        // Per-request validation cannot see collisions on different discovery pages.
+        std::set<std::string> aliases;
+        for (const auto &tool : view.value()->exposed_tools()) {
+            auto name = detail::model_tool_name(tool.wire_name);
+            if (name.empty() || !aliases.insert(std::move(name)).second)
+                throw std::runtime_error("invalid deployment tool alias");
+        }
+    }
     return std::move(view).value();
 }
 
