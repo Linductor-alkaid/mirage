@@ -47,7 +47,10 @@ struct PersistedChatTurn {
     std::vector<conversation::Part> parts = {};
     std::uint64_t process_sequence = 0;
     conversation::Timings timings = {};
-    std::string event_trace; ///< Optional local model/perception metadata envelope.
+    conversation::Submission submission = {};
+    std::optional<conversation::SpeakerSource> speaker_source{};
+    std::string settlement_event_id{}; // Survives optional diagnostic trimming.
+    std::string event_trace;           ///< Optional local model/perception metadata envelope.
 };
 
 /// DEC-036: provider-reported input usage of the session's last successful request.
@@ -61,13 +64,14 @@ struct PersistedContextUsage {
 /// One persisted session: registry identity plus the conversation and
 /// dialog state the service rehydrates at start.
 struct PersistedSession {
-    std::string id; ///< pinned session id (32 lowercase hex characters)
+    std::string id; ///< product history id (32 lowercase hex characters)
     std::int64_t created_at_ms = 0;
     std::vector<PersistedJournalEntry> journal;
     std::vector<PersistedChatTurn> chat_turns;
     std::optional<PersistedContextUsage> context_usage = {};
     // Also advances when a successful request has no usage, or a turn is replaced.
     std::uint64_t context_usage_sequence = 0;
+    bool default_history = false;
 };
 
 /// An in-memory snapshot, also used by the legacy schema 1 codec.
@@ -96,8 +100,12 @@ SessionStateDecode decode_session_state(std::string_view body);
 class SessionStateStore {
   public:
     explicit SessionStateStore(std::filesystem::path directory);
+    /// Private single-user profile. Independent of history creation and deletion.
+    std::optional<std::string> local_profile() const;
     SessionStateDecode load() const;
     SaveResult save(const SessionState &state) const;
+    /// Commit one admission without touching other sessions or inferring deletions.
+    SaveResult save_session(const PersistedSession &session) const;
 
   private:
     std::filesystem::path directory_;

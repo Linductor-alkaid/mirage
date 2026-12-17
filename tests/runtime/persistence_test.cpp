@@ -814,6 +814,7 @@ void scenario_session_state_round_trip() {
         persistence::PersistedJournalEntry{"outcome", "task-0001", {}, "Completed", 3});
     persistence::PersistedChatTurn ok_turn;
     ok_turn.turn_id = "7c9e66794742f64b6f4b1c9d2e0f1a3b";
+    ok_turn.submission = {"1234567890abcdef1234567890abcdef", "read_only", "high", "old-turn"};
     ok_turn.status = "ok";
     ok_turn.user_text = "列出当前应用";
     ok_turn.reply_text = "当前有两个应用窗口。";
@@ -821,6 +822,9 @@ void scenario_session_state_round_trip() {
     ok_turn.timings.capture = {1, 0};
     ok_turn.sequence = 1;
     ok_turn.recorded_at_ms = 1700000001000;
+    ok_turn.settlement_event_id = "aaaabbbbccccddddeeeeffff00001111";
+    ok_turn.speaker_source =
+        mirage::conversation::SpeakerSource{std::string(32, 'a'), std::string(64, 'c')};
     session.chat_turns.push_back(ok_turn);
     persistence::PersistedChatTurn failed_turn;
     failed_turn.turn_id = "8c9e66794742f64b6f4b1c9d2e0f1a3b";
@@ -864,6 +868,48 @@ void scenario_session_state_round_trip() {
     }
     MIRAGE_CHECK(back.chat_turns.size() == 2);
     if (back.chat_turns.size() == 2) {
+        MIRAGE_CHECK(back.chat_turns[0].submission == ok_turn.submission);
+        MIRAGE_CHECK(back.chat_turns[1].submission.message_id.empty()); // Legacy record.
+        auto bad = state;
+        bad.sessions.front().chat_turns.back().submission = ok_turn.submission;
+        MIRAGE_CHECK(!persistence::decode_session_state(persistence::encode_session_state(bad)).ok);
+        bad.sessions.front().chat_turns.back().submission = {"invalid", "default", {}, {}};
+        MIRAGE_CHECK(!persistence::decode_session_state(persistence::encode_session_state(bad)).ok);
+        MIRAGE_CHECK(back.chat_turns[0].settlement_event_id == ok_turn.settlement_event_id);
+        MIRAGE_CHECK(back.chat_turns[1].settlement_event_id.empty());
+        MIRAGE_CHECK(back.chat_turns[0].speaker_source == ok_turn.speaker_source);
+        MIRAGE_CHECK(!back.chat_turns[1].speaker_source);
+        for (const auto &id :
+             {ok_turn.settlement_event_id, std::string(32, '0'), std::string("invalid")}) {
+            bad = state;
+            bad.sessions.front().chat_turns.front().speaker_source->input_event_id = id;
+            MIRAGE_CHECK(
+                !persistence::decode_session_state(persistence::encode_session_state(bad)).ok);
+        }
+        bad = state;
+        bad.sessions.front().chat_turns.front().speaker_source->binding = std::string(64, 'Z');
+        MIRAGE_CHECK(!persistence::decode_session_state(persistence::encode_session_state(bad)).ok);
+        bad = state;
+        bad.sessions.front().chat_turns.back().settlement_event_id = std::string(32, 'b');
+        bad.sessions.front().chat_turns.back().speaker_source = ok_turn.speaker_source;
+        MIRAGE_CHECK(!persistence::decode_session_state(persistence::encode_session_state(bad)).ok);
+        bad = state;
+        for (const auto &id : {ok_turn.settlement_event_id, std::string(32, '0'),
+                               std::string(32, 'Z'), std::string("invalid")}) {
+            bad.sessions.front().chat_turns.back().settlement_event_id = id;
+            MIRAGE_CHECK(
+                !persistence::decode_session_state(persistence::encode_session_state(bad)).ok);
+        }
+        bad = state;
+        bad.sessions.front().chat_turns.front().event_trace =
+            R"({"version":1,"events":[],"session_id":"5a4b3c2d1e0f4938576a5b4c3d2e1f0a","settlement_event_id":"11112222333344445555666677778888"})";
+        MIRAGE_CHECK(!persistence::decode_session_state(persistence::encode_session_state(bad)).ok);
+        bad.sessions.front().chat_turns.front().settlement_event_id.clear();
+        MIRAGE_CHECK(!persistence::decode_session_state(persistence::encode_session_state(bad)).ok);
+        bad.sessions.front().chat_turns.front().speaker_source.reset();
+        auto legacy = persistence::decode_session_state(persistence::encode_session_state(bad));
+        MIRAGE_CHECK(legacy.ok &&
+                     legacy.state.sessions.front().chat_turns.front().settlement_event_id.empty());
         MIRAGE_CHECK(back.chat_turns[0].turn_id == ok_turn.turn_id);
         MIRAGE_CHECK(back.chat_turns[0].status == "ok");
         MIRAGE_CHECK(back.chat_turns[0].reply_text == "当前有两个应用窗口。");
@@ -966,6 +1012,8 @@ void scenario_session_files_count_and_isolation() {
     write_text_file(blocker, "reserved");
     state.sessions.front().journal.front().text = "new text";
     MIRAGE_CHECK(!store.save(state).ok);
+    MIRAGE_CHECK(!store.save_session(state.sessions.front()).ok);
+    MIRAGE_CHECK(store.save_session(state.sessions.back()).ok);
     MIRAGE_CHECK(store.load().state.sessions.front().journal.front().text == "saved message");
     std::filesystem::remove(blocker);
     MIRAGE_CHECK(store.save(state).ok);
@@ -979,6 +1027,7 @@ void scenario_session_files_count_and_isolation() {
     // A corrupt session is isolated and retained, including during subsequent saves.
     const auto damaged = dir.root() / "sessions" / (state.sessions.front().id + ".json");
     write_text_file(damaged, "{broken");
+    MIRAGE_CHECK(!store.save_session(state.sessions.front()).ok);
     auto healthy = store.load();
     MIRAGE_CHECK(healthy.ok && !healthy.error.empty() && healthy.state.sessions.size() == 78);
     MIRAGE_CHECK(store.save(healthy.state).ok);
@@ -1001,6 +1050,7 @@ void scenario_session_files_count_and_isolation() {
     auto invalid = healthy.state;
     invalid.sessions.front().id = "../escape";
     MIRAGE_CHECK(!store.save(invalid).ok);
+    MIRAGE_CHECK(!store.save_session(invalid.sessions.front()).ok);
     invalid = healthy.state;
     invalid.sessions.push_back(invalid.sessions.front());
     MIRAGE_CHECK(!store.save(invalid).ok);
@@ -1021,6 +1071,7 @@ void scenario_session_files_migration_retry() {
     write_text_file(blocker, "reserved");
     auto edited = original;
     edited.sessions.front().journal.front().text = "edited during migration";
+    MIRAGE_CHECK(!store.save_session(edited.sessions.front()).ok && legacy.load().body == body);
     MIRAGE_CHECK(!store.save(edited).ok && legacy.load().body == body);
     const auto restarted = persistence::SessionStateStore(dir.root()).load();
     MIRAGE_CHECK(restarted.ok &&
@@ -1169,6 +1220,23 @@ void scenario_vision_settings() {
 }
 
 int main() {
+    {
+        TempDir dir;
+        persistence::SessionStateStore sessions(dir.root());
+        const auto profile = sessions.local_profile();
+        MIRAGE_CHECK(profile && profile->size() == 32);
+        persistence::LocalStateStore file(dir.root(), "local-profile.v1", 64);
+        MIRAGE_CHECK(!file.create(std::string(32, 'f')).ok);
+        MIRAGE_CHECK(persistence::SessionStateStore(dir.root()).local_profile() == profile);
+        for (const auto &bad :
+             {std::string(32, '0'), std::string(32, 'G'), std::string(33, 'a'), std::string{}}) {
+            MIRAGE_CHECK(file.save(bad).ok);
+            MIRAGE_CHECK(!sessions.local_profile() && file.load().body == bad);
+        }
+        std::filesystem::remove(file.file_path());
+        std::filesystem::create_directory(file.file_path());
+        MIRAGE_CHECK(!sessions.local_profile());
+    }
     {
         for (const auto *mode : {"default", "read_only", "chat_only"}) {
             persistence::AppPreferences prefs;

@@ -99,6 +99,20 @@ void scenario_catalog_reports_what_the_environment_delivers() {
     const auto atoms = toolset->exposed_atoms();
     MIRAGE_CHECK(atoms.size() == 13);
 
+    // The same provider manifest must resolve the same references after reattachment.
+    // Permission callbacks are runtime state and must not enter the manifest digest.
+    RecordingGate gate;
+    const auto rebuilt = integration::DesktopAtomToolset::build(&environment, gate.gate());
+    const auto first = toolset->registry()->exposed_tools();
+    const auto second = rebuilt->registry()->exposed_tools();
+    MIRAGE_CHECK(first.size() == second.size());
+    for (std::size_t i = 0; i < std::min(first.size(), second.size()); ++i) {
+        MIRAGE_CHECK(first[i].wire_name == second[i].wire_name);
+        MIRAGE_CHECK(first[i].tool_id == second[i].tool_id);
+        MIRAGE_CHECK(first[i].spec_digest == second[i].spec_digest);
+    }
+    MIRAGE_CHECK(gate.capabilities.empty());
+
     // Deterministic (wire-name sorted) order, matching the registry's
     // exposed view; every atom carries a serializable schema and its version.
     bool sorted = true;

@@ -3,6 +3,7 @@
 #include <mira/json.hpp>
 
 #include <string>
+#include <unordered_set>
 
 #include "json_document.hpp"
 
@@ -41,6 +42,8 @@ static std::string encode_session_state_with_trace_budget(const SessionState &st
         put(session_object, "id", JsonValue{session.id});
         put(session_object, "created_at_ms",
             JsonValue{static_cast<std::int64_t>(session.created_at_ms)});
+        if (session.default_history)
+            put(session_object, "default_history", JsonValue{true});
         if (session.context_usage_sequence)
             put(session_object, "context_usage_sequence",
                 JsonValue{static_cast<std::int64_t>(session.context_usage_sequence)});
@@ -86,6 +89,22 @@ static std::string encode_session_state_with_trace_budget(const SessionState &st
             const auto &turn = session.chat_turns[index];
             JsonValue turn_object = make_object();
             put(turn_object, "turn_id", JsonValue{turn.turn_id});
+            if (!turn.submission.message_id.empty()) {
+                auto metadata = make_object();
+                put(metadata, "message_id", JsonValue{turn.submission.message_id});
+                put(metadata, "access", JsonValue{turn.submission.access});
+                put(metadata, "reasoning", JsonValue{turn.submission.reasoning});
+                put(metadata, "replace_turn_id", JsonValue{turn.submission.replaces_turn_id});
+                put(turn_object, "submission", std::move(metadata));
+            }
+            if (!turn.settlement_event_id.empty())
+                put(turn_object, "settlement_event_id", JsonValue{turn.settlement_event_id});
+            if (turn.speaker_source) {
+                auto source = make_object();
+                put(source, "input_event_id", JsonValue{turn.speaker_source->input_event_id});
+                put(source, "binding", JsonValue{turn.speaker_source->binding});
+                put(turn_object, "speaker_source", std::move(source));
+            }
             put(turn_object, "status", JsonValue{turn.status});
             put(turn_object, "user_text", JsonValue{turn.user_text});
             if (turn.status == "ok") {
@@ -164,13 +183,23 @@ SessionStateDecode decode_session_state(std::string_view body) {
     const auto *sessions = sessions_value->as_array();
     for (const JsonValue &session_value : *sessions) {
         if (!session_value.is_object() ||
-            has_unknown_member(session_value, {"id", "created_at_ms", "journal", "chat_turns",
-                                               "context_usage", "context_usage_sequence"})) {
-            result.error = "session entries must carry only 'id', 'created_at_ms', 'journal' "
-                           "'chat_turns', 'context_usage' and 'context_usage_sequence'";
+            has_unknown_member(session_value,
+                               {"id", "created_at_ms", "journal", "chat_turns", "context_usage",
+                                "context_usage_sequence", "default_history"})) {
+            result.error =
+                "session entries must carry only 'id', 'created_at_ms', 'journal' "
+                "'chat_turns', 'context_usage', 'context_usage_sequence' and 'default_history'";
             return result;
         }
         PersistedSession session;
+        if (const auto *field = member(session_value, "default_history")) {
+            const auto flag = field->as_boolean();
+            if (!flag) {
+                result.error = "invalid default_history flag";
+                return result;
+            }
+            session.default_history = *flag;
+        }
         if (const auto *field = member(session_value, "context_usage_sequence")) {
             const auto sequence = field->as_integer();
             if (!sequence || *sequence < 0) {
@@ -214,7 +243,7 @@ SessionStateDecode decode_session_state(std::string_view body) {
                 return result;
             }
         }
-        // The header pins the id form to the pinned session id (32 lowercase
+        // The header pins the id form to a product history id (32 lowercase
         // hex characters); anything else fails closed.
         constexpr std::string_view kHexDigits = "0123456789abcdef";
         if (session.id.size() != 32 ||
@@ -315,18 +344,77 @@ SessionStateDecode decode_session_state(std::string_view body) {
                                std::to_string(kMaxSessionStateTurnsPerSession) + " entries";
                 return result;
             }
+            std::unordered_set<std::string> message_ids, event_ids;
             for (const JsonValue &entry : *turns) {
                 if (!entry.is_object() ||
-                    has_unknown_member(entry, {"turn_id", "status", "user_text", "reply_text",
-                                               "error", "sequence", "recorded_at_ms", "parts",
-                                               "process_sequence", "timings", "event_trace"})) {
+                    has_unknown_member(entry,
+                                       {"turn_id", "status", "user_text", "reply_text", "error",
+                                        "sequence", "recorded_at_ms", "parts", "process_sequence",
+                                        "timings", "event_trace", "submission",
+                                        "settlement_event_id", "speaker_source"})) {
                     result.error = "chat turns must carry only 'turn_id', 'status', 'user_text', "
                                    "'reply_text', 'error', 'sequence', 'recorded_at_ms', 'parts' "
-                                   "'process_sequence', 'timings' and 'event_trace'";
+                                   "'process_sequence', 'timings', 'event_trace', 'submission' and "
+                                   "'settlement_event_id' or 'speaker_source'";
                     return result;
                 }
                 PersistedChatTurn turn;
+                if (const auto *metadata = member(entry, "submission")) {
+                    const auto text = [metadata](std::string_view key) {
+                        const auto *value = member(*metadata, key);
+                        return value ? value->as_string() : nullptr;
+                    };
+                    const auto *id = text("message_id");
+                    const auto *access = text("access");
+                    const auto *reasoning = text("reasoning");
+                    const auto *replacement = text("replace_turn_id");
+                    if (has_unknown_member(
+                            *metadata, {"message_id", "access", "reasoning", "replace_turn_id"}) ||
+                        !id || !conversation::valid_message_id(*id) ||
+                        !message_ids.insert(*id).second || !access ||
+                        !conversation::valid_access(*access) || !reasoning ||
+                        !conversation::valid_reasoning(*reasoning) || !replacement ||
+                        replacement->size() > 128) {
+                        result.error = "invalid or duplicate chat submission";
+                        return result;
+                    }
+                    turn.submission = {*id, *access, *reasoning, *replacement};
+                }
+                if (const auto *field = member(entry, "settlement_event_id")) {
+                    const auto *id = field->as_string();
+                    if (!id || !conversation::valid_message_id(*id) ||
+                        id->find_first_not_of('0') == std::string::npos ||
+                        !event_ids.insert(*id).second) {
+                        result.error = "invalid or duplicate chat settlement";
+                        return result;
+                    }
+                    turn.settlement_event_id = *id;
+                }
+                if (const auto *field = member(entry, "speaker_source")) {
+                    const auto *input = member(*field, "input_event_id");
+                    const auto *digest = member(*field, "binding");
+                    const auto *id = input ? input->as_string() : nullptr;
+                    const auto *binding = digest ? digest->as_string() : nullptr;
+                    if (turn.settlement_event_id.empty() || !field->is_object() ||
+                        has_unknown_member(*field, {"input_event_id", "binding"}) || !id ||
+                        !conversation::valid_message_id(*id) ||
+                        id->find_first_not_of('0') == std::string::npos ||
+                        !event_ids.insert(*id).second || !binding || binding->size() != 64 ||
+                        binding->find_first_not_of("0123456789abcdef") != std::string::npos) {
+                        result.error = "invalid or duplicate chat speaker source";
+                        return result;
+                    }
+                    turn.speaker_source = conversation::SpeakerSource{*id, *binding};
+                }
                 if (const auto *field = member(entry, "event_trace")) {
+                    // Legacy diagnostic-only IDs are not authoritative journal references.
+                    if (const auto *source = member(*field, "settlement_event_id");
+                        source && !turn.settlement_event_id.empty() &&
+                        (!source->as_string() ||
+                         *source->as_string() != turn.settlement_event_id)) {
+                        result.error = "conflicting chat settlement";
+                        return result;
+                    }
                     const auto *trace_version = member(*field, "version");
                     const auto *events = member(*field, "events");
                     const auto *trace_session = member(*field, "session_id");

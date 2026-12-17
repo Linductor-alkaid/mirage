@@ -13,6 +13,7 @@
 #include <cstdint>
 #include <cstring>
 #include <iterator>
+#include <memory>
 #include <stdexcept>
 #include <string>
 #include <thread>
@@ -476,6 +477,57 @@ Window active_window_property(X11Backend::XConnection &connection) {
     return active;
 }
 
+Window focused_window(X11Backend::XConnection &connection) {
+    Window window = active_window_property(connection);
+    if (window == None) {
+        // No active client advertised (including bare Xvfb).
+        int revert = RevertToNone;
+        XGetInputFocus(connection.display, &window, &revert);
+        if (window == PointerRoot)
+            return None;
+    }
+    return window;
+}
+
+// A reparenting WM places decoration frames directly under the root. Only
+// fall back to that tree when neither EWMH client list is advertised.
+std::optional<ProviderError> client_windows(Display *display, Window root,
+                                            std::vector<Window> &ids) {
+    for (const auto *name : {"_NET_CLIENT_LIST_STACKING", "_NET_CLIENT_LIST"}) {
+        const Atom property = XInternAtom(display, name, True);
+        if (property == None)
+            continue;
+        Atom type = None;
+        int format = 0;
+        unsigned long count = 0, remaining = 0;
+        unsigned char *data = nullptr;
+        constexpr long max_client_ids = 4096;
+        const int status = XGetWindowProperty(display, root, property, 0, max_client_ids, False,
+                                              XA_WINDOW, &type, &format, &count, &remaining, &data);
+        std::unique_ptr<unsigned char, decltype(&XFree)> storage(data, &XFree);
+        if (status != Success)
+            return error("io_error", "cannot read X11 client list");
+        if (type == None)
+            continue;
+        if (type != XA_WINDOW || format != 32 || (count && !data))
+            return error("io_error", "invalid X11 client list");
+        if (remaining != 0)
+            return error("result_too_large", "X11 client list exceeds 4096 entries");
+        const auto *clients = reinterpret_cast<const Window *>(data);
+        if (count)
+            ids.assign(clients, clients + count);
+        return std::nullopt;
+    }
+    Window returned_root = None, parent = None, *children = nullptr;
+    unsigned int count = 0;
+    if (!XQueryTree(display, root, &returned_root, &parent, &children, &count))
+        return error("io_error", "XQueryTree failed on the root window");
+    std::unique_ptr<Window, decltype(&XFree)> storage(children, &XFree);
+    if (count)
+        ids.assign(children, children + count);
+    return std::nullopt;
+}
+
 /// One viewable managed window in enumeration order.
 std::optional<WindowInfo> describe_window(X11Backend::XConnection &connection, Window window,
                                           bool focused) {
@@ -567,61 +619,36 @@ mirage::desktop::WindowListOutcome X11Backend::list_windows(const WindowListLimi
     WindowListOutcome outcome;
     std::lock_guard<std::mutex> guard(mutex_);
     pump_clipboard_locked();
-    Display *display = connection_->display;
-    Window root_return = None;
-    Window parent_return = None;
-    Window *children = nullptr;
-    unsigned int child_count = 0;
-    if (!XQueryTree(display, connection_->root(), &root_return, &parent_return, &children,
-                    &child_count)) {
-        outcome.error = error("io_error", "XQueryTree failed on the root window");
+    if (cancel.cancelled()) {
+        outcome.error = error("cancelled", "enumeration cancelled");
         return outcome;
     }
-    std::vector<Window> ids(children, children + child_count);
-    if (children != nullptr) {
-        XFree(children);
+    std::vector<Window> ids;
+    if (auto failure = client_windows(connection_->display, connection_->root(), ids)) {
+        outcome.error = std::move(*failure);
+        return outcome;
     }
-    // Count the viewable set before building any result: over-budget is a
-    // refusal, never a silent truncation (RULE-07).
-    std::size_t viewable = 0;
-    for (const Window id : ids) {
-        if (is_viewable(xconn(), id)) {
-            ++viewable;
-        }
-        if (viewable > limits.max_windows) {
-            outcome.error =
-                error("result_too_large", "more than " + std::to_string(limits.max_windows) +
-                                              " viewable windows on this display");
-            return outcome;
-        }
-    }
-    const Window active = [&]() -> Window {
-        Window window = active_window_property(xconn());
-        if (window == None) {
-            // No EWMH window manager (bare Xvfb, lightweight setups): the
-            // X input focus is the observable truth, matching front_window.
-            int revert = RevertToNone;
-            XGetInputFocus(display, &window, &revert);
-            if (window == PointerRoot || !is_viewable(xconn(), window)) {
-                return None;
-            }
-        }
-        return window;
-    }();
-    outcome.ok = true;
-    outcome.windows.reserve(viewable);
+    const Window active = focused_window(xconn());
+    outcome.windows.reserve(std::min(ids.size(), limits.max_windows));
     for (const Window id : ids) {
         if (cancel.cancelled()) {
-            outcome.ok = false;
             outcome.windows.clear();
             outcome.error = error("cancelled", "enumeration cancelled");
             return outcome;
         }
         auto info = describe_window(xconn(), id, id == active);
         if (info.has_value()) {
+            if (outcome.windows.size() >= limits.max_windows) {
+                outcome.windows.clear();
+                outcome.error =
+                    error("result_too_large", "more than " + std::to_string(limits.max_windows) +
+                                                  " viewable windows on this display");
+                return outcome;
+            }
             outcome.windows.push_back(std::move(*info));
         }
     }
+    outcome.ok = true;
     return outcome;
 }
 
@@ -633,17 +660,7 @@ mirage::desktop::WindowQueryOutcome X11Backend::front_window(const CancelToken &
         outcome.error = error("cancelled", "query cancelled");
         return outcome;
     }
-    Window active = active_window_property(xconn());
-    if (active == None) {
-        // No EWMH window manager (bare Xvfb, some lightweight setups): fall
-        // back to the X input focus, which reflects keyboard focus directly.
-        Window focused = None;
-        int revert = RevertToNone;
-        XGetInputFocus(connection_->display, &focused, &revert);
-        if (focused != None && focused != PointerRoot && is_viewable(xconn(), focused)) {
-            active = focused;
-        }
-    }
+    const Window active = focused_window(xconn());
     if (active == None) {
         outcome.ok = true; // no focused window is a valid answer, not an error
         return outcome;

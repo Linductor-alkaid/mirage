@@ -5,6 +5,7 @@
 
 #include <mirage/desktop/observation_assembler.hpp>
 #include <mirage/integration/continuous_desktop_session.hpp>
+#include <mirage/integration/mcp_deployment.hpp>
 #include <mirage/integration/mira_environment_binding.hpp>
 #include <mirage/integration/model_catalog.hpp>
 #include <mirage/integration/session_journal.hpp>
@@ -23,6 +24,7 @@
 // model layer's completion call consumes (runtime/service already links the
 // pinned core transitively through the integration adapter).
 #include <mira/environment.hpp>
+#include <mira/managed_conversation.hpp>
 #include <mira/model_contracts.hpp>
 #include <stop_token>
 
@@ -42,14 +44,12 @@
 #include <algorithm>
 #include <atomic>
 #include <chrono>
-#include <cstdio>
 #include <ctime>
 #include <functional>
 #include <future>
 #include <iostream>
 #include <memory>
 #include <optional>
-#include <random>
 #include <set>
 #include <string>
 #include <string_view>
@@ -115,6 +115,8 @@ void reap_finished_drivers_locked(detail::ServiceCore &core, std::string_view pr
             it->second.future.wait_for(std::chrono::milliseconds{0}) == std::future_status::ready) {
             try {
                 it->second.future.get();
+            } catch (const kairo::TaskCancelled &) {
+                // Explicit queue cancellation was settled by the serial request.
             } catch (const std::exception &) {
                 if (failure_log != nullptr) {
                     std::cerr << failure_log << '\n';
@@ -134,21 +136,6 @@ std::int64_t wall_now_ms() {
         .count();
 }
 
-/// 32-hex dialog turn identity (the pinned id wire form); a correlation id,
-/// not a secret — std::random_device suffices.
-std::string make_turn_id() {
-    std::random_device source;
-    std::string out;
-    out.reserve(32);
-    while (out.size() < 32) {
-        char buffer[16]{};
-        std::snprintf(buffer, sizeof(buffer), "%08x", source());
-        out += buffer;
-    }
-    out.resize(32);
-    return out;
-}
-
 /// Snapshot only the authorized session's settled history. Mira segments,
 /// retrieves and admits these data on the existing dialog task.
 std::vector<integration::DialogHistoryTurn>
@@ -160,16 +147,37 @@ snapshot_dialog_history(const std::shared_ptr<detail::ServiceCore> &core,
         return {};
     const auto &turns = found->second.turns;
     std::vector<integration::DialogHistoryTurn> history;
-    history.reserve(std::min(turns.size(), integration::dialog_memory_turns));
-    for (auto it = turns.rbegin();
-         it != turns.rend() && history.size() < integration::dialog_memory_turns; ++it) {
-        if (it->status != "pending")
-            history.push_back({it->sequence, it->user_text,
-                               it->status == "ok" ? std::optional{it->reply_text} : std::nullopt});
+    history.reserve(turns.size());
+    for (const auto &turn : turns) {
+        if (turn.status != "pending")
+            history.push_back({turn.sequence, turn.user_text,
+                               turn.status == "ok" ? std::optional{turn.reply_text} : std::nullopt,
+                               turn.recorded_at_ms, turn.settlement_event_id, turn.turn_id,
+                               turn.speaker_source});
     }
-    std::reverse(history.begin(), history.end());
     return history;
 }
+
+// History snapshots and live updates must agree about reply and error presence.
+void project_dialog_turn(const detail::DialogTurnRecord &record, auto &entry) {
+    entry.turn_id = record.turn_id;
+    entry.status = record.status;
+    entry.user_text = record.user_text;
+    entry.reply_text = record.reply_text;
+    entry.has_reply = record.status == "ok";
+    entry.error = record.error;
+    entry.has_error = record.status == "failed";
+    entry.error_kind = record.error_kind;
+    entry.has_error_kind = record.status == "failed" && !record.error_kind.empty();
+    entry.sequence = record.sequence;
+    entry.context_usage = record.context_usage;
+    entry.parts = record.parts;
+    entry.timings = record.timings;
+    entry.process_sequence = record.process_sequence;
+}
+
+constexpr auto unconfirmed_dialog =
+    "Dialog result could not be confirmed. Please verify external actions before retrying.";
 
 /// Settles one dialog turn (DEC-027): records the outcome, clears the
 /// in-flight latch and publishes the notification. Worker-thread entry (the
@@ -179,94 +187,114 @@ snapshot_dialog_history(const std::shared_ptr<detail::ServiceCore> &core,
 void settle_dialog_turn(const std::shared_ptr<detail::ServiceCore> &core,
                         const std::string &session_id, const std::string &turn_id,
                         const mirage::integration::DialogCompletion &completion) {
-    std::string status;
-    ipc::ChatTurnUpdatedEvent event;
-    event.session_id = session_id;
-    event.turn_id = turn_id;
+    detail::DialogTurnRecord terminal;
+    terminal.turn_id = turn_id;
     if (completion.ok) {
-        status = "ok";
-        event.reply_text = completion.reply_text;
-        event.has_reply = true;
+        terminal.status = "ok";
+        terminal.reply_text = completion.reply_text;
         if (completion.input_tokens)
-            event.context_usage =
+            terminal.context_usage =
                 ipc::ContextUsage{*completion.input_tokens, completion.context_window_tokens,
                                   completion.usage_model, completion.input_tokens_estimated};
     } else {
-        status = "failed";
-        event.error =
+        terminal.status = "failed";
+        terminal.error =
             completion.cancelled ? std::string{"dialog turn was cancelled"} : completion.error;
-        event.has_error = true;
         // MIRA-20261022-001 / DEC-112: the structured category rides the
         // settlement so consumers never parse summary text.
         if (completion.output_limit_truncated) {
-            event.error_kind = "output_limit";
-            event.has_error_kind = true;
+            terminal.error_kind = "output_limit";
         }
     }
+    // Serialize with admission and deletion. Readers keep seeing pending while
+    // the candidate is saved, without holding the dialog registry across I/O.
+    std::unique_lock state_lock(core->session_state_mutex);
     {
         std::lock_guard lock(core->dialogs.mutex);
         const auto found = core->dialogs.sessions.find(session_id);
-        if (found == core->dialogs.sessions.end()) {
-            return; // the session closed: the thread is gone, nothing to settle
-        }
-        auto &log = found->second;
-        bool settled = false;
-        for (auto &record : log.turns) {
-            if (record.turn_id == turn_id) {
-                if (record.status != "pending")
-                    return; // terminal settlement is idempotent
-                event.timings = completion.timings.empty() ? record.timings : completion.timings;
-                event.parts = completion.parts;
-                conversation::bound_parts(event.parts);
-                const bool invalid_parts = !conversation::valid_parts(event.parts);
-                if (invalid_parts)
-                    std::cerr << "mirage-service: invalid terminal process projection; retaining "
-                                 "last valid snapshot\n";
-                if (event.parts.empty() || invalid_parts)
-                    event.parts = record.parts;
-                for (auto &part : event.parts)
-                    if (part.status == "pending" || part.status == "running")
-                        part.status = completion.cancelled ? "cancelled" : "failed";
-                if (!completion.cancelled && !completion.reply_text.empty())
-                    conversation::retain_terminal_reply(event.parts, completion.reply_text);
-                record.parts = event.parts;
-                record.timings = event.timings;
-                record.event_trace = completion.event_trace;
-                if (!event.parts.empty() || record.process_sequence)
-                    ++record.process_sequence;
-                event.process_sequence = record.process_sequence;
-                record.status = status;
-                record.model_in_flight = false;
-                record.pet_text_feed.reset(); // release transient raw previews at settlement
-                record.pet_tool_phase.clear();
-                // M8: was_cancelled tracks user-initiated cancel, not deadline expiry.
-                // cancel_requested is set only when the user explicitly sends CancelChatRequest.
-                // completion.cancelled may also be true on deadline; that should show task_failure.
-                record.was_cancelled = record.cancel_requested;
-                record.pet_completion_order = core->pet_completion_order.fetch_add(1) + 1;
-                record.recorded_at_ms = wall_now_ms(); // DEC-079: last canonical record update.
-                record.reply_text = event.reply_text;
-                record.context_usage = event.context_usage;
-                if (completion.ok) {
-                    log.context_usage = event.context_usage;
-                    log.context_usage_sequence = record.sequence;
-                }
-                record.error = event.error;
-                record.error_kind = event.error_kind;
-                event.status = status;
-                event.user_text = record.user_text;
-                event.replaces_turn_id = record.replaces_turn_id;
-                event.sequence = record.sequence;
-                settled = true;
-                break;
-            }
-        }
-        if (log.in_flight_turn_id == turn_id) {
-            log.in_flight_turn_id.clear();
-        }
-        if (!settled) {
+        if (found == core->dialogs.sessions.end() || found->second.turns.empty())
             return;
+        auto *active = found->second.active_turn();
+        if (!active)
+            return;
+        auto &record = *active;
+        if (record.turn_id != turn_id || record.status != "pending")
+            return;
+        terminal.timings = completion.timings.empty() ? record.timings : completion.timings;
+        terminal.parts = completion.parts;
+        conversation::bound_parts(terminal.parts);
+        const bool invalid_parts = !conversation::valid_parts(terminal.parts);
+        if (invalid_parts)
+            std::cerr << "mirage-service: invalid terminal process projection; retaining "
+                         "last valid snapshot\n";
+        if (terminal.parts.empty() || invalid_parts)
+            terminal.parts = record.parts;
+        for (auto &part : terminal.parts)
+            if (part.status == "pending" || part.status == "running")
+                part.status = completion.cancelled ? "cancelled" : "failed";
+        if (!completion.cancelled && !completion.reply_text.empty())
+            conversation::retain_terminal_reply(terminal.parts, completion.reply_text);
+        terminal.process_sequence = record.process_sequence;
+        if (!terminal.parts.empty() || terminal.process_sequence)
+            ++terminal.process_sequence;
+        terminal.user_text = record.user_text;
+        terminal.sequence = record.sequence;
+        terminal.submission = record.submission;
+        terminal.cancel_requested = record.cancel_requested;
+        record.saving_terminal = true;
+    }
+    terminal.recorded_at_ms = wall_now_ms();
+    terminal.settlement_event_id = completion.settlement_event_id;
+    terminal.speaker_source = completion.speaker_source;
+    terminal.event_trace = completion.event_trace;
+    const auto saved = persist_session_state(core, {}, false, true, session_id, &terminal);
+    if (!saved.ok) {
+        // The tool may have acted. Keep its receipt, with no unconfirmed reply
+        // or previews in the failed history. A retry only resolves the receipt.
+        terminal.status = "failed";
+        terminal.error = unconfirmed_dialog;
+        terminal.error_kind.clear();
+        terminal.reply_text.clear();
+        terminal.parts.clear();
+        terminal.context_usage.reset();
+    }
+    if (saved.ok && terminal.status == "ok" && !terminal.cancel_requested &&
+        completion.pending_follow_up && core->follow_ups) {
+        const mira::SettledConversationTurn delivered{
+            terminal.sequence, terminal.user_text, terminal.reply_text,
+            mira::WallTimePoint{std::chrono::milliseconds{terminal.recorded_at_ms}},
+            mira::EventId::parse(terminal.settlement_event_id).value_or(mira::EventId{})};
+        auto confirmed = core->follow_ups->confirm_follow_up(
+            *completion.pending_follow_up, delivered,
+            mira::TaskId::parse(turn_id).value_or(mira::TaskId{}));
+        if (!confirmed)
+            std::cerr << "mirage-service: follow-up settlement requires reconciliation for turn "
+                      << turn_id << '\n';
+    }
+    ipc::ChatTurnUpdatedEvent event;
+    project_dialog_turn(terminal, event);
+    event.session_id = session_id;
+    event.replaces_turn_id = terminal.submission.replaces_turn_id;
+    {
+        std::lock_guard lock(core->dialogs.mutex);
+        auto found = core->dialogs.sessions.find(session_id);
+        if (found == core->dialogs.sessions.end() || found->second.turns.empty())
+            return;
+        auto &log = found->second;
+        auto *active = log.active_turn();
+        if (!active)
+            return;
+        auto &record = *active;
+        if (record.turn_id != turn_id || record.status != "pending")
+            return;
+        if (terminal.status == "ok") {
+            log.context_usage = terminal.context_usage;
+            log.context_usage_sequence = terminal.sequence;
         }
+        terminal.was_cancelled = terminal.cancel_requested;
+        terminal.pet_completion_order = core->pet_completion_order.fetch_add(1) + 1;
+        record = std::move(terminal);
+        log.in_flight_turn_id.clear();
     }
     core->events.publish_chat_turn(std::move(event));
     // DEC-085: classified tool failures surface as dedicated error events so
@@ -280,7 +308,6 @@ void settle_dialog_turn(const std::shared_ptr<detail::ServiceCore> &core,
         tool_error.failure_count = failure.count;
         core->events.publish_tool_error(std::move(tool_error));
     }
-    persist_session_state(core);
 }
 
 using AgentTaskLearner =
@@ -293,14 +320,13 @@ void run_dialog_turn(const std::shared_ptr<detail::ServiceCore> &core, std::stri
                      std::string turn_id,
                      const std::vector<integration::DialogHistoryTurn> &history,
                      const std::string &text, kairo::StopToken stop,
-                     integration::DesktopAccess access, const std::string &agent_task_id,
-                     const std::string &reasoning, const std::string &host_session_id,
-                     const std::function<void()> &refresh_pet,
+                     integration::DesktopAccess access, const std::string &reasoning,
+                     const std::string &host_session_id, const std::function<void()> &refresh_pet,
                      const std::shared_ptr<detail::PetTextFeed> &pet_feed,
                      const AgentTaskLearner &learn) {
     mira::OperationContext context;
     context.session = mira::SessionId::parse(host_session_id).value_or(mira::SessionId{});
-    context.task = mira::TaskId::parse(agent_task_id).value_or(mira::TaskId{});
+    context.task = mira::TaskId::parse(turn_id).value_or(mira::TaskId{});
     context.operation = mira::OperationId::generate();
     context.started_at = mira::Timestamp::now();
     context.deadline = std::chrono::steady_clock::now() + core->model.harness_deadline;
@@ -367,14 +393,9 @@ void run_dialog_turn(const std::shared_ptr<detail::ServiceCore> &core, std::stri
                 }
                 phase_changed = previous_phase != record->pet_tool_phase;
                 event.session_id = session_id;
-                event.turn_id = turn_id;
-                event.status = "pending";
-                event.user_text = record->user_text;
-                event.sequence = record->sequence;
-                event.replaces_turn_id = record->replaces_turn_id;
-                event.parts = parts;
-                event.timings = timings;
-                event.process_sequence = ++record->process_sequence;
+                ++record->process_sequence;
+                project_dialog_turn(*record, event);
+                event.replaces_turn_id = record->submission.replaces_turn_id;
             }
             core->events.publish_chat_turn(std::move(event));
             if (phase_changed)
@@ -401,13 +422,19 @@ void run_dialog_turn(const std::shared_ptr<detail::ServiceCore> &core, std::stri
         if (phase_changed)
             refresh_pet();
     };
+    std::shared_ptr<const mira::PendingFollowUp> pending;
+    std::optional<mira::ManagedFollowUpBinding> follow_up;
+    if (session_id == core->primary_history && core->follow_ups)
+        follow_up.emplace(*core->follow_ups, core->follow_up_route, pending);
     mirage::integration::DialogCompletion completion =
-        core->model_layer
-            ? core->model_layer->complete_turn(access, text, context, reasoning, preview, process,
-                                               desktop_cancel, activity, thinking_preview,
-                                               session_id, history)
-            : mirage::integration::DialogCompletion{};
-    if (!agent_task_id.empty()) {
+        core->model_layer ? core->model_layer->complete_turn(
+                                access, text, context, reasoning, preview, process, desktop_cancel,
+                                activity, thinking_preview, session_id, history,
+                                core->session_state_store ? core->workflow_learning.get() : nullptr,
+                                follow_up ? &*follow_up : nullptr)
+                          : mirage::integration::DialogCompletion{};
+    completion.pending_follow_up = std::move(pending);
+    {
         const auto settled =
             core->executor
                 .submit_on(
@@ -415,15 +442,16 @@ void run_dialog_turn(const std::shared_ptr<detail::ServiceCore> &core, std::stri
                     [&] {
                         const auto result =
                             completion.cancelled
-                                ? core->host.cancel_task(TaskIdentity{agent_task_id})
-                                : core->host.complete_task(TaskIdentity{agent_task_id},
-                                                           completion.ok, completion.error);
-                        if (result.ok && core->workflow_learning && core->session_state_store &&
+                                ? core->host.cancel_task(TaskIdentity{turn_id})
+                                : core->host.complete_task(TaskIdentity{turn_id}, completion.ok,
+                                                           completion.error);
+                        if (result.ok && access != integration::DesktopAccess::Denied &&
+                            core->workflow_learning && core->session_state_store &&
                             !completion.settlement_event_id.empty()) {
                             try {
                                 learn({.session_id = session_id,
                                        .turn_id = turn_id,
-                                       .task_id = agent_task_id,
+                                       .task_id = turn_id,
                                        .event_id = completion.settlement_event_id,
                                        .outcome = completion.cancelled ? "cancelled"
                                                   : completion.ok      ? "completed"
@@ -454,16 +482,79 @@ void run_dialog_turn(const std::shared_ptr<detail::ServiceCore> &core, std::stri
 
 namespace detail {
 
+static HostOutcome settle_unstarted_dialog(const std::shared_ptr<ServiceCore> &core,
+                                           const std::string &session, const std::string &turn) {
+    const auto result = core->host.cancel_task(TaskIdentity{turn});
+    integration::DialogCompletion cancelled;
+    cancelled.cancelled = true;
+    // An explicitly closed log stays absent. No model or tool ran.
+    settle_dialog_turn(core, session, turn, cancelled);
+    return result;
+}
+
+HostOutcome cancel_dialog_driver(const std::shared_ptr<ServiceCore> &core,
+                                 const std::string &session, const std::string &turn) {
+    {
+        std::lock_guard lock(core->drivers_mutex);
+        const auto driver = core->drivers.find("dialog-" + turn);
+        if (driver == core->drivers.end() ||
+            core->executor.request_task_cancel(driver->second.handle).result !=
+                kairo::TaskCancellationResult::RequestedBeforeStart)
+            return {true, {}}; // Running or already settled by the driver.
+    }
+    return settle_unstarted_dialog(core, session, turn);
+}
+
+bool stop_drivers(const std::shared_ptr<ServiceCore> &core,
+                  const decltype(ServiceCore::drivers) &drivers) {
+    constexpr std::string_view prefix = "dialog-";
+    std::set<std::string> queued;
+    for (const auto &[key, driver] : drivers) {
+        const auto stop = core->executor.request_task_cancel(driver.handle);
+        if (stop.result == kairo::TaskCancellationResult::RequestedBeforeStart &&
+            key.starts_with(prefix))
+            queued.insert(key.substr(prefix.size()));
+    }
+    if (queued.empty())
+        return true;
+    try {
+        return core->executor
+            .submit_on(core->serial,
+                       [core, queued = std::move(queued)] {
+                           // A failed admission can leave a staged driver awaiting collection.
+                           // Only active receipts still own a root task to settle.
+                           std::vector<std::pair<std::string, std::string>> active;
+                           {
+                               std::lock_guard lock(core->dialogs.mutex);
+                               for (const auto &[session, log] : core->dialogs.sessions)
+                                   if (queued.contains(log.in_flight_turn_id))
+                                       active.emplace_back(session, log.in_flight_turn_id);
+                           }
+                           bool clean = true;
+                           for (const auto &[session, turn] : active)
+                               if (!settle_unstarted_dialog(core, session, turn).ok)
+                                   clean = false;
+                           return clean;
+                       })
+            .get();
+    } catch (...) {
+        return false;
+    }
+}
+
 /// Worker-thread-safe session state persist (M5-08, DEC-021 backlog ①):
 /// snapshots the session registry, dialog threads and the raw journal appends
 /// into individual session documents (DEC-101). File IO on the calling thread
 /// matches the recovery persist precedent; failures are recorded on stderr once per
 /// change of reason and never propagate.
-bool persist_session_state(const std::shared_ptr<ServiceCore> &core,
-                           const std::string &omit_session, bool keep_identity,
-                           bool caller_holds_state_lock) {
+persistence::SaveResult persist_session_state(const std::shared_ptr<ServiceCore> &core,
+                                              const std::string &omit_session, bool keep_identity,
+                                              bool caller_holds_state_lock,
+                                              const std::string &only_session,
+                                              const DialogTurnRecord *terminal,
+                                              const DialogTurnRecord *append) {
     if (core->session_state_store == nullptr) {
-        return true;
+        return {true, {}};
     }
     // Serializes concurrent persist entry (serial context, task drivers,
     // dialog settle): the stores' temp file names carry only the pid, so
@@ -484,10 +575,12 @@ bool persist_session_state(const std::shared_ptr<ServiceCore> &core,
         std::lock_guard dialogs_lock(core->dialogs.mutex);
         std::lock_guard raw_lock(core->journal_raw_mutex);
         for (const auto &[session_id, created] : core->sessions.created_at_ms) {
-            if (session_id == omit_session && !keep_identity)
+            if ((!only_session.empty() && session_id != only_session) ||
+                (session_id == omit_session && !keep_identity))
                 continue;
             persistence::PersistedSession session;
             session.id = session_id;
+            session.default_history = session_id == core->primary_history;
             session.created_at_ms = created;
             const auto raw = core->journal_raw.find(session_id);
             if (raw != core->journal_raw.end()) {
@@ -496,36 +589,68 @@ bool persist_session_state(const std::shared_ptr<ServiceCore> &core,
             const auto dialogs = core->dialogs.sessions.find(session_id);
             if (dialogs != core->dialogs.sessions.end() && session_id != omit_session) {
                 const auto &log = dialogs->second;
-                session.context_usage_sequence = log.context_usage_sequence;
-                if (log.context_usage)
+                if (terminal && (only_session != session_id || !log.active_turn() ||
+                                 log.in_flight_turn_id != terminal->turn_id))
+                    return {false, "missing dialog to settle"};
+                const bool update_usage = terminal && terminal->status == "ok";
+                const auto &usage = update_usage ? terminal->context_usage : log.context_usage;
+                session.context_usage_sequence =
+                    update_usage ? terminal->sequence : log.context_usage_sequence;
+                if (usage)
                     session.context_usage = persistence::PersistedContextUsage{
-                        log.context_usage->input_tokens, log.context_usage->window_tokens,
-                        log.context_usage->model, log.context_usage->estimated};
-                for (const auto &record : dialogs->second.turns) {
-                    if (record.status == "pending") {
-                        continue; // in-flight turns are not persisted
-                    }
+                        usage->input_tokens, usage->window_tokens, usage->model, usage->estimated};
+                for (const auto &current : log.turns) {
+                    const auto &record =
+                        terminal && current.turn_id == terminal->turn_id ? *terminal : current;
                     persistence::PersistedChatTurn turn;
                     turn.turn_id = record.turn_id;
-                    turn.status = record.status;
+                    turn.submission = record.submission;
                     turn.user_text = record.user_text;
+                    turn.sequence = record.sequence;
+                    turn.recorded_at_ms = record.recorded_at_ms;
+                    if (record.status == "pending") {
+                        // DEC-161: recovery is terminal. Never persist live previews or
+                        // reissue an operation whose external effect is unknown.
+                        turn.status = "failed";
+                        turn.error = unconfirmed_dialog;
+                        session.chat_turns.push_back(std::move(turn));
+                        continue;
+                    }
+                    turn.status = record.status;
                     turn.reply_text = record.reply_text;
                     turn.parts = record.parts;
                     turn.timings = record.timings;
+                    turn.settlement_event_id = record.settlement_event_id;
+                    turn.speaker_source = record.speaker_source;
                     turn.event_trace = record.event_trace;
                     turn.process_sequence = record.process_sequence;
                     turn.error = record.error;
-                    turn.sequence = record.sequence;
-                    turn.recorded_at_ms = record.recorded_at_ms;
                     session.chat_turns.push_back(std::move(turn));
                 }
+            }
+            if (append && session_id == only_session) {
+                if (dialogs == core->dialogs.sessions.end())
+                    return {false, "missing follow-up history"};
+                if (session.chat_turns.size() >= dialogs->second.max_turns)
+                    session.chat_turns.erase(session.chat_turns.begin());
+                persistence::PersistedChatTurn turn;
+                turn.turn_id = append->turn_id;
+                turn.status = append->status;
+                turn.sequence = append->sequence;
+                turn.recorded_at_ms = append->recorded_at_ms;
+                turn.reply_text = append->reply_text;
+                session.chat_turns.push_back(std::move(turn));
             }
             // DEC-046: empty runtime equipment is not conversation history.
             if (!session.journal.empty() || !session.chat_turns.empty())
                 state.sessions.push_back(std::move(session));
         }
     }
-    const auto saved = core->session_state_store->save(state);
+    if (!only_session.empty() && state.sessions.size() != 1)
+        return {false, "missing session to persist"};
+    const auto saved = only_session.empty()
+                           ? core->session_state_store->save(state)
+                           : core->session_state_store->save_session(state.sessions.front());
     if (!saved.ok) {
         std::lock_guard report_lock(report_mutex);
         if (last_error != saved.error) {
@@ -533,7 +658,140 @@ bool persist_session_state(const std::shared_ptr<ServiceCore> &core,
             std::cerr << "mirage-service: session state persist failed: " << saved.error << '\n';
         }
     }
-    return saved.ok;
+    return saved;
+}
+
+// A follow-up is an assistant-only history entry. Publish only after its
+// durable snapshot. A simultaneous user turn keeps its own receipt and sequence.
+mira::ReplyDelivery deliver_follow_up(const std::shared_ptr<ServiceCore> &core,
+                                      const mira::ConversationReply &reply,
+                                      const mira::OperationContext &op) {
+    using Delivery = mira::ReplyDelivery;
+    const auto &id = core->primary_history;
+    std::lock_guard state_lock(core->session_state_mutex);
+    if (reply.kind != mira::ConversationOutputKind::FollowUp || reply.text.empty() ||
+        op.cancelled_or_expired(mira::Timestamp::now()))
+        return Delivery::NotSent;
+    DialogTurnRecord entry;
+    entry.turn_id = reply.delivery_id.to_string();
+    entry.status = "ok";
+    entry.reply_text = reply.text;
+    entry.recorded_at_ms = wall_now_ms();
+    {
+        std::lock_guard lock(core->dialogs.mutex);
+        if (!core->dialogs.sessions.contains(id) && core->dialogs.full())
+            return Delivery::NotSent;
+        auto &log = core->dialogs.sessions[id];
+        auto existing = std::ranges::find(log.turns, entry.turn_id, &DialogTurnRecord::turn_id);
+        if (existing != log.turns.end())
+            return existing->status == "ok" && existing->user_text.empty() &&
+                           existing->reply_text == entry.reply_text
+                       ? Delivery::Delivered
+                       : Delivery::Uncertain;
+        if (!log.max_turns ||
+            (log.turns.size() >= log.max_turns && log.turns.front().status == "pending"))
+            return Delivery::NotSent;
+        entry.sequence = log.next_sequence;
+    }
+    ipc::ChatTurnUpdatedEvent event;
+    project_dialog_turn(entry, event);
+    event.session_id = id;
+    if (op.cancelled_or_expired(mira::Timestamp::now()))
+        return Delivery::NotSent;
+    if (!persist_session_state(core, {}, false, true, id, nullptr, &entry).ok)
+        return Delivery::Uncertain;
+    {
+        std::lock_guard lock(core->dialogs.mutex);
+        auto &log = core->dialogs.sessions.at(id);
+        if (log.turns.size() >= log.max_turns)
+            log.turns.erase(log.turns.begin());
+        entry.pet_completion_order = core->pet_completion_order.fetch_add(1) + 1;
+        log.turns.push_back(std::move(entry));
+        ++log.next_sequence;
+        ++log.total_recorded;
+    }
+    core->events.publish_chat_turn(std::move(event));
+    return Delivery::Delivered;
+}
+
+bool stop_follow_ups(ServiceCore &core) {
+    if (!core.follow_ups)
+        return true;
+    auto stopped = core.follow_ups->close();
+    core.follow_ups.reset();
+    if (!stopped)
+        std::cerr << "mirage-service: follow-up dispatch requires reconciliation: "
+                  << stopped.error().safe_message << "\n";
+    return stopped.has_value();
+}
+
+bool start_follow_ups(const std::shared_ptr<ServiceCore> &core, std::filesystem::path root) try {
+    if (!core->session_state_store || !core->dispatch_environment || !core->model_layer)
+        return true;
+    // Empty histories have no durable ID. Wait for a saved admission before
+    // opening a route, or every idle launch would orphan an empty database.
+    {
+        std::lock_guard lock(core->dialogs.mutex);
+        const auto primary = core->dialogs.sessions.find(core->primary_history);
+        if (primary == core->dialogs.sessions.end() || primary->second.turns.empty())
+            return true;
+    }
+    const auto identity = core->host.agent_identity();
+    auto provider = core->model_layer->follow_up_provider();
+    if (!identity || !provider)
+        return true;
+    if (root.empty())
+        root = persistence::default_state_directory();
+    const auto &principal = identity->principal;
+    // A changed local profile or replaced default history cannot claim the old route.
+    root /= "follow-ups-" +
+            mira::digest_string(principal.host_id.to_string() + "/" + core->primary_history)
+                .to_string();
+    std::error_code ec;
+    std::filesystem::create_directories(root, ec);
+    if (ec || !std::filesystem::is_directory(std::filesystem::symlink_status(root)))
+        return false;
+#ifndef _WIN32
+    std::filesystem::permissions(root, std::filesystem::perms::owner_all,
+                                 std::filesystem::perm_options::replace, ec);
+    if (ec)
+        return false;
+#endif
+    core->follow_up_route = {principal, "mirage.local", core->primary_history};
+    // Only this private route can admit a due interaction. The profile used for
+    // memory and deployment tools remains grant-free.
+    core->follow_up_route.principal.grants.push_back(
+        {.capability = "mira.interaction.input", .resources = {}});
+    const std::weak_ptr<ServiceCore> weak = core;
+    mira::ConversationChannel channel{
+        [weak](const auto &route) {
+            auto owner = weak.lock();
+            return owner && owner->model_available.load() &&
+                   owner->primary_history == route.destination;
+        },
+        [weak](const auto &route, const auto &reply, const auto &operation) {
+            auto owner = weak.lock();
+            if (!owner || !owner->model_available.load() ||
+                owner->primary_history != route.destination)
+                return mira::ReplyDelivery::NotSent;
+            return deliver_follow_up(owner, reply, operation);
+        }};
+    mira::ManagedConversationConfig config{
+        .executor = core->executor,
+        .data_directory = root,
+        .agent_id = principal.host_id.value,
+        .routes = {core->follow_up_route},
+        .environment = core->dispatch_environment,
+        .create_model = [provider]() -> mira::Result<std::shared_ptr<mira::IModelProvider>> {
+            return provider;
+        }};
+    auto opened = mira::ManagedConversation::open_follow_ups(std::move(config), std::move(channel));
+    if (!opened)
+        return false;
+    core->follow_ups = std::move(opened).value();
+    return true;
+} catch (...) {
+    return false;
 }
 
 } // namespace detail
@@ -563,6 +821,7 @@ struct RuntimeService::Impl {
     /// shared_ptr owns the hub.
     permission::AsyncConfirmationHub *confirmation_hub = nullptr;
     std::shared_ptr<detail::ServiceCore> core = std::make_shared<detail::ServiceCore>();
+    integration::McpDeployment mcp;
     std::unique_ptr<detail::PetProjectionRefresh> pet_refresh;
     /// Non-owning observer of the loop object; the executor's blocking
     /// worker owns the loop itself. Valid from a successful start_worker()
@@ -594,7 +853,8 @@ struct RuntimeService::Impl {
     /// M10-06 (DEC-095): bounded retained-command-output store; null without
     /// config.basic_output_directory (exec stays preview-only).
     std::unique_ptr<BasicOutputStore> basic_outputs;
-    pet::Projection pet_projection{make_turn_id()}; // serial context, one presentation only
+    pet::Projection pet_projection{
+        conversation::generate_id()}; // serial context, one presentation only
     std::uint64_t published_pet_revision = 0;
     pet::BubbleProjection bubble_projection; // serial-context-only
     std::optional<pet::Status> published_pet;
@@ -1452,42 +1712,56 @@ struct RuntimeService::Impl {
             return;
         }
         if (auto *request = std::get_if<ipc::CancelChatRequest>(&decoded.body)) {
+            if (request->session_id.empty())
+                request->session_id = core->primary_history;
             std::string turn;
             {
                 std::lock_guard lock(core->dialogs.mutex);
                 const auto it = core->dialogs.sessions.find(request->session_id);
-                if (it != core->dialogs.sessions.end())
-                    turn = it->second.in_flight_turn_id;
+                if (it != core->dialogs.sessions.end() && !it->second.turns.empty()) {
+                    auto *active = it->second.active_turn();
+                    if (active) {
+                        auto &record = *active;
+                        if (record.turn_id == it->second.in_flight_turn_id &&
+                            record.status == "pending" && !record.saving_terminal) {
+                            turn = record.turn_id;
+                            record.cancel_requested = true;
+                            record.model_in_flight = false;
+                            record.pet_text_feed.reset();
+                        }
+                    }
+                }
             }
             if (turn.empty()) {
-                fail(connection_id, correlation_id, "invalid_state", "no active turn");
+                fail(connection_id, correlation_id, "invalid_state", "no cancellable turn");
                 return;
             }
-            {
-                std::lock_guard lock(core->drivers_mutex);
-                const auto it = core->drivers.find("dialog-" + turn);
-                if (it != core->drivers.end())
-                    core->executor.request_task_cancel(it->second.handle);
-            }
-            {
-                std::lock_guard lock(core->dialogs.mutex);
-                auto &log = core->dialogs.sessions.at(request->session_id);
-                for (auto &record : log.turns)
-                    if (record.turn_id == turn && record.status == "pending") {
-                        record.cancel_requested = true;
-                        record.model_in_flight = false;
-                        record.pet_text_feed
-                            .reset(); // release transient raw previews at settlement
-                    }
+            const auto result = detail::cancel_dialog_driver(core, request->session_id, turn);
+            refresh_pet_from_dialog();
+            if (!result.ok) {
+                fail(connection_id, correlation_id, result.error.code, result.error.message);
+                return;
             }
             respond(connection_id, correlation_id, ipc::DialogTurnAccepted{turn});
             return;
         }
+        if (auto *request = std::get_if<ipc::ChatReceiptRequest>(&decoded.body)) {
+            if (request->session_id.empty())
+                request->session_id = core->primary_history;
+            if (!reply_to_submission(connection_id, correlation_id, request->session_id,
+                                     request->message_id, nullptr))
+                fail(connection_id, correlation_id, "not_found", "no retained chat receipt");
+            return;
+        }
         if (auto *request = std::get_if<ipc::SessionChatRequest>(&decoded.body)) {
+            if (request->session_id.empty())
+                request->session_id = core->primary_history;
             handle_session_chat(connection_id, correlation_id, std::move(*request));
             return;
         }
         if (auto *request = std::get_if<ipc::ChatHistoryRequest>(&decoded.body)) {
+            if (request->session_id.empty())
+                request->session_id = core->primary_history;
             handle_session_chat_history(connection_id, correlation_id, std::move(*request));
             return;
         }
@@ -1547,6 +1821,46 @@ struct RuntimeService::Impl {
                 fail(connection_id, correlation_id, result.error.code, result.error.message);
             return;
         }
+        if (const auto *request = std::get_if<ipc::DisableSocialMemoryRequest>(&decoded.body)) {
+            if (!request->confirm || !core->session_state_store || !core->workflow_learning) {
+                fail(connection_id, correlation_id, "unavailable", "social memory unavailable");
+                return;
+            }
+            auto erased = core->workflow_learning->disable_social_memory();
+            if (!erased) {
+                const bool busy = erased.error().code == mira::ErrorCode::InvalidState;
+                fail(connection_id, correlation_id, busy ? "invalid_state" : "unavailable",
+                     busy ? "social memory is in use" : "social erasure unconfirmed");
+                return;
+            }
+            respond(connection_id, correlation_id, ipc::SocialMemoryDisabled{});
+            return;
+        }
+        if (const auto *request = std::get_if<ipc::ForgetUserMemoryRequest>(&decoded.body)) {
+            const auto operation = mira::OperationId::parse(request->operation_id);
+            if (!request->confirm || !operation || operation->is_nil()) {
+                fail(connection_id, correlation_id, "invalid_argument",
+                     "invalid erasure confirmation");
+                return;
+            }
+            if (!core->session_state_store || !core->workflow_learning) {
+                fail(connection_id, correlation_id, "unavailable",
+                     "persistent user memory disabled");
+                return;
+            }
+            const auto erased = core->workflow_learning->forget_user_memory(*operation);
+            if (!erased || erased.value().erasure.status != mira::ErasureStatus::Complete) {
+                const bool busy = !erased && erased.error().code == mira::ErrorCode::InvalidState;
+                fail(connection_id, correlation_id, busy ? "invalid_state" : "unavailable",
+                     busy ? "user memory is in use"
+                          : "erasure unconfirmed; retry the same operation");
+                return;
+            }
+            respond(
+                connection_id, correlation_id,
+                ipc::UserMemoryForgotten{request->operation_id, erased.value().idempotent_replay});
+            return;
+        }
         if (const auto *request = std::get_if<ipc::WorkflowLearningStatusRequest>(&decoded.body)) {
             ipc::WorkflowLearningStatus status;
             if (core->workflow_learning) {
@@ -1574,13 +1888,12 @@ struct RuntimeService::Impl {
                          error.empty() ? "Agent experience not found" : error);
                     return;
                 }
-                auto parsed = mira::parse_json(*metadata);
-                if (const auto *id = parsed.value().find("candidate_id"); id && id->as_string()) {
+                if (const auto *id = metadata->find("candidate_id"); id && id->as_string()) {
                     std::lock_guard lock(core->workflows.mutex);
                     const bool exists = core->workflows.workflows.contains(*id->as_string());
-                    parsed.value().set("catalog_entry_present", exists);
+                    metadata->set("catalog_entry_present", exists);
                 }
-                status.agent_experience_json = mira::canonical_json_string(parsed.value());
+                status.agent_experience_json = mira::canonical_json_string(*metadata);
             }
             respond(connection_id, correlation_id, status);
             return;
@@ -1649,13 +1962,12 @@ struct RuntimeService::Impl {
                 }
                 session_id = *request.session_id;
             } else {
-                session_id = core->host.primary_session().id;
+                session_id = core->primary_history;
             }
         }
 
         // On the serial thread: direct host call is the owner discipline.
-        const TaskSubmissionResult submission =
-            core->host.submit_task(SessionIdentity{session_id}, request.goal);
+        const TaskSubmissionResult submission = core->host.submit_task(request.goal);
         if (!submission.ok) {
             fail(connection_id, correlation_id, submission.error.code, submission.error.message);
             return;
@@ -1980,10 +2292,7 @@ struct RuntimeService::Impl {
         respond(connection_id, correlation_id, std::move(list));
     }
 
-    /// Serial thread: the session registry snapshot (DEC-021) — the resync
-    /// face of the session event stream. State is projected live from the
-    /// pinned runtime; an entry whose pinned view fails surfaces the
-    /// conservative `failed` name instead of an invented state.
+    /// Product history and availability, independent of execution sessions.
     void handle_session_list(std::uint64_t connection_id, std::uint64_t correlation_id) {
         std::vector<std::pair<std::string, std::int64_t>> registered;
         {
@@ -1999,19 +2308,13 @@ struct RuntimeService::Impl {
             ipc::SessionSummary summary;
             summary.id = session.first;
             summary.created_at_ms = session.second;
-            const auto rebound = core->harness_sessions.find(session.first);
-            const SessionViewResult view = core->host.session_view(SessionIdentity{
-                rebound == core->harness_sessions.end() ? session.first : rebound->second});
-            summary.state = view.ok ? view.view.state : "failed";
+            summary.state = "autonomous";
             list.sessions.push_back(std::move(summary));
         }
         respond(connection_id, correlation_id, std::move(list));
     }
 
-    /// Serial thread: open one more session on the hosted pinned runtime
-    /// (DEC-021). Capacity is refused explicitly; the pinned receipt waits
-    /// for the bounded command budget, exactly like the primary session at
-    /// start().
+    /// Opening a history does not allocate runtime resources.
     void handle_session_open(std::uint64_t connection_id, std::uint64_t correlation_id) {
         {
             std::lock_guard lock(core->sessions.mutex);
@@ -2022,41 +2325,25 @@ struct RuntimeService::Impl {
                 return;
             }
         }
-        const SessionOpenResult opened = core->host.open_session();
-        if (!opened.ok) {
-            fail(connection_id, correlation_id, opened.error.code, opened.error.message);
-            return;
-        }
-        std::string state = "opening";
+        const auto history = conversation::generate_id();
         {
             std::lock_guard lock(core->sessions.mutex);
-            core->sessions.created_at_ms.emplace(opened.session.id, wall_now_ms());
-        }
-        const SessionViewResult view = core->host.session_view(opened.session);
-        if (view.ok) {
-            state = view.view.state;
+            core->sessions.created_at_ms.emplace(history, wall_now_ms());
         }
         // The registry entry is the fact; the event the notification.
         ipc::SessionUpdatedEvent event;
-        event.session_id = opened.session.id;
-        event.state = state;
+        event.session_id = history;
+        event.state = "autonomous";
         core->events.publish_session_update(std::move(event));
         detail::persist_session_state(core);
-        respond(connection_id, correlation_id, ipc::SessionOpened{opened.session.id});
+        respond(connection_id, correlation_id, ipc::SessionOpened{history});
     }
 
-    /// Serial thread: close one session and drop its registry entry
-    /// (DEC-026 backlog item 2). The pinned close cancels the session's
-    /// non-terminal tasks and settles it Closed; the local drivers of those
-    /// tasks get the same cooperative interruption task.cancel uses so
-    /// in-flight provider actions end promptly. The primary session is
-    /// product equipment (opened at start, task.submit's default binding)
-    /// and is refused before anything is touched; unknown ids are the same
-    /// stable not_found as the other session faces. Removal is the fact;
-    /// session.updated carries the closed state as the notification.
+    /// Cancel only tasks associated with this product history. The shared
+    /// execution environment remains available to other histories.
     void handle_session_close(std::uint64_t connection_id, std::uint64_t correlation_id,
                               std::string session_id) {
-        if (core->host.primary_session().id == session_id) {
+        if (core->primary_history == session_id) {
             fail(connection_id, correlation_id, "invalid_state",
                  "the primary session cannot be closed");
             return;
@@ -2083,6 +2370,14 @@ struct RuntimeService::Impl {
                     }
                 }
             }
+            for (const auto &task_id : driver_ids) {
+                const auto cancelled = core->host.cancel_task(TaskIdentity{task_id});
+                if (!cancelled.ok) {
+                    fail(connection_id, correlation_id, cancelled.error.code,
+                         cancelled.error.message);
+                    return;
+                }
+            }
             {
                 std::lock_guard lock(core->drivers_mutex);
                 for (const std::string &task_id : driver_ids) {
@@ -2093,27 +2388,12 @@ struct RuntimeService::Impl {
                 }
             }
         }
-        // A hydrated session has no pinned counterpart until the native
-        // harness lazily reopens one (DEC-039). Close that target when present;
-        // otherwise remove only product state. Live sessions use their own ID.
-        const bool hydrated = core->hydrated_sessions.count(session_id) != 0;
-        const auto rebound = core->harness_sessions.find(session_id);
-        const std::string pinned_id =
-            rebound == core->harness_sessions.end() ? session_id : rebound->second;
-        if (!hydrated || rebound != core->harness_sessions.end()) {
-            const HostOutcome closed = core->host.close_session(SessionIdentity{pinned_id});
-            if (!closed.ok) {
-                fail(connection_id, correlation_id, closed.error.code, closed.error.message);
-                return;
-            }
-        }
         {
             std::lock_guard lock(core->sessions.mutex);
             core->sessions.created_at_ms.erase(session_id);
         }
-        core->hydrated_sessions.erase(session_id);
-        core->harness_sessions.erase(session_id);
         detail::persist_session_state(core);
+        HostOutcome dialog_stop{true, {}};
         // The dialog thread dies with the session (DEC-027): the log entry is
         // removed (freeing the dialog registry slot for reuse) and any
         // in-flight turn's task is cancelled so it neither lingers nor
@@ -2134,27 +2414,18 @@ struct RuntimeService::Impl {
                 std::lock_guard raw_lock(core->journal_raw_mutex);
                 core->journal_raw.erase(session_id);
             }
-            if (!in_flight_turn.empty()) {
-                const std::string driver_key = "dialog-" + in_flight_turn;
-                std::lock_guard lock(core->drivers_mutex);
-                if (auto driver = core->drivers.find(driver_key);
-                    driver != core->drivers.end() && driver->second.handle.valid()) {
-                    core->executor.request_task_cancel(driver->second.handle);
-                }
-            }
+            if (!in_flight_turn.empty())
+                dialog_stop = detail::cancel_dialog_driver(core, session_id, in_flight_turn);
         }
-        // Post-close state from the pinned view; the close command's own
-        // settled post-condition is Closed, so a failed view read still
-        // reports the command's outcome rather than an invented state.
-        std::string state = "closed";
-        const SessionViewResult view = core->host.session_view(SessionIdentity{pinned_id});
-        if (view.ok) {
-            state = view.view.state;
-        }
+        const std::string state = "closed";
         ipc::SessionUpdatedEvent event;
         event.session_id = session_id;
         event.state = state;
         core->events.publish_session_update(std::move(event));
+        if (!dialog_stop.ok) {
+            fail(connection_id, correlation_id, dialog_stop.error.code, dialog_stop.error.message);
+            return;
+        }
         respond(connection_id, correlation_id, ipc::SessionClosed{std::move(session_id), state});
     }
 
@@ -2188,33 +2459,16 @@ struct RuntimeService::Impl {
             }
         }
         std::unique_lock state_lock(core->session_state_mutex);
-        const bool primary = id == core->host.primary_session().id;
+        const bool primary = id == core->primary_history;
         // Write the intended state before mutating identities. A failed disk
         // write leaves both the runtime and the visible history untouched.
-        if (!detail::persist_session_state(core, id, primary, true)) {
+        if (!detail::persist_session_state(core, id, primary, true).ok) {
             fail(connection, correlation, "internal", "cannot persist session deletion");
             return;
         }
-        const auto rebound = core->harness_sessions.find(id);
-        if (!primary &&
-            (!core->hydrated_sessions.count(id) || rebound != core->harness_sessions.end())) {
-            const auto pinned_id = rebound == core->harness_sessions.end() ? id : rebound->second;
-            const auto closed = core->host.close_session(SessionIdentity{pinned_id});
-            if (!closed.ok) {
-                const bool restored = detail::persist_session_state(core, {}, false, true);
-                fail(connection, correlation, closed.error.code,
-                     restored ? closed.error.message
-                              : "cannot close session or restore persisted history");
-                return;
-            }
-        }
         if (!primary) {
-            {
-                std::lock_guard lock(core->sessions.mutex);
-                core->sessions.created_at_ms.erase(id);
-            }
-            core->hydrated_sessions.erase(id);
-            core->harness_sessions.erase(id);
+            std::lock_guard lock(core->sessions.mutex);
+            core->sessions.created_at_ms.erase(id);
         }
         {
             std::lock_guard lock(core->dialogs.mutex);
@@ -2688,6 +2942,7 @@ struct RuntimeService::Impl {
                 return;
             }
         }
+        const bool dispatch_clean = detail::stop_follow_ups(*core);
         core->model_layer = std::move(next);
         core->model = next_config;
         core->model_available.store(m.enabled);
@@ -2697,6 +2952,8 @@ struct RuntimeService::Impl {
         else if (decoded.settings.models_present || !decoded.settings.models.empty())
             config.model_catalog_json = persistence::encode_settings(decoded.settings);
         std::string warning;
+        if (!dispatch_clean || !detail::start_follow_ups(core, config.session_state_directory))
+            warning = "跟进服务不可用，请检查本地档案和承诺记录";
         if (request.api_key && !old_reference.empty() && old_reference != m.credential_ref) {
             const bool retained =
                 std::any_of(saved.models.begin(), saved.models.end(), [&](const auto &profile) {
@@ -2730,6 +2987,55 @@ struct RuntimeService::Impl {
         handle_model_get(connection, correlation, std::move(warning));
     }
 
+    // Admission and removal are serialized on the service loop. Never recreate a
+    // task to resolve a receipt, even after model settings or permissions change.
+    bool reply_to_submission(std::uint64_t connection_id, std::uint64_t correlation_id,
+                             const std::string &session, const std::string &message,
+                             const ipc::SessionChatRequest *retry) {
+        ipc::DialogTurnAccepted receipt;
+        using Conversation = mira::ManagedConversation;
+        std::optional<Conversation::TurnContent> replay;
+        if (retry)
+            replay = Conversation::TurnContent{retry->text, retry->access, retry->reasoning,
+                                               retry->replace_turn_id};
+        std::optional<mira::ErrorCode> error;
+        {
+            std::lock_guard sessions_lock(core->sessions.mutex);
+            if (!core->sessions.contains(session))
+                return false;
+            std::lock_guard dialogs_lock(core->dialogs.mutex);
+            const auto log = core->dialogs.sessions.find(session);
+            if (log == core->dialogs.sessions.end())
+                return false;
+            const auto &turns = log->second.turns;
+            const auto resolved =
+                Conversation::resolve_turn(message, replay, turns.size(), [&](std::size_t i) {
+                    const auto &turn = turns[i];
+                    const auto &submission = turn.submission;
+                    return Conversation::RetainedInput{submission.message_id,
+                                                       {turn.user_text, submission.access,
+                                                        submission.reasoning,
+                                                        submission.replaces_turn_id}};
+                });
+            if (!resolved) {
+                error = resolved.error().code;
+            } else if (resolved.value()) {
+                const auto &turn = turns[*resolved.value()];
+                receipt = {turn.turn_id, turn.submission.replaces_turn_id};
+            } else {
+                return false;
+            }
+        }
+        if (error == mira::ErrorCode::AlreadyExists)
+            fail(connection_id, correlation_id, "invalid_argument",
+                 "chat message identity conflict");
+        else if (error)
+            fail(connection_id, correlation_id, "unavailable", "chat receipt lookup failed");
+        else
+            respond(connection_id, correlation_id, std::move(receipt));
+        return true;
+    }
+
     /// Serial thread: accept one dialog turn (DEC-027, M5-06; DEC-025
     /// backlog item 3). The model inference is a bounded long-running work
     /// unit, so the handler only validates, registers the pending turn and
@@ -2739,6 +3045,9 @@ struct RuntimeService::Impl {
     /// settles through the model layer's own deadlines and cancellation.
     void handle_session_chat(std::uint64_t connection_id, std::uint64_t correlation_id,
                              ipc::SessionChatRequest request) {
+        if (reply_to_submission(connection_id, correlation_id, request.session_id,
+                                request.message_id, &request))
+            return;
         { // Consume finished task outcomes before reusing bounded driver slots.
             std::lock_guard lock(core->drivers_mutex);
             reap_finished_drivers_locked(*core, "dialog-", "mirage-service: model driver failed");
@@ -2755,8 +3064,7 @@ struct RuntimeService::Impl {
         }
         const auto options = mirage::integration::reasoning_options(
             core->model.dialect, core->model.model_selector, core->model.supports_reasoning);
-        if ((request.access != "default" && request.access != "read_only" &&
-             request.access != "chat_only") ||
+        if (!conversation::valid_access(request.access) ||
             std::none_of(options.begin(), options.end(),
                          [&](const auto &entry) { return entry.value == request.reasoning; })) {
             fail(connection_id, correlation_id, "invalid_argument",
@@ -2769,14 +3077,12 @@ struct RuntimeService::Impl {
         const bool desktop = access != integration::DesktopAccess::Denied;
         std::string turn_id;
         auto pet_feed = std::make_shared<detail::PetTextFeed>();
-        std::string agent_task_id;
-        std::string host_session_id = request.session_id;
+        std::string host_session_id;
         std::uint64_t sequence = 0;
         std::optional<detail::SessionDialogLog> previous_log;
-        // DEC-039: no persist caller may observe a provisional replacement.
-        std::unique_lock state_lock(core->session_state_mutex, std::defer_lock);
-        if (!request.replace_turn_id.empty())
-            state_lock.lock();
+        std::optional<detail::DialogTurnRecord> evicted;
+        // DEC-039/161: no competing snapshot may observe provisional admission.
+        std::unique_lock state_lock(core->session_state_mutex);
         {
             std::lock_guard lock(core->dialogs.mutex);
             for (const auto &[id, log] : core->dialogs.sessions) {
@@ -2787,7 +3093,8 @@ struct RuntimeService::Impl {
                     std::find_if(log.turns.begin(), log.turns.end(), [&log](const auto &turn) {
                         return turn.turn_id == log.in_flight_turn_id;
                     });
-                if (desktop || (active != log.turns.end() && !active->agent_task_id.empty())) {
+                if (desktop ||
+                    (active != log.turns.end() && active->submission.access != "chat_only")) {
                     fail(connection_id, correlation_id, "invalid_state",
                          "another model turn is active");
                     return;
@@ -2834,39 +3141,23 @@ struct RuntimeService::Impl {
                 }
                 previous_log = log;
             }
-            if (desktop) {
-                if (core->hydrated_sessions.contains(request.session_id)) {
-                    auto rebound = core->harness_sessions.find(request.session_id);
-                    if (rebound == core->harness_sessions.end()) {
-                        const auto opened = core->host.open_session();
-                        if (!opened.ok) {
-                            fail(connection_id, correlation_id, opened.error.code,
-                                 opened.error.message);
-                            return;
-                        }
-                        rebound =
-                            core->harness_sessions.emplace(request.session_id, opened.session.id)
-                                .first;
-                    }
-                    host_session_id = rebound->second;
-                }
-                const auto hosted =
-                    core->host.submit_task(SessionIdentity{host_session_id}, request.text);
-                if (!hosted.ok) {
-                    fail(connection_id, correlation_id, hosted.error.code, hosted.error.message);
-                    return;
-                }
-                agent_task_id = hosted.task.id;
+            const auto hosted = core->host.submit_task(request.text);
+            if (!hosted.ok) {
+                fail(connection_id, correlation_id, hosted.error.code, hosted.error.message);
+                return;
             }
+            host_session_id = hosted.execution_session.id;
             if (previous_log)
                 log.turns.pop_back();
-            else if (log.turns.size() >= log.max_turns)
+            else if (log.turns.size() >= log.max_turns) {
+                evicted = std::move(log.turns.front());
                 log.turns.erase(log.turns.begin());
+            }
             detail::DialogTurnRecord record;
             record.pet_text_feed = pet_feed;
-            record.agent_task_id = agent_task_id;
-            record.replaces_turn_id = request.replace_turn_id;
-            record.turn_id = make_turn_id();
+            record.submission = {request.message_id, request.access, request.reasoning,
+                                 request.replace_turn_id};
+            record.turn_id = hosted.task.id; // One Mira root task per admitted input.
             record.status = "pending";
             record.user_text = request.text;
             record.sequence = log.next_sequence++;
@@ -2884,106 +3175,121 @@ struct RuntimeService::Impl {
         // deadlines; the executor stop token ends the wait on teardown.
         const std::string session_id = request.session_id;
         auto history = snapshot_dialog_history(core, session_id);
-        auto ready = std::make_shared<kairo::comm::PhaseGate>("dialog-admission");
-        auto dialog_submission = core->executor.submit_cancellable(
-            [core = core, ready, session_id, turn_id, history = std::move(history), pet_feed,
-             text = request.text, access, agent_task_id, host_session_id,
-             reasoning = request.reasoning, raw = this](kairo::StopToken stop) {
-                // Startup coordination belongs to Executor; no private queue or waiter.
-                while (!ready->has_reached(1)) {
-                    if (ready->is_closed() || stop.stop_requested())
+        const auto stage = [&](mira::ManagedConversation::TurnPermit permit) {
+            auto dialog_submission = core->executor.submit_cancellable(
+                [core = core, permit = std::move(permit), session_id, turn_id,
+                 history = std::move(history), pet_feed, text = request.text, access,
+                 host_session_id, reasoning = request.reasoning,
+                 raw = this](kairo::StopToken stop) {
+                    auto intake = mira::make_control_context();
+                    intake.cancellation_requested = [stop] { return stop.stop_requested(); };
+                    if (!permit(intake)) {
+                        if (stop.stop_requested()) {
+                            (void)core->executor
+                                .submit_on(core->serial,
+                                           [core, turn_id] {
+                                               return core->host.cancel_task(TaskIdentity{turn_id});
+                                           })
+                                .get();
+                            integration::DialogCompletion cancelled;
+                            cancelled.cancelled = true;
+                            settle_dialog_turn(core, session_id, turn_id, cancelled);
+                            raw->refresh_pet_from_dialog();
+                        }
                         return;
-                    (void)ready->wait_for(1, std::chrono::milliseconds{10});
-                }
-                try {
-                    run_dialog_turn(
-                        core, session_id, turn_id, history, text, stop, access, agent_task_id,
-                        reasoning, host_session_id, [raw] { raw->refresh_pet_from_dialog(); },
-                        pet_feed,
-                        [raw](const auto &experience, const auto &step) {
-                            raw->learn_agent_task(experience, step);
-                        });
-                } catch (...) {
-                    mirage::integration::DialogCompletion failed;
-                    failed.failed = true;
-                    failed.error = "model task failed unexpectedly";
-                    if (!agent_task_id.empty()) {
+                    }
+                    try {
+                        run_dialog_turn(
+                            core, session_id, turn_id, history, text, stop, access, reasoning,
+                            host_session_id, [raw] { raw->refresh_pet_from_dialog(); }, pet_feed,
+                            [raw](const auto &experience, const auto &step) {
+                                raw->learn_agent_task(experience, step);
+                            });
+                    } catch (...) {
+                        mirage::integration::DialogCompletion failed;
+                        failed.failed = true;
+                        failed.error = "model task failed unexpectedly";
                         (void)core->executor
                             .submit_on(core->serial,
-                                       [core, agent_task_id] {
+                                       [core, turn_id] {
                                            return core->host.complete_task(
-                                               TaskIdentity{agent_task_id}, false,
+                                               TaskIdentity{turn_id}, false,
                                                "Agent driver exception");
                                        })
                             .get();
+                        settle_dialog_turn(core, session_id, turn_id, failed);
+                        raw->refresh_pet_from_dialog();
+                        throw; // Executor failure remains observable.
                     }
-                    settle_dialog_turn(core, session_id, turn_id, failed);
-                    raw->refresh_pet_from_dialog();
-                    throw; // Executor failure remains observable.
-                }
-            });
-        bool admitted = true;
-        if (dialog_submission.future.wait_for(std::chrono::milliseconds{0}) ==
-            std::future_status::ready) {
-            try {
+                });
+            if (dialog_submission.future.wait_for(std::chrono::milliseconds{0}) ==
+                std::future_status::ready) {
                 dialog_submission.future.get();
-                admitted = false;
-            } catch (...) {
-                admitted = false;
+                return false;
             }
-        }
-        const bool persisted =
-            admitted && (!previous_log || detail::persist_session_state(core, {}, false, true));
-        if (!persisted) {
-            {
-                std::lock_guard lock(core->dialogs.mutex);
-                auto &log = core->dialogs.sessions.at(session_id);
-                if (previous_log)
-                    log = std::move(*previous_log);
-                else {
-                    std::erase_if(log.turns,
-                                  [&turn_id](const auto &turn) { return turn.turn_id == turn_id; });
-                    log.in_flight_turn_id.clear();
-                }
+            std::lock_guard lock(core->drivers_mutex);
+            return core->drivers.try_emplace("dialog-" + turn_id, std::move(dialog_submission))
+                .second;
+        };
+        const auto persist = [&] {
+            using Storage = mira::ManagedConversation::TurnPersistence;
+            const auto saved = detail::persist_session_state(core, {}, false, true, session_id);
+            if (saved.ok) {
+                // The admitted driver is gated until acknowledge. Only the
+                // default history driver borrows this owner.
+                if (session_id == core->primary_history && !core->follow_ups &&
+                    !detail::start_follow_ups(core, config.session_state_directory))
+                    std::cerr << "mirage-service: follow-up dispatch unavailable\n";
+                return Storage::Accepted;
             }
-            ready->close();
-            if (dialog_submission.future.valid()) {
-                std::lock_guard lock(core->drivers_mutex);
-                core->drivers.emplace("dialog-" + turn_id, std::move(dialog_submission));
-            }
-            if (!agent_task_id.empty())
-                (void)core->host.complete_task(TaskIdentity{agent_task_id}, false,
-                                               "Dialog admission failed");
-            fail(connection_id, correlation_id, "unavailable",
-                 admitted ? "conversation replacement could not be persisted"
-                          : "model task admission failed");
+            return saved.durability_uncertain ? Storage::Uncertain : Storage::NotWritten;
+        };
+        const auto acknowledge = [&] {
+            state_lock.unlock();
+            // The pending notification leaves before the acknowledgement so a
+            // subscriber never observes the ack for a turn whose creation event
+            // is still queued (DEC-012 decision 3 ordering precedent).
+            ipc::ChatTurnUpdatedEvent pending;
+            pending.session_id = request.session_id;
+            pending.turn_id = turn_id;
+            pending.status = "pending";
+            pending.user_text = request.text;
+            pending.sequence = sequence;
+            pending.replaces_turn_id = request.replace_turn_id;
+            core->events.publish_chat_turn(std::move(pending));
+            ipc::DialogTurnAccepted accepted;
+            accepted.turn_id = turn_id;
+            accepted.replaces_turn_id = request.replace_turn_id;
+            respond(connection_id, correlation_id, std::move(accepted));
+        };
+        const auto admission = mira::ManagedConversation::admit_turn(stage, persist, acknowledge);
+        if (admission)
             return;
+        const bool uncertain = admission.error().code == mira::ErrorCode::ExecutionUncertain;
+        if (!uncertain) {
+            std::lock_guard lock(core->dialogs.mutex);
+            auto &log = core->dialogs.sessions.at(session_id);
+            if (previous_log)
+                log = std::move(*previous_log);
+            else {
+                log.turns.pop_back();
+                if (evicted)
+                    log.turns.insert(log.turns.begin(), std::move(*evicted));
+                log.next_sequence = sequence;
+                log.in_flight_turn_id.clear();
+            }
         }
         if (state_lock.owns_lock())
             state_lock.unlock();
-        // The pending notification leaves before the acknowledgement so a
-        // subscriber never observes the ack for a turn whose creation event
-        // is still queued (DEC-012 decision 3 ordering precedent).
-        ipc::ChatTurnUpdatedEvent pending;
-        pending.session_id = request.session_id;
-        pending.turn_id = turn_id;
-        pending.status = "pending";
-        pending.user_text = request.text;
-        pending.sequence = sequence;
-        pending.replaces_turn_id = request.replace_turn_id;
-        core->events.publish_chat_turn(std::move(pending));
-        ipc::DialogTurnAccepted accepted;
-        accepted.turn_id = turn_id;
-        accepted.replaces_turn_id = request.replace_turn_id;
-        respond(connection_id, correlation_id, std::move(accepted));
-
-        {
-            std::lock_guard lock(core->drivers_mutex);
-            core->drivers.emplace("dialog-" + turn_id, std::move(dialog_submission));
+        (void)core->host.complete_task(TaskIdentity{turn_id}, false, "Dialog admission failed");
+        if (uncertain) {
+            // A stored receipt must remain queryable. Settle without tool execution.
+            mirage::integration::DialogCompletion failure;
+            failure.failed = true;
+            failure.error = admission.error().safe_message;
+            settle_dialog_turn(core, session_id, turn_id, failure);
         }
-        const auto advanced = ready->advance();
-        if (!advanced)
-            throw std::runtime_error("dialog admission gate failed");
+        fail(connection_id, correlation_id, "unavailable", admission.error().safe_message);
     }
 
     /// Serial thread: one session's dialog thread snapshot (DEC-027) — the
@@ -3025,21 +3331,8 @@ struct RuntimeService::Impl {
             for (std::size_t index = log.turns.size(); index > log.turns.size() - count; --index) {
                 const detail::DialogTurnRecord &record = log.turns[index - 1];
                 ipc::DialogTurnEntry entry;
-                entry.turn_id = record.turn_id;
-                entry.status = record.status;
-                entry.user_text = record.user_text;
-                entry.reply_text = record.reply_text;
-                entry.has_reply = record.status == "ok";
-                entry.error = record.error;
-                entry.has_error = record.status == "failed";
-                entry.error_kind = record.error_kind;
-                entry.has_error_kind = record.status == "failed" && !record.error_kind.empty();
-                entry.sequence = record.sequence;
+                project_dialog_turn(record, entry);
                 entry.recorded_at_ms = record.recorded_at_ms;
-                entry.context_usage = record.context_usage;
-                entry.parts = record.parts;
-                entry.timings = record.timings;
-                entry.process_sequence = record.process_sequence;
                 ipc::DialogHistory sample;
                 sample.session_id = history.session_id;
                 sample.context_usage = history.context_usage;
@@ -3353,7 +3646,10 @@ struct RuntimeService::Impl {
                 session->second.in_flight_turn_id != experience.turn_id ||
                 session->second.turns.empty())
                 return;
-            const auto &turn = session->second.turns.back();
+            const auto *active = session->second.active_turn();
+            if (!active)
+                return;
+            const auto &turn = *active;
             if (turn.turn_id != experience.turn_id || turn.status != "pending")
                 return;
             eligible = step && experience.outcome == "completed" && !turn.cancel_requested;
@@ -3969,7 +4265,16 @@ struct RuntimeService::Impl {
         }
     }
 
+    bool shutdown_executor(bool drain) {
+        const bool clean = mcp.close();
+        if (!clean)
+            std::cerr << "mirage-service: MCP close failed\n";
+        core->executor.shutdown(drain);
+        return clean;
+    }
+
     void teardown() {
+        mcp.revoke();
         product_stopping.store(true);
         resident_stop.request_cancel();
         if (resident_perception)
@@ -4020,37 +4325,21 @@ struct RuntimeService::Impl {
             }
             overlay_worker = kairo::WorkerHandle{};
         }
-        std::vector<kairo::TaskHandle> handles;
-        std::vector<std::future<void>> driver_futures;
+        decltype(core->drivers) drivers;
         {
             std::lock_guard lock(core->drivers_mutex);
-            handles.reserve(core->drivers.size());
-            driver_futures.reserve(core->drivers.size());
-            for (auto &[id, submission] : core->drivers) {
-                handles.push_back(submission.handle);
-                driver_futures.push_back(std::move(submission.future));
-            }
-            core->drivers.clear();
-        }
-        for (const auto &handle : handles) {
-            core->executor.request_task_cancel(handle);
+            drivers.swap(core->drivers);
         }
         std::vector<std::string> ids;
         {
+            // Release provider waits before queued dialog settlement needs the serial lane.
             std::lock_guard lock(core->registry.mutex);
             ids = core->registry.ids();
+            for (auto &[id, record] : core->registry.tasks)
+                record.cancel.request_cancel();
         }
+        const bool dialogs_clean = detail::stop_drivers(core, drivers);
         for (const auto &id : ids) {
-            // End in-flight desktop actions promptly: the desktop cancel
-            // tokens break provider calls out of their budgets, the executor
-            // stop tokens stop the drivers between steps.
-            {
-                std::lock_guard lock(core->registry.mutex);
-                if (auto entry = core->registry.tasks.find(id);
-                    entry != core->registry.tasks.end()) {
-                    entry->second.cancel.request_cancel();
-                }
-            }
             // By-value id capture: a timed-out wait abandons the future and
             // the closure may run after this loop iteration ended.
             auto cancelled = core->executor.submit_on(core->serial, [core = core, id] {
@@ -4101,15 +4390,22 @@ struct RuntimeService::Impl {
                 std::cerr << "mirage-tray: frontend shutdown failed: " << error.what() << '\n';
             }
         }
+        // Dialog drivers settle experience on the serial lane, including
+        // cancelled turns. Keep learning storage and tool connections alive
+        // until every dialog releases its view and finishes that write.
+        for (auto &[key, driver] : drivers)
+            if (key.starts_with("dialog-") && driver.future.valid())
+                driver.future.wait();
         // The workflow surface converges before its Executor (DEC-023 pinned
         // order: WorkflowRuntime shutdown -> MiraRuntime stop -> Executor
         // shutdown): cancel active runs and drain their drives while the
         // executor can still settle them.
+        const bool dispatch_clean = detail::stop_follow_ups(*core);
         const auto workflow_down = core->host.shutdown_workflow_surface();
-        bool learning_clean = workflow_down.ok;
+        bool learning_clean = workflow_down.ok && dispatch_clean;
         if (workflow_down.ok && core->workflow_learning) {
             std::string storage_error;
-            learning_clean = core->workflow_learning->close(storage_error);
+            learning_clean = core->workflow_learning->close(storage_error) && learning_clean;
         }
         // The model layer's transport workers are executor-backed (DEC-027):
         // settle their in-flight exchanges while the executor can still
@@ -4123,11 +4419,11 @@ struct RuntimeService::Impl {
         // M5-08: the final session state snapshot lands while the executor
         // can still settle the write (same ordering rationale as recovery).
         persist_session_state(core);
-        core->executor.shutdown(true);
-        for (auto &future : driver_futures) {
+        const bool mcp_clean = shutdown_executor(true);
+        for (auto &[key, driver] : drivers) {
             try {
-                if (future.valid()) {
-                    future.get();
+                if (driver.future.valid()) {
+                    driver.future.get();
                 }
             } catch (const std::exception &) {
             }
@@ -4146,15 +4442,19 @@ struct RuntimeService::Impl {
         publish_host_status(host_shutdown.ok && host_shutdown.report.clean ? HostStatus::Stopped
                                                                            : HostStatus::Failed);
         core->serial.shutdown();
-        run_report.clean = learning_clean && host_shutdown.ok && host_shutdown.report.clean &&
-                           frontend_clean && pet_clean && !product_failed.load() &&
-                           core->actions->input_released();
+        run_report.clean = dialogs_clean && mcp_clean && learning_clean && host_shutdown.ok &&
+                           host_shutdown.report.clean && frontend_clean && pet_clean &&
+                           !product_failed.load() && core->actions->input_released();
         if (!run_report.clean) {
             run_report.diagnostic =
                 host_shutdown.ok ? host_shutdown.report.diagnostic : host_shutdown.error.message;
         }
+        if (!dialogs_clean)
+            run_report.diagnostic = "queued dialog cancellation failed";
+        if (!mcp_clean)
+            run_report.diagnostic = "MCP close failed";
         if (!learning_clean)
-            run_report.diagnostic = "workflow learning or workflow drain failed";
+            run_report.diagnostic = "follow-up, workflow learning or workflow drain failed";
         if (!frontend_clean || !pet_clean || product_failed.load())
             run_report.diagnostic = "product carrier/action/frontend/pet teardown failed";
         if (!core->actions->input_released())
@@ -4310,7 +4610,7 @@ RuntimeService::start(std::shared_ptr<mirage::integration::DesktopEnvironmentBin
     if (!impl_->pet_refresh->start()) {
         outcome.error = {"unavailable", "pet projection timer admission failed"};
         impl_->pet_refresh->stop();
-        impl_->core->executor.shutdown(true);
+        impl_->shutdown_executor(true);
         impl_->lifecycle.store(Impl::Lifecycle::Terminal, std::memory_order_release);
         return outcome;
     }
@@ -4321,7 +4621,7 @@ RuntimeService::start(std::shared_ptr<mirage::integration::DesktopEnvironmentBin
                              "OCR requires Screen Provider and an owned registry"};
             if (impl_->core->ocr_pipeline)
                 impl_->core->ocr_pipeline->stop();
-            impl_->core->executor.shutdown(true);
+            impl_->shutdown_executor(true);
             impl_->lifecycle.store(Impl::Lifecycle::Terminal, std::memory_order_release);
             return outcome;
         }
@@ -4344,7 +4644,7 @@ RuntimeService::start(std::shared_ptr<mirage::integration::DesktopEnvironmentBin
                              impl_->config.managed_vision_resources
                                  ? "Mirage 本地视觉资源不可用，请修复或重新安装 Mirage。" + error
                                  : error};
-            impl_->core->executor.shutdown(true);
+            impl_->shutdown_executor(true);
             impl_->lifecycle.store(Impl::Lifecycle::Terminal, std::memory_order_release);
             return outcome;
         }
@@ -4382,13 +4682,32 @@ RuntimeService::start(std::shared_ptr<mirage::integration::DesktopEnvironmentBin
     // unassemblable one does too (a half-wired dialog face would be worse
     // than a dark one). A disabled config leaves the layer null.
     impl_->core->model = impl_->config.model;
+    if (impl_->config.mcp_deployment_json || !impl_->config.mcp_executable.empty()) {
+        std::string error;
+        auto &tools = impl_->core->model.deployment_tools;
+        if (tools)
+            error = "conflicting deployment tool sources";
+        else if (!impl_->config.mcp_deployment_json)
+            error = "MCP executable requires a deployment file";
+        else
+            tools = impl_->mcp.open(impl_->core->executor, *impl_->config.mcp_deployment_json,
+                                    impl_->config.mcp_executable, error);
+        if (!error.empty()) {
+            outcome.error = {"invalid_argument", error};
+            if (impl_->core->ocr_pipeline)
+                impl_->core->ocr_pipeline->stop();
+            impl_->shutdown_executor(true);
+            impl_->lifecycle.store(Impl::Lifecycle::Terminal, std::memory_order_release);
+            return outcome;
+        }
+    }
     if (impl_->core->model.enabled) {
         std::string model_error;
         if (!impl_->core->model.valid(model_error)) {
             outcome.error = {"invalid_argument", model_error};
             if (impl_->core->ocr_pipeline)
                 impl_->core->ocr_pipeline->stop();
-            impl_->core->executor.shutdown(true);
+            impl_->shutdown_executor(true);
             impl_->lifecycle.store(Impl::Lifecycle::Terminal, std::memory_order_release);
             return outcome;
         }
@@ -4400,7 +4719,7 @@ RuntimeService::start(std::shared_ptr<mirage::integration::DesktopEnvironmentBin
             impl_->core->model_layer->shutdown();
             if (impl_->core->ocr_pipeline)
                 impl_->core->ocr_pipeline->stop();
-            impl_->core->executor.shutdown(true);
+            impl_->shutdown_executor(true);
             impl_->lifecycle.store(Impl::Lifecycle::Terminal, std::memory_order_release);
             return outcome;
         }
@@ -4455,42 +4774,39 @@ RuntimeService::start(std::shared_ptr<mirage::integration::DesktopEnvironmentBin
         if (!decoded.error.empty())
             std::cerr << "mirage-service: session state load: " << decoded.error << '\n';
         if (decoded.ok) {
-            const auto history_count = static_cast<std::size_t>(
-                std::count_if(decoded.state.sessions.begin(), decoded.state.sessions.end(),
-                              [](const auto &session) {
-                                  return !session.journal.empty() || !session.chat_turns.empty();
-                              }));
-            if (impl_->core->sessions.capacity != 0 &&
-                history_count >= impl_->core->sessions.capacity) {
+            std::size_t other_histories = 0;
+            bool ambiguous = false;
+            for (const auto &session : decoded.state.sessions) {
+                if (session.default_history) {
+                    if (!impl_->core->primary_history.empty())
+                        ambiguous = true;
+                    impl_->core->primary_history = session.id;
+                } else if (!session.journal.empty() || !session.chat_turns.empty()) {
+                    ++other_histories;
+                }
+            }
+            if (ambiguous || (impl_->core->sessions.capacity != 0 &&
+                              other_histories >= impl_->core->sessions.capacity)) {
                 outcome.error = {"unavailable",
-                                 "saved conversation history exceeds configured session "
-                                 "capacity; increase the configured limit before restarting"};
+                                 ambiguous
+                                     ? "multiple default histories in saved state"
+                                     : "saved conversation history exceeds configured session "
+                                       "capacity; increase the configured limit before restarting"};
                 if (impl_->core->model_layer)
                     impl_->core->model_layer->shutdown();
                 if (impl_->core->ocr_pipeline)
                     impl_->core->ocr_pipeline->stop();
-                impl_->core->executor.shutdown(true);
+                impl_->shutdown_executor(true);
                 impl_->lifecycle.store(Impl::Lifecycle::Terminal, std::memory_order_release);
                 return outcome; // Never partially restore and overwrite nonempty history.
             }
             std::size_t restored_count = 0;
             for (const auto &session : decoded.state.sessions) {
-                if (session.journal.empty() && session.chat_turns.empty())
+                if (!session.default_history && session.journal.empty() &&
+                    session.chat_turns.empty())
                     continue;
-                // Reserve the primary equipment slot before restoring histories.
-                const auto admitted =
-                    impl_->core->sessions.capacity == 0 ||
-                    impl_->core->sessions.created_at_ms.size() + 1 < impl_->core->sessions.capacity;
-                if (!admitted) {
-                    break;
-                }
                 impl_->core->sessions.created_at_ms.emplace(session.id, session.created_at_ms);
                 ++restored_count;
-                // The pinned counterpart is gone with the previous era:
-                // history is product state. Native session.chat lazily
-                // reopens a pinned harness target (DEC-039); desktop
-                // task.submit still has no recovered pinned session.
-                impl_->core->hydrated_sessions.insert(session.id);
                 // Preserve the raw inputs used by the next persistence snapshot,
                 // including journal-only histories restored from legacy files.
                 impl_->core->journal_raw.emplace(session.id, session.journal);
@@ -4516,11 +4832,14 @@ RuntimeService::start(std::shared_ptr<mirage::integration::DesktopEnvironmentBin
                     for (const auto &turn : session.chat_turns) {
                         detail::DialogTurnRecord record;
                         record.turn_id = turn.turn_id;
+                        record.submission = turn.submission;
                         record.status = turn.status;
                         record.user_text = turn.user_text;
                         record.reply_text = turn.reply_text;
                         record.parts = turn.parts;
                         record.timings = turn.timings;
+                        record.settlement_event_id = turn.settlement_event_id;
+                        record.speaker_source = turn.speaker_source;
                         record.event_trace = turn.event_trace;
                         record.process_sequence = turn.process_sequence;
                         record.error = turn.error;
@@ -4549,7 +4868,12 @@ RuntimeService::start(std::shared_ptr<mirage::integration::DesktopEnvironmentBin
             return integration::PerceptionConnection{};
         });
     }
-    const HostOutcome hosted = impl_->core->host.start(binding);
+    const auto profile = impl_->core->session_state_store
+                             ? impl_->core->session_state_store->local_profile()
+                             : std::optional<std::string>{std::string{}};
+    const HostOutcome hosted =
+        profile ? impl_->core->host.start(binding, *profile)
+                : HostOutcome{false, {"unavailable", "local profile unavailable"}};
     if (!hosted.ok) {
         impl_->publish_host_status(HostStatus::Failed);
         if (impl_->core->model_layer) {
@@ -4561,7 +4885,7 @@ RuntimeService::start(std::shared_ptr<mirage::integration::DesktopEnvironmentBin
             std::string storage_error;
             (void)impl_->core->workflow_learning->close(storage_error);
         }
-        impl_->core->executor.shutdown(false);
+        impl_->shutdown_executor(false);
         outcome.error = hosted.error;
         impl_->lifecycle.store(Impl::Lifecycle::Terminal, std::memory_order_release);
         return outcome;
@@ -4604,14 +4928,14 @@ RuntimeService::start(std::shared_ptr<mirage::integration::DesktopEnvironmentBin
         request.resource = resource;
         return permission->authorize(request, cancelled).allowed;
     };
-    impl_->core->workflow_tools = mirage::integration::DesktopAtomToolset::build(workflow_desktop);
     if (impl_->config.workflow_learning_enabled) {
         const auto directory = impl_->config.workflow_learning_directory.empty()
                                    ? persistence::default_state_directory() / "workflow-learning"
                                    : impl_->config.workflow_learning_directory;
         std::string error;
         impl_->core->workflow_learning = mirage::integration::WorkflowLearningStore::open(
-            impl_->core->executor, directory, impl_->config.workflow_learning_max_bytes, error);
+            impl_->core->executor, directory, impl_->config.workflow_learning_max_bytes, error,
+            impl_->core->host.agent_identity());
         if (!impl_->core->workflow_learning) {
             impl_->core->host.shutdown();
             if (impl_->core->model_layer)
@@ -4622,19 +4946,29 @@ RuntimeService::start(std::shared_ptr<mirage::integration::DesktopEnvironmentBin
                 std::string storage_error;
                 (void)impl_->core->workflow_learning->close(storage_error);
             }
-            impl_->core->executor.shutdown(false);
+            impl_->shutdown_executor(false);
             outcome.error = {"internal", error};
             impl_->lifecycle.store(Impl::Lifecycle::Terminal, std::memory_order_release);
             return outcome;
         }
     }
-    HostOutcome workflow_surface = impl_->core->host.attach_workflow_surface(
-        impl_->core->executor, impl_->core->workflow_bridge, impl_->core->workflow_tools,
-        impl_->core->workflow_learning ? impl_->core->workflow_learning->binding() : nullptr);
+    HostOutcome workflow_surface{false, {"invalid_argument", "workflow tool admission failed"}};
+    try {
+        impl_->core->workflow_tools = mirage::integration::DesktopAtomToolset::build(
+            workflow_desktop, impl_->core->model.deployment_tools.get());
+    } catch (...) {
+        // Reject the deployment through the usual startup rollback path.
+    }
+    if (impl_->core->workflow_tools)
+        workflow_surface = impl_->core->host.attach_workflow_surface(
+            impl_->core->executor, impl_->core->workflow_bridge, impl_->core->workflow_tools,
+            impl_->core->workflow_learning ? impl_->core->workflow_learning->binding() : nullptr);
     if (workflow_surface.ok)
         workflow_surface = impl_->restore_workflow_catalog();
     if (!workflow_surface.ok) {
         impl_->core->host.shutdown();
+        if (impl_->core->model_layer)
+            impl_->core->model_layer->shutdown();
         impl_->publish_host_status(impl_->core->host.status());
         if (impl_->core->ocr_pipeline)
             impl_->core->ocr_pipeline->stop();
@@ -4642,7 +4976,7 @@ RuntimeService::start(std::shared_ptr<mirage::integration::DesktopEnvironmentBin
             std::string storage_error;
             (void)impl_->core->workflow_learning->close(storage_error);
         }
-        impl_->core->executor.shutdown(false);
+        impl_->shutdown_executor(false);
         outcome.error = workflow_surface.error;
         impl_->lifecycle.store(Impl::Lifecycle::Terminal, std::memory_order_release);
         return outcome;
@@ -4650,12 +4984,11 @@ RuntimeService::start(std::shared_ptr<mirage::integration::DesktopEnvironmentBin
 
     impl_->publish_host_status(HostStatus::Running);
 
-    // The primary session enters the registry (DEC-021); session.list
-    // reports it alongside the session.open ones.
     {
-        const SessionIdentity primary = impl_->core->host.primary_session();
         std::lock_guard lock(impl_->core->sessions.mutex);
-        impl_->core->sessions.created_at_ms.emplace(primary.id, wall_now_ms());
+        if (impl_->core->primary_history.empty())
+            impl_->core->primary_history = conversation::generate_id();
+        impl_->core->sessions.created_at_ms.emplace(impl_->core->primary_history, wall_now_ms());
     }
 
     if (impl_->config.tray_carrier) {
@@ -4678,12 +5011,15 @@ RuntimeService::start(std::shared_ptr<mirage::integration::DesktopEnvironmentBin
             std::string storage_error;
             (void)impl_->core->workflow_learning->close(storage_error);
         }
-        impl_->core->executor.shutdown(false);
+        impl_->shutdown_executor(false);
         outcome.error = {"internal", std::move(diagnostic)};
         impl_->lifecycle.store(Impl::Lifecycle::Terminal, std::memory_order_release);
         return outcome;
     }
 
+    impl_->core->dispatch_environment = std::dynamic_pointer_cast<mira::IEnvironment>(binding);
+    if (!detail::start_follow_ups(impl_->core, impl_->config.session_state_directory))
+        std::cerr << "mirage-service: follow-up dispatch unavailable\n";
     detail::ServiceLoop::Dependencies dependencies;
     dependencies.listener = &impl_->listener;
     dependencies.max_connections = impl_->config.max_connections;
@@ -4707,6 +5043,7 @@ RuntimeService::start(std::shared_ptr<mirage::integration::DesktopEnvironmentBin
     if (!impl_->loop_worker.started()) {
         impl_->loop.store(nullptr, std::memory_order_release);
         impl_->listener.close();
+        detail::stop_follow_ups(*impl_->core);
         impl_->core->host.shutdown();
         impl_->publish_host_status(impl_->core->host.status());
         if (impl_->core->ocr_pipeline)
@@ -4715,7 +5052,7 @@ RuntimeService::start(std::shared_ptr<mirage::integration::DesktopEnvironmentBin
             std::string storage_error;
             (void)impl_->core->workflow_learning->close(storage_error);
         }
-        impl_->core->executor.shutdown(false);
+        impl_->shutdown_executor(false);
         outcome.error = {"internal", "blocking worker start failed: " +
                                          impl_->loop_worker.start_result().message};
         impl_->lifecycle.store(Impl::Lifecycle::Terminal, std::memory_order_release);

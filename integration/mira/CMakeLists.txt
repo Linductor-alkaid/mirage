@@ -4,7 +4,6 @@
 # between the pinned environment contract and mirage::desktop (DEC-008).
 add_library(mirage_integration_mira STATIC
     src/agent_task_experience.cpp
-    src/dialog_history.cpp
     src/basic_agent_toolset.cpp
     src/desktop_atom_toolset.cpp
     src/ime_text_input.cpp
@@ -29,6 +28,7 @@ add_library(mirage_integration_mira STATIC
     src/visual_memory_write.cpp
     src/mira_environment_binding.cpp
     src/model_layer.cpp
+    src/mcp_deployment.cpp
     src/model_catalog.cpp
     src/tool_alias_provider.cpp
     src/session_journal.cpp
@@ -69,6 +69,7 @@ target_link_libraries(mirage_integration_mira
         Mira::workflow
     PRIVATE
         Mira::state_store
+        Mira::memory_host
         # DEC-027 model layer: the pinned portable socket HTTP/SSE transport
         # (POSIX + Winsock). https endpoints fail closed unless a TLS channel
         # adapter was built by the pinned dependency (OpenSSL adapter on UNIX

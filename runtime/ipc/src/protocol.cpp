@@ -27,6 +27,7 @@ constexpr const char *kOpSessionList = "session.list";
 constexpr const char *kOpSessionDelete = "session.delete";
 constexpr const char *kOpSessionOpen = "session.open";
 constexpr const char *kOpSessionClose = "session.close";
+constexpr const char *kOpChatReceipt = "session.chat.receipt";
 constexpr const char *kOpSessionChat = "session.chat";
 constexpr const char *kOpSessionChatHistory = "session.chat.history";
 constexpr const char *kOpPolicyGet = "policy.get";
@@ -923,6 +924,11 @@ mira::JsonValue encode_payload(const ResponsePayload &payload) {
                 if (!value.attempt_id.empty())
                     put(recovery, "attempt_id", value.attempt_id);
                 put(object, "recovery", std::move(recovery));
+            } else if constexpr (std::is_same_v<T, SocialMemoryDisabled>) {
+                put(object, "social_memory_disabled", true);
+            } else if constexpr (std::is_same_v<T, UserMemoryForgotten>) {
+                put(object, "forgotten_user_memory", value.operation_id);
+                put(object, "replayed", value.replayed);
             } else if constexpr (std::is_same_v<T, WorkflowLearningStatus>) {
                 auto learning = make_object();
                 put(learning, "enabled", value.enabled);
@@ -1132,7 +1138,9 @@ std::string encode_request(std::uint64_t id, const Request &body) {
                 put(object, "session_id", value.session_id);
             } else if constexpr (std::is_same_v<T, SessionChatRequest>) {
                 put(object, "op", kOpSessionChat);
-                put(object, "session_id", value.session_id);
+                put(object, "message_id", value.message_id);
+                if (!value.session_id.empty())
+                    put(object, "session_id", value.session_id);
                 put(object, "text", value.text);
                 if (value.access != "chat_only")
                     put(object, "access", value.access);
@@ -1140,6 +1148,11 @@ std::string encode_request(std::uint64_t id, const Request &body) {
                     put(object, "reasoning", value.reasoning);
                 if (!value.replace_turn_id.empty())
                     put(object, "replace_turn_id", value.replace_turn_id);
+            } else if constexpr (std::is_same_v<T, ChatReceiptRequest>) {
+                put(object, "op", kOpChatReceipt);
+                if (!value.session_id.empty())
+                    put(object, "session_id", value.session_id);
+                put(object, "message_id", value.message_id);
             } else if constexpr (std::is_same_v<T, GetDesktopAuthorizationRequest>) {
                 put(object, "op", "desktop.authorization.get");
             } else if constexpr (std::is_same_v<T, SetDesktopAuthorizationRequest>) {
@@ -1170,10 +1183,12 @@ std::string encode_request(std::uint64_t id, const Request &body) {
                     put(object, "api_key", *value.api_key);
             } else if constexpr (std::is_same_v<T, CancelChatRequest>) {
                 put(object, "op", "session.chat.cancel");
-                put(object, "session_id", value.session_id);
+                if (!value.session_id.empty())
+                    put(object, "session_id", value.session_id);
             } else if constexpr (std::is_same_v<T, ChatHistoryRequest>) {
                 put(object, "op", kOpSessionChatHistory);
-                put(object, "session_id", value.session_id);
+                if (!value.session_id.empty())
+                    put(object, "session_id", value.session_id);
                 if (value.limit) {
                     put(object, "limit", static_cast<std::int64_t>(*value.limit));
                 }
@@ -1222,6 +1237,13 @@ std::string encode_request(std::uint64_t id, const Request &body) {
             } else if constexpr (std::is_same_v<T, WorkflowRecoveryRequest>) {
                 put(object, "op", "workflow.recovery." + value.action);
                 put(object, "run_id", value.run_id);
+            } else if constexpr (std::is_same_v<T, DisableSocialMemoryRequest>) {
+                put(object, "op", "memory.social.disable");
+                put(object, "confirm", value.confirm);
+            } else if constexpr (std::is_same_v<T, ForgetUserMemoryRequest>) {
+                put(object, "op", "memory.user.forget");
+                put(object, "operation_id", value.operation_id);
+                put(object, "confirm", value.confirm);
             } else if constexpr (std::is_same_v<T, WorkflowLearningStatusRequest>) {
                 if (value.experience_turn_id.empty()) {
                     put(object, "op", "workflow.learning.status");
@@ -1306,6 +1328,17 @@ RequestDecode decode_request(std::string_view payload) {
         return result;
     }
     result.id = static_cast<std::uint64_t>(*id);
+    std::string history_id;
+    if ((*op == kOpSessionChat || *op == kOpChatReceipt || *op == "session.chat.cancel" ||
+         *op == kOpSessionChatHistory) &&
+        member(object, "session_id")) {
+        const auto history = string_member(object, "session_id");
+        if (!history || history->empty()) {
+            result.error = "session_id must be a non-empty string when present";
+            return result;
+        }
+        history_id = *history;
+    }
     if (*op == kOpHello) {
         result.body = HelloRequest{};
     } else if (*op == kOpList) {
@@ -1486,13 +1519,7 @@ RequestDecode decode_request(std::string_view payload) {
         close.session_id = *session_id;
         result.body = std::move(close);
     } else if (*op == kOpSessionChat) {
-        SessionChatRequest chat;
-        const auto session_id = string_member(object, "session_id");
-        if (!session_id || session_id->empty()) {
-            result.error = "session.chat requires a non-empty 'session_id'";
-            return result;
-        }
-        chat.session_id = *session_id;
+        SessionChatRequest chat{.session_id = history_id, .text = {}, .message_id = {}};
         const auto text = string_member(object, "text");
         if (!text || text->empty()) {
             result.error = "session.chat requires a non-empty 'text'";
@@ -1505,8 +1532,7 @@ RequestDecode decode_request(std::string_view payload) {
         }
         if (const auto *value = member(object, "access")) {
             const auto *text_value = value->as_string();
-            if (!text_value || (*text_value != "default" && *text_value != "read_only" &&
-                                *text_value != "chat_only")) {
+            if (!text_value || !conversation::valid_access(*text_value)) {
                 result.error = "invalid access mode";
                 return result;
             }
@@ -1514,10 +1540,7 @@ RequestDecode decode_request(std::string_view payload) {
         }
         if (const auto *value = member(object, "reasoning")) {
             const auto *text_value = value->as_string();
-            if (!text_value ||
-                (!text_value->empty() && *text_value != "minimal" && *text_value != "low" &&
-                 *text_value != "medium" && *text_value != "high" && *text_value != "none" &&
-                 *text_value != "adaptive" && *text_value != "xhigh" && *text_value != "max")) {
+            if (!text_value || !conversation::valid_reasoning(*text_value)) {
                 result.error = "invalid reasoning level";
                 return result;
             }
@@ -1531,7 +1554,20 @@ RequestDecode decode_request(std::string_view payload) {
             }
             chat.replace_turn_id = *replacement;
         }
+        const auto message = string_member(object, "message_id");
+        if (!message || !conversation::valid_message_id(*message)) {
+            result.error = "session.chat requires a 32-digit lowercase hex message_id";
+            return result;
+        }
+        chat.message_id = *message;
         result.body = std::move(chat);
+    } else if (*op == kOpChatReceipt) {
+        const auto message = string_member(object, "message_id");
+        if (!message || !conversation::valid_message_id(*message)) {
+            result.error = "session.chat.receipt requires valid message_id";
+            return result;
+        }
+        result.body = ChatReceiptRequest{history_id, *message};
     } else if (*op == "desktop.authorization.get") {
         result.body = GetDesktopAuthorizationRequest{};
     } else if (*op == "desktop.authorization.set") {
@@ -1609,20 +1645,10 @@ RequestDecode decode_request(std::string_view payload) {
         }
         result.body = std::move(request);
     } else if (*op == "session.chat.cancel") {
-        const auto session = string_member(object, "session_id");
-        if (!session || session->empty()) {
-            result.error = "cancel requires session_id";
-            return result;
-        }
-        result.body = CancelChatRequest{*session};
+        result.body = CancelChatRequest{history_id};
     } else if (*op == kOpSessionChatHistory) {
         ChatHistoryRequest history;
-        const auto session_id = string_member(object, "session_id");
-        if (!session_id || session_id->empty()) {
-            result.error = "session.chat.history requires a non-empty 'session_id'";
-            return result;
-        }
-        history.session_id = *session_id;
+        history.session_id = history_id;
         if (const auto limit = integer_member(object, "limit")) {
             if (*limit <= 0) {
                 result.error = "session.chat.history 'limit' must be positive";
@@ -1754,6 +1780,23 @@ RequestDecode decode_request(std::string_view payload) {
             return result;
         }
         result.body = WorkflowRecoveryRequest{*run_id, op->substr(18)};
+    } else if (*op == "memory.social.disable") {
+        const auto *confirm = member(object, "confirm");
+        if (!confirm || !confirm->as_boolean().value_or(false) || object.as_object()->size() != 4) {
+            result.error = "memory.social.disable requires only explicit confirmation";
+            return result;
+        }
+        result.body = DisableSocialMemoryRequest{true};
+    } else if (*op == "memory.user.forget") {
+        const auto operation = string_member(object, "operation_id");
+        const auto *confirm = member(object, "confirm");
+        if (!operation || !workflow_experience_hex(*operation, 32, true) || !confirm ||
+            !confirm->as_boolean().value_or(false) || object.as_object()->size() != 5) {
+            result.error =
+                "memory.user.forget requires only an operation_id and explicit confirmation";
+            return result;
+        }
+        result.body = ForgetUserMemoryRequest{*operation, true};
     } else if (*op == "workflow.learning.status") {
         result.body = WorkflowLearningStatusRequest{};
     } else if (*op == "workflow.learning.experience") {
@@ -2771,6 +2814,21 @@ ResponseDecode decode_response(std::string_view payload) {
                                                   *lesson,
                                                   *lesson_digest,
                                                   attempt ? *attempt : std::string{}};
+    } else if (const auto *disabled = member(object, "social_memory_disabled")) {
+        if (!disabled->as_boolean().value_or(false)) {
+            result.error = "invalid social memory erasure receipt";
+            return result;
+        }
+        response.payload = SocialMemoryDisabled{};
+    } else if (const auto *forgotten = member(object, "forgotten_user_memory")) {
+        const auto *op = forgotten->as_string();
+        const auto *flag = member(object, "replayed");
+        const auto replayed = flag ? flag->as_boolean() : std::nullopt;
+        if (!op || !workflow_experience_hex(*op, 32, true) || !replayed) {
+            result.error = "invalid user memory erasure receipt";
+            return result;
+        }
+        response.payload = UserMemoryForgotten{*op, *replayed};
     } else if (const auto *learning = member(object, "learning"); learning != nullptr) {
         const auto *flag = member(*learning, "enabled");
         const auto enabled = flag ? flag->as_boolean() : std::nullopt;

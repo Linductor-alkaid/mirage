@@ -72,7 +72,7 @@
 | --- | --- | --- | --- |
 | `product.control` | `action`, `exit_epoch`；ready 附 `frontend_pid` | `ProductState`（DEC-045 增量） | — |
 | `hello` | 无 | `ServiceIdentity`（§6.1） | — |
-| `task.submit` | `goal`（string，非空），`steps`（array，可省略 = 空任务），`step_timeout_ms`（可选正整数，毫秒），`session_id`（可选 string，非空；会话绑定，M5-04 落地，缺席落主会话） | `{"task_id"}`（非空），`session_id`（可选 string，非空；任务会话归属的回执，M5-04 落地，服务端恒写出） | `invalid_argument`（空 goal、goal 超长、步数超上限、单步 argument 超长）、`invalid_state`（注册表容量满，提交回滚）、`not_found`（显式 `session_id` 未知）、`pinned_runtime`（pinned 控制面拒绝，透传） |
+| `task.submit` | `goal`（string，非空），`steps`（array，可省略 = 空任务），`step_timeout_ms`（可选正整数，毫秒），`session_id`（可选 string，非空；产品历史归属，缺省落默认历史） | `{"task_id"}`（非空），`session_id`（可选 string，非空；任务会话归属的回执，M5-04 落地，服务端恒写出） | `invalid_argument`（空 goal、goal 超长、步数超上限、单步 argument 超长）、`invalid_state`（注册表容量满，提交回滚）、`not_found`（显式 `session_id` 未知）、`pinned_runtime`（pinned 控制面拒绝，透传） |
 | `task.list` | 无 | `{"tasks":[{"id","goal","progress"}...]}` | — |
 | `task.inspect` | `task_id`（string，非空） | `{"task": InspectTask}`（§6.2） | `not_found`（未知任务） |
 | `task.cancel` | `task_id`（string，非空） | `{"task_cancelled":{"task_id","progress"}}`（progress 为取消请求时点的快照，典型为 `Cancelling` 或终态） | `not_found`（未知任务）、`invalid_state`（任务属既往服务轮次且已终态）、`pinned_runtime`（已终态任务，message 前缀 `invalid_state:`） |
@@ -84,10 +84,12 @@
 | `permission.respond` | `request_id`（string，非空），`approved`（boolean）（M5-03 落地） | `{"request_id"}`（回显，§6.3） | `not_found`（未知、已决或已过期的请求 id）、`unavailable`（确认面未启用，§6.3） |
 | `permission.list` | 无（M5-03 落地） | `{"pending":[PendingPermission...]}`（§6.3，可为空数组） | `unavailable`（确认面未启用） |
 | `session.list` | 无（M5-04 落地） | `{"sessions":[SessionSummary...]}`（§6.4，含主会话，可为空数组） | — |
-| `session.open` | 无（M5-04 落地） | `{"session_id"}`（§6.4） | `unavailable`（会话容量饱和，§6.4）、`pinned_runtime`（透传） |
+| `session.open` | 无（M5-04 落地） | `{"session_id"}`（§6.4） | `unavailable`（产品历史容量饱和，§6.4） |
 | `session.close` | `session_id`（string，非空，M5-06 落地，DEC-026 挂账②） | `{"session_id","state"}`（§6.4，state 为关闭后会话状态名） | `invalid_state`（主会话不可关闭）、`not_found`（未知会话）、`pinned_runtime`（透传） |
-| `session.chat` | `session_id`（string，非空）、`text`（string，非空）、`access`（可选，缺省 `chat_only`）、`reasoning`（可选） | `{"turn_id"}`（§6.7） | `unavailable`（模型层未配置）、`not_found`（未知会话）、`invalid_state`（该会话已有在途对话轮）、`invalid_argument`（参数无效） |
-| `session.chat.history` | `session_id`（string，非空）、`limit`（可选正整数；M5-06 落地，DEC-027） | `{"session_id","turns":[...],"truncated"}`（§6.7） | `not_found`（未知会话） |
+| `session.chat.receipt` | `session_id`（可选）、`message_id` | 同下，仅查询 | `not_found`（查无保留的回执）、`unavailable`（无法核实回执） |
+| `session.chat` | `session_id`（可选 string，非空）、`message_id`（32 位小写十六进制）、`text`（string，非空）、`access`（可选，缺省 `chat_only`）、`reasoning`（可选） | `{"turn_id"}`（§6.7） | `unavailable`（模型层未配置）、`not_found`（未知会话）、`invalid_state`（该会话已有在途对话轮）、`invalid_argument`（参数无效） |
+| `session.chat.cancel` | `session_id`（可选 string，非空） | `{"turn_id"}`（已请求取消，§6.7） | `invalid_state`（无可取消的对话轮） |
+| `session.chat.history` | `session_id`（可选 string，非空）、`limit`（可选正整数；M5-06 落地，DEC-027） | `{"session_id","turns":[...],"truncated"}`（§6.7） | `not_found`（未知会话） |
 | `policy.get` | 无（M5-07 落地，DEC-028） | `{"rules":{...},"read_roots":[...]}`（§6.8） | — |
 | `policy.set` | `rules`（object：全 DEC-010 能力 → allow/confirm/deny）、`read_roots`（可选 string 数组 ≤64 项；M5-07 落地，DEC-028） | `{"rules":{...},"read_roots":[...]}`（§6.8） | `invalid_argument`（能力缺失 / 能力或规则越词表 / 越界） |
 | `session.history` | `session_id`（string，非空），`limit`（可选正整数，M5-04 落地） | `{"session_id","entries":[...],"truncated"}`（§6.4） | `not_found`（未知会话） |
@@ -176,7 +178,7 @@
 | `error` | string | 稳定失败摘要，安全用于 UI |
 
 `task.list` 条目为 `{id, goal, progress}`（成员同序）；`task.submit` 成功载荷为
-`{task_id}`，携带 `session_id` 可选成员（M5-04，任务会话归属回执，服务端恒写出；
+`{task_id}`，携带 `session_id` 可选成员（M5-04，任务的产品历史归属回执，服务端恒写出；
 §4）；`task.cancel` 成功载荷为 `{task_cancelled: {task_id, progress}}`；
 `permission.respond` 成功载荷为 `{request_id}`（§6.3）。
 
@@ -207,12 +209,14 @@
 可为空数组）；`session.open` 成功载荷：`{"session_id"}`；`session.history` 成功载荷：
 `{"session_id","entries":[...],"truncated"}`。
 
+按 [DEC-161](../decisions/DEC-161-host-tool-catalog.md)，`session.open` 只创建 Mirage 的产品历史，供显示、消息去重和授权隔离。Mira 自行管理内部执行会话和任务。
+
 `sessions[i]`（`SessionSummary`，成员按 wire 顺序）：
 
 | 成员 | 类型 | 约束 |
 | --- | --- | --- |
-| `id` | string | 非空；会话身份（pinned 会话 id 的 32 位小写十六进制形式） |
-| `state` | string | 封闭会话状态投影（pinned SessionState 的稳定小写形式）：`opening` / `autonomous` / `takeover_pending` / `human_controlled` / `resuming` / `closing` / `closed` / `failed`；单项快照失败保守呈现 `failed` |
+| `id` | string | 产品历史标识，32 位小写十六进制 |
+| `state` | string | 已登记的历史返回 `autonomous`，表示可接收输入。实际提交仍须通过权限和在途检查。关闭回执返回 `closed`。 |
 | `created_at_ms` | integer | 非负整数；服务侧注册墙钟时刻（epoch 毫秒） |
 
 `entries[i]`（`SessionHistoryEntry`，成员按 wire 顺序）：
@@ -232,17 +236,7 @@
 （状态投影、容量边界、投影承载与持久化挂账）见
 [DEC-021](../decisions/DEC-021-session-message-contract-face.md)。
 
-`session.close` 成功载荷（M5-06，DEC-026 挂账②）：`{"session_id","state"}`——
-`session_id` 为被关闭会话 id，`state` 为关闭后的会话状态名（§6.4 封闭状态词
-表；`closed` 为关闭命令自身的收敛后条件，服务端投影视图可读时以实时视图为
-准）。成员形状沿用 `workflow.cancel` 回执先例（id + 状态名），并使信封与
-`session.open` 回执在 wire 上可判别。语义：关闭由 pinned `close_session` 承
-载——该会话的非终态任务被 pinned 取消、会话收敛 Closed（幂等：已 Closed 的
-会话重放为 NoOp）；成功后服务侧注册表条目移除，`session.list` 不再呈现该会
-话，释放的容量可复用。主会话是 start() 打开的产品设备并锚定 `task.submit`
-的缺席默认绑定，关闭请求回 `invalid_state`
-（`"the primary session cannot be closed"`）；未知 id 回 `not_found`
-（`"unknown session id"`）。
+`session.close` 成功返回 `session_id` 和 `state`（`closed`）。服务逐项请求取消与该历史关联的在途任务及对话轮，移除产品历史，释放容量。其他历史与共享执行环境继续运行。默认历史拒绝关闭并返回 `invalid_state`，未知或已关闭的历史返回 `not_found`。
 
 ### 6.5 工作流面载荷（workflow.* 载荷，M5-05，DEC-023）
 
@@ -264,7 +258,9 @@
 | `runnable` | boolean | head 记录是否可运行（`dry_run_passed` / `validated` 为 true，W-04） |
 | `updated_at_ms` | integer | 非负整数；服务侧最近一次 save / publish 的墙钟时刻 |
 
-`tools[i]`（`ExposedTool`，成员按 wire 顺序；宿主 BuiltIn 注册表 exposed view，
+`workflow.atom.catalog` 包含当前服务独立授权给工作流的只读部署工具，默认不含此类工具。该授权与会话历史无关，执行前仍会复核。见 [DEC-161](../decisions/DEC-161-host-tool-catalog.md)。
+
+`tools[i]`（`ExposedTool`，成员按 wire 顺序；Mira 工作流执行视图，
 DEC-022 决策 1：目录经 pinned 投影承载，不自建第二套目录模型）：
 
 | 成员 | 类型 | 约束 |
@@ -447,7 +443,23 @@ owner 的嵌入仍兼容注册表投影。五秒预算覆盖权限、采集与�
 
 ### 6.7 对话面载荷（session.chat.* 载荷，M5-06，DEC-027）
 
-`session.chat` 成功载荷：`{"turn_id"}`——受理回执，对话轮异步执行；settled
+`session.chat`、`session.chat.receipt`、`session.chat.history` 和 `session.chat.cancel` 省略 `session_id` 时都使用默认产品历史。首次发送无需调用 `session.open`。显式传入时必须为非空字符串，空串、`null` 和其他类型均拒绝。取消请求针对所选历史中排队或执行中的轮次，最终状态由事件或历史确认。保存终态期间，历史仍显示 `pending`，回执可查，迟到的取消请求返回 `invalid_state`。
+
+启用持久化后，非空默认历史带有 `default_history: true`。重启时恢复唯一标记的历史和保留的回执。没有标记时创建空白默认历史，旧历史仍按各自 ID 访问。存在多个标记时服务拒绝启动。重投必须使用原来的产品历史，回执范围随最近 200 轮的保留、替换和删除而变化。
+
+按 [DEC-161](../decisions/DEC-161-host-tool-catalog.md)，`message_id` 标识一次主动发送，独立于每帧 `id`。同一会话内重投保留的消息时，原文、`access`、`reasoning`、`replace_turn_id` 与首次一致才返回原回执，冲突返回 `invalid_argument`。超时用 `session.chat.receipt` 按会话和消息 ID 查询。查询不会派发任务，历史已淘汰或替换时也不会重新创建轮次。
+
+服务先选择已授权的产品历史。Mira `resolve_turn` 在同一串行入口核对回执和重投。没有消息 ID 的旧轮次只供阅读。匹配到多个记录或读取失败时返回 `unavailable`，禁止派发。只有未命中的新提交继续接纳。
+
+Mira `admit_turn` 先让服务登记可取消任务，再按部署配置保存消息与回执，随后发布 `pending` 并将接纳响应交给 IPC。完成这些步骤后才允许执行模型与工具。客户断开连接后仍可按原身份查询。持久化确认未写入时恢复原历史和序号。文件已替换但目录同步失败时返回 `unavailable`，本轮按失败结算并保留回执供核对。停用持久化时去重只在进程内有效。排队取消由串行入口结算，运行中取消由任务协作结算。服务正常退出时，尚未启动的轮次按取消写回保留的历史。已关闭的历史不重建。未执行的任务没有工具经验。
+
+启用持久化时，服务只写本轮所属的历史文件。保存期间 `session.chat.history` 仍显示 `pending`。写入完成后，历史和 `session.chat_updated` 使用同一份终态。结果无法确认时返回 `failed`，提示核实外部动作，并保留原消息回执。若文件已替换但目录同步失败，重启后可能读到已写入的结果。查询及原消息重投均不会重新执行工具。进度预览不代表最终交付。
+
+新接纳的 `turn_id` 取自 Mira 根任务 ID，可与该轮工具经验的 `task_id` 对照。客户端仍按 `message_id` 查询回执。旧轮次沿用保存的 ID。读取回执不会恢复执行权限。子任务和工作流运行各有独立身份。
+
+服务使用 Runtime 绑定的本地档案。持久历史和学习库均启用时，每轮向 Mira 提供当前用户的偏好读取范围。已有的人工确认记录可跨本档案的获准历史参与模型上下文选择。`session.chat` 不接收档案或记忆范围。使用回执只记录本轮模型实际采用的候选，不改变工具授权、对话终态或消息重投规则。
+
+`session.chat` 成功载荷为 `turn_id` 和可选的 `replaces_turn_id`，对话轮异步执行；settled
 回复/错误经 `session.chat_updated` 事件与 `session.chat.history` 快照投递。
 `session.chat.history` 成功载荷：`{"session_id","turns":[...],"truncated"}`。
 
@@ -1183,6 +1195,14 @@ catalog_entry_present，表示该候选 ID 当前存在于目录，包括已发�
 经验缺失或过期返回 not_found，学习关闭或存储不可用返回 unavailable。CLI 为
 `mirage workflow learning TURN_ID [--socket PATH]`。无参数容量查询保持原有线格式。
 
+## 清除当前档案的用户记忆（DEC-161 / M15-29k32）
+
+`memory.user.forget` 仅通过同一操作系统用户的本地 IPC 提供。请求仅接受信封字段 `v`、`id`、`op` 和两个必填字段 `operation_id`、`confirm`。操作 ID 为 32 位小写十六进制的非零随机值，确认值必须为布尔 `true`。服务从当前持久档案确定主体，拒绝指定历史、主体或范围。模型工具没有此权限。
+
+成功响应包含 `forgotten_user_memory`（原操作 ID）和布尔 `replayed`。清除覆盖当前档案的整个 User 范围，包括已确认和未确认的偏好。保留聊天历史、Agent 工具经验、Workflow 经验和独立的 SocialObject 范围。已发送给模型的内容无法撤回。
+
+仍有轮次持有偏好快照时返回 `invalid_state`。持久状态或学习库关闭、其他档案复用操作 ID、存储无法确认完成时返回 `unavailable`。在原档案下等待轮次结束或恢复存储后，沿用原操作 ID 重试。完成回执可跨重启重放，重放不会删除之后写入的数据。参见[请求与响应示例](../examples/deployment-tools.md)。
+
 ## Workflow 显式恢复（DEC-148 / M15-19）
 
 四个加法请求为 `workflow.recovery.start`、`workflow.recovery.status`、
@@ -1243,3 +1263,7 @@ temporal_motion_supported（当前构建/模式允许开启）。三字段要么
 restart_required 同时考虑可用模式下偏好与启动值不同。模式不可用时开启请求
 返回 unavailable，关闭可保存；启动不会因拷贝来的 true 偏好而自动启用不支持的
 模式。显式 CLI 优先。接口仍是 v1，无额外事件/线程/模型调用。
+
+### 永久清除当前本地档案的社交画像
+
+同一操作系统用户可提交 `memory.social.disable`。请求只接受 `v`、`id`、`op` 和布尔 `confirm=true`，禁止指定主体和范围。成功返回 `social_memory_disabled=true`。此操作幂等，永久清除当前独占档案的发言者和关系环境并停止披露对应工具。持有读取快照时返回 `invalid_state`，持久服务关闭或清除未确认时返回 `unavailable`。重启会继续未完成的配对清除。该控制不注册为模型工具，不删除聊天历史、User、Agent 或 Workflow 记录。

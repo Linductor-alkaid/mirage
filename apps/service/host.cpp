@@ -84,7 +84,7 @@ void print_usage(std::ostream &out) {
     out << "Usage: " << kProgramName << " [--socket PATH] [--read-root PATH]...\n"
         << "               [--perm CAPABILITY=allow|confirm|deny]...\n"
         << "               [--confirm allow|deny]\n"
-        << "               [--config PATH] [--state-dir PATH] [--no-recovery]\n"
+        << "               [--config PATH] [--mcp-config PATH] [--state-dir PATH] [--no-recovery]\n"
         << "               [--model-endpoint ORIGIN] [--model-selector ALIAS]\n"
         << "               [--model-api-prefix PREFIX] [--model-dialect DIALECT]\n"
         << "               [--model-credential-env VAR] [--model-display-name NAME]\n"
@@ -150,6 +150,8 @@ void print_usage(std::ostream &out) {
         << "                    confirmations onto the platform overlay;\n"
         << "                    debug additionally shows the Observation\n"
         << "                    debug face (semantic snapshot boxes)\n"
+        << "  --mcp-config PATH Load a signed MCP deployment with explicit read grants.\n"
+        << "  --mcp-executable PATH Authorize a trusted local stdio server (absolute path).\n"
         << "  --config PATH     Load a settings file first (DEC-011); flags\n"
         << "                    below override it item by item\n"
         << "  --state-dir PATH  Directory of the task recovery file (M1-07,\n"
@@ -371,6 +373,33 @@ int mirage::apps::run_service_host(int argc, char **argv, bool product) {
         }
         if (argument == "--experimental-object-tracking") {
             config.perception_object_tracking = true;
+            continue;
+        }
+        if (argument == "--mcp-executable" && index + 1 < argc) {
+            if (!config.mcp_executable.empty() ||
+                !std::filesystem::path(argv[++index]).is_absolute()) {
+                std::cerr << kProgramName << ": expected a single absolute MCP executable path\n";
+                return 2;
+            }
+            config.mcp_executable = argv[index];
+            continue;
+        }
+        if (argument == "--mcp-config" && index + 1 < argc) {
+            namespace persistence = mirage::runtime::persistence;
+            const std::filesystem::path path = argv[++index];
+            if (config.mcp_deployment_json || path.filename().empty()) {
+                std::cerr << kProgramName << ": expected a single MCP deployment file\n";
+                return 2;
+            }
+            const persistence::LocalStateStore store(
+                path.has_parent_path() ? path.parent_path() : std::filesystem::path("."),
+                path.filename().string(), persistence::kMaxSettingsFileBytes);
+            auto file = store.load();
+            if (file.status != persistence::LoadStatus::Loaded) {
+                std::cerr << kProgramName << ": cannot load MCP deployment file\n";
+                return 1;
+            }
+            config.mcp_deployment_json = std::move(file.body);
             continue;
         }
         if (argument == "--config" && index + 1 < argc) {

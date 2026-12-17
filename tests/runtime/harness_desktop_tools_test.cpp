@@ -86,7 +86,7 @@ class Script final : public mira::IModelProvider {
     /// gateway supervisor nor the loop recovery path retries it and the
     /// pinned Continuous loop settles Failed with "model call failed: ...".
     std::size_t provider_error_after = 0;
-    std::string provider_error_message = "scripted unrecoverable provider failure";
+    bool stream_violation = false;
     mira::Result<mira::ModelResponse> infer(const mira::ModelRequest &request,
                                             const mira::OperationContext &,
                                             const mira::ProviderInferOptions &) override {
@@ -95,7 +95,10 @@ class Script final : public mira::IModelProvider {
             mira::Error error;
             error.code = mira::ErrorCode::Internal;
             error.retryable = false;
-            error.safe_message = provider_error_message;
+            if (stream_violation)
+                return mira::make_model_error(mira::ModelDomainCode::StreamLifecycleViolation,
+                                              "invalid Messages SSE lifecycle or budget");
+            error.safe_message = "scripted unrecoverable provider failure";
             return error;
         }
         mira::ModelResponse response;
@@ -326,11 +329,8 @@ class SseScript final : public mira::IModelProvider {
                                             const mira::ProviderInferOptions &options) override {
         stream_flags.push_back(options.stream);
         if (stream_flags.size() == 1) {
-            mira::Error error;
-            error.code = mira::ErrorCode::PlatformError;
-            error.domain = "mira.model";
-            error.safe_message = "provider stream broke: invalid Messages SSE lifecycle";
-            return error;
+            return mira::make_model_error(mira::ModelDomainCode::StreamLifecycleViolation,
+                                          "provider stream broke: invalid Messages SSE lifecycle");
         }
         mira::ModelResponse response;
         response.request_id = request.request_id;
@@ -635,8 +635,15 @@ void layer_scenario(const std::string &scenario) {
                 .get();
         MIRAGE_CHECK(second.ok && second.tool_calls == 9 && desktop->input_log.size() == 6);
         MIRAGE_CHECK(pet_acquired == 8 && pet_released == 8 && !pet_hidden);
-        MIRAGE_CHECK(script->requests[0].tools.front().tool_id !=
-                     script->requests[10].tools.front().tool_id);
+        // DEC-161: the catalog identity survives a new turn, observation scopes do not.
+        const auto wire = mirage::testing::fixture_tool_name("desktop.window.front");
+        const auto &first = script->requests.at(0).tools;
+        const auto &next = script->requests.at(10).tools;
+        const auto previous = std::ranges::find(first, wire, &mira::ExposedToolSpec::wire_name);
+        const auto current = std::ranges::find(next, wire, &mira::ExposedToolSpec::wire_name);
+        MIRAGE_CHECK(previous != first.end() && current != next.end() &&
+                     previous->tool_id == current->tool_id &&
+                     previous->spec_digest == current->spec_digest);
     }
     layer.shutdown();
     owner.shutdown(true);
@@ -872,7 +879,7 @@ void recoverable_argument_scenario(bool stream_error) {
             {"desktop.input.key", R"({"window_id":"w1","key":"shift"})"}};
         if (stream_error) {
             script->provider_error_after = 5;
-            script->provider_error_message = "invalid Messages SSE lifecycle or budget";
+            script->stream_violation = true;
         }
         return script;
     });
@@ -1231,6 +1238,7 @@ void dialog_sse_scenario(bool preview) {
     MIRAGE_CHECK(script && !script->stream_flags.empty());
     if (preview) {
         MIRAGE_CHECK(result.ok && result.reply_text == "recovered answer");
+        MIRAGE_CHECK(result.model_steps == 2 && result.tool_calls == 0);
         MIRAGE_CHECK(script->stream_flags.size() == 2);
         MIRAGE_CHECK(script->stream_flags[0] && !script->stream_flags[1]);
     } else {
@@ -2203,22 +2211,26 @@ void preflight_budget_scenario() {
 
 void registration_scenario() {
     auto desktop = environment();
-    mira::BuiltinToolRegistry empty;
-    integration::DesktopAtomToolset::register_harness_tools(empty, {}, true, {}, {});
+    auto empty_view = integration::DesktopAtomToolset::harness_view(
+        integration::DesktopAtomToolset::harness_catalog({}, {}, {}), true);
+    auto &empty = *empty_view;
     MIRAGE_CHECK(empty.size() == 0);
     integration::DesktopToolContext tools;
     tools.environment = desktop;
-    mira::BuiltinToolRegistry no_gate;
-    integration::DesktopAtomToolset::register_harness_tools(no_gate, tools, true, {}, {});
+    auto no_gate_view = integration::DesktopAtomToolset::harness_view(
+        integration::DesktopAtomToolset::harness_catalog(tools, {}, {}), true);
+    auto &no_gate = *no_gate_view;
     MIRAGE_CHECK(no_gate.size() == 4);
     tools.gate = [](const auto &, const auto &, const auto &) { return true; };
-    mira::BuiltinToolRegistry no_owner;
-    integration::DesktopAtomToolset::register_harness_tools(no_owner, tools, true, {}, {});
+    auto no_owner_view = integration::DesktopAtomToolset::harness_view(
+        integration::DesktopAtomToolset::harness_catalog(tools, {}, {}), true);
+    auto &no_owner = *no_owner_view;
     MIRAGE_CHECK(no_owner.size() == 4);
     tools.actions = std::make_shared<mirage::desktop::ActionCoordinator>();
     desktop->application_uri_supported = false;
-    mira::BuiltinToolRegistry unsupported_uri;
-    integration::DesktopAtomToolset::register_harness_tools(unsupported_uri, tools, true, {}, {});
+    auto unsupported_uri_view = integration::DesktopAtomToolset::harness_view(
+        integration::DesktopAtomToolset::harness_catalog(tools, {}, {}), true);
+    auto &unsupported_uri = *unsupported_uri_view;
     const auto exposed = unsupported_uri.exposed_tools();
     MIRAGE_CHECK(std::none_of(exposed.begin(), exposed.end(), [](const auto &tool) {
         return tool.wire_name == "desktop.application.open_uri";
@@ -2237,8 +2249,9 @@ void registration_scenario() {
     };
     tools.environment = std::make_shared<InputProviderOnly>(desktop);
     tools.gate = [](const auto &, const auto &, const auto &) { return true; };
-    mira::BuiltinToolRegistry partial;
-    integration::DesktopAtomToolset::register_harness_tools(partial, tools, true, {}, {});
+    auto partial_view = integration::DesktopAtomToolset::harness_view(
+        integration::DesktopAtomToolset::harness_catalog(tools, {}, {}), true);
+    auto &partial = *partial_view;
     MIRAGE_CHECK(partial.size() == 0);
 }
 

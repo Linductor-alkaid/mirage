@@ -17,6 +17,11 @@ struct RuntimeBridge::Impl {
     std::shared_ptr<ipc::SessionClient> client;
     std::shared_ptr<ipc::SessionClient> catalog_client;
     kairo::comm::MpscChannel<RuntimeMessage> inbox{{.capacity = 128, .name = "native-ui-events"}};
+    // DEC-161: a preview burst must not strand the composer waiting for an ACK.
+    static constexpr std::size_t call_limit = 16;
+    kairo::comm::MpscChannel<RuntimeMessage> admissions{
+        {.capacity = call_limit, .name = "native-ui-admissions"}};
+    static bool admission(const std::string &tag) { return tag == "send" || tag == "open_send"; }
     std::atomic_bool live{false}, gap{false}, active{false};
     std::atomic_bool animating{false};
     kairo::TimerHandle activity_timer;
@@ -27,9 +32,25 @@ struct RuntimeBridge::Impl {
     std::vector<std::future<void>> calls; // UI-only ownership, capacity 16
     bool stopping = false;
     void post(RuntimeMessage message) {
-        if (!inbox.try_send(std::move(message)))
+        auto &target = message.kind == RuntimeMessage::Kind::Response && admission(message.tag)
+                           ? admissions
+                           : inbox;
+        if (!target.try_send(std::move(message)))
             gap.store(true);
         wake(); // EUI documented atomic requestUiUpdate/platform wake boundary
+    }
+    void collect_calls() {
+        for (auto it = calls.begin(); it != calls.end();) {
+            if (it->wait_for(std::chrono::milliseconds{0}) == std::future_status::ready) {
+                try {
+                    it->get();
+                } catch (...) {
+                    post({RuntimeMessage::Kind::Lost, "IPC 任务执行失败或提交被拒绝", 0, {}, {}});
+                }
+                it = calls.erase(it);
+            } else
+                ++it;
+        }
     }
     // REUSE-15: the worker skeleton (cooperative wakeup, run episode) is
     // the shared apps/common base; only the per-app connect/report faces
@@ -96,8 +117,8 @@ RuntimeBridge::RuntimeBridge(std::function<void()> wake_ui, std::string endpoint
     });
     kairo::ExecutorConfig config;
     config.min_threads = config.max_threads = 2; // catalog has its own IPC session
-    config.queue_capacity = 16;
-    config.max_in_flight_tasks = 16;
+    config.queue_capacity = Impl::call_limit;
+    config.max_in_flight_tasks = Impl::call_limit;
     if (!p.executor.initialize(config)) {
         p.post({RuntimeMessage::Kind::Lost, "Executor 初始化失败", 0, {}, {}});
         return;
@@ -128,18 +149,11 @@ RuntimeBridge::RuntimeBridge(std::function<void()> wake_ui, std::string endpoint
 RuntimeBridge::~RuntimeBridge() { shutdown(); }
 bool RuntimeBridge::call(ipc::Request request, std::string tag, std::uint64_t local_id) {
     auto &p = *impl_;
-    for (auto it = p.calls.begin(); it != p.calls.end();) {
-        if (it->wait_for(std::chrono::milliseconds{0}) == std::future_status::ready) {
-            try {
-                it->get();
-            } catch (...) {
-                p.post({RuntimeMessage::Kind::Lost, "IPC 任务执行失败或提交被拒绝", 0, {}, {}});
-            }
-            it = p.calls.erase(it);
-        } else
-            ++it;
-    }
-    if (p.stopping || !p.live.load() || p.calls.size() >= 16)
+    p.collect_calls();
+    // The UI owns both admission and consumption. A completed call can leave
+    // calls only after enqueue, so counting both is conservative during handoff.
+    if (p.stopping || !p.live.load() || p.calls.size() >= Impl::call_limit ||
+        (Impl::admission(tag) && p.calls.size() + p.admissions.size_approx() >= Impl::call_limit))
         return false;
     const bool authorization =
         std::holds_alternative<ipc::SetDesktopAuthorizationRequest>(request) ||
@@ -150,8 +164,19 @@ bool RuntimeBridge::call(ipc::Request request, std::string tag, std::uint64_t lo
         const auto timeout = authorization ? std::chrono::milliseconds{40000}
                              : catalog     ? std::chrono::milliseconds{25000}
                                            : std::chrono::milliseconds{4000};
-        const auto response = (catalog ? p.catalog_client : p.client)->call(request, timeout).get();
-        p.post({RuntimeMessage::Kind::Response, tag, local_id, response, {}});
+        auto response = (catalog ? p.catalog_client : p.client)->call(request, timeout).get();
+        if (const auto *chat = std::get_if<ipc::SessionChatRequest>(&request);
+            chat && !response.ok && response.error.code == "chat_ack_timeout") {
+            // The main connection may still be waiting for its single wire response.
+            // Resolve only the receipt on the existing second connection, never resend.
+            const ipc::ChatReceiptRequest receipt{chat->session_id, chat->message_id};
+            auto lookup = p.catalog_client->call(receipt, timeout).get();
+            if (lookup.ok && std::holds_alternative<ipc::DialogTurnAccepted>(lookup.payload))
+                response = std::move(lookup);
+            else
+                response.error = {"chat_ack_unknown", "chat admission could not be confirmed"};
+        }
+        p.post({RuntimeMessage::Kind::Response, tag, local_id, std::move(response), {}});
     };
     if (catalog)
         p.calls.push_back(p.executor.submit_auto(std::move(action)));
@@ -162,7 +187,7 @@ bool RuntimeBridge::call(ipc::Request request, std::string tag, std::uint64_t lo
 bool RuntimeBridge::load_attachment(const std::string &path, std::uint64_t session_id,
                                     std::uint64_t generation) {
     auto &p = *impl_;
-    if (p.stopping || p.calls.size() >= 16)
+    if (p.stopping || p.calls.size() >= Impl::call_limit)
         return false;
     p.calls.push_back(p.executor.submit_auto([&p, path, session_id, generation] {
         RuntimeMessage message;
@@ -187,18 +212,8 @@ bool RuntimeBridge::receive(RuntimeMessage &out) {
                     {}});
         }
     }
-    for (auto it = p.calls.begin(); it != p.calls.end();) {
-        if (it->wait_for(std::chrono::milliseconds{0}) == std::future_status::ready) {
-            try {
-                it->get();
-            } catch (...) {
-                p.post({RuntimeMessage::Kind::Lost, "IPC 任务执行失败或提交被拒绝", 0, {}, {}});
-            }
-            it = p.calls.erase(it);
-        } else
-            ++it;
-    }
-    return p.inbox.try_receive(out);
+    p.collect_calls();
+    return p.admissions.try_receive(out) || p.inbox.try_receive(out);
 }
 bool RuntimeBridge::connected() const { return impl_->live.load(); }
 bool RuntimeBridge::take_gap() { return impl_->gap.exchange(false); }
@@ -249,6 +264,7 @@ void RuntimeBridge::shutdown() {
     p.calls.clear();
     p.serial.shutdown();
     p.executor.shutdown(true);
+    p.admissions.close();
     p.inbox.close();
 }
 } // namespace mirage::native_ui

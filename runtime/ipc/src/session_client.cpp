@@ -186,7 +186,11 @@ std::future<Response> SessionClient::call(const Request &body, std::chrono::mill
         // response is dropped instead of killing the session as an
         // unexpected id.
         abandoned_.insert(id);
-        timed_out.error = {"unavailable", last_timeout_reason_};
+        // DEC-161: only this local deadline makes admission uncertain. A service
+        // refusal (including unavailable) must never be treated as a lost ACK.
+        timed_out.error = {std::holds_alternative<SessionChatRequest>(body) ? "chat_ack_timeout"
+                                                                            : "unavailable",
+                           last_timeout_reason_};
         expired.promise.set_value(std::move(timed_out));
         // Do NOT set dead_ = true here (DEC-094 Phase 1)
     }

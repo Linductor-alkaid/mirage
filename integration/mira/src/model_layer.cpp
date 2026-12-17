@@ -1,12 +1,14 @@
+#include <iostream>
 #include <mirage/integration/basic_agent_toolset.hpp>
 #include <mirage/integration/desktop_atom_toolset.hpp>
 #include <mirage/integration/model_layer.hpp>
+#include <mirage/integration/workflow_learning_store.hpp>
 #include <mirage/integration/workflow_recovery_model.hpp>
 
 #include <mira/adapters/net/socket_transport.hpp>
-#include <mira/conversation_loop.hpp>
 #include <mira/environment.hpp>
 #include <mira/event_store.hpp>
+#include <mira/managed_conversation.hpp>
 #include <mira/model_gateway.hpp>
 #include <mira/model_profile.hpp>
 #include <mira/model_provider.hpp>
@@ -23,7 +25,6 @@
 #include "desktop_image_supply.hpp"
 #include "desktop_ocr_tool.hpp"
 #include "dialog_event_trace.hpp"
-#include "dialog_history.hpp"
 #include "ime_pinyin_planner.hpp"
 #include "model_layer_env.hpp"
 #include "pet_exclusion.hpp"
@@ -481,6 +482,10 @@ void capture_context_usage(DialogCompletion &completion, const mira::ModelRespon
 }
 
 bool ModelLayerConfig::valid(std::string &error) const {
+    if (deployment_tools && (!deployment_tools->catalog || !deployment_tools->authorize)) {
+        error = "invalid deployment tools";
+        return false;
+    }
     if (context_window_tokens != 0 &&
         (context_window_tokens < 2048 || context_window_tokens > 2000000)) {
         error = "context window must be 0 (unknown) or between 2048 and 2000000 tokens";
@@ -809,12 +814,25 @@ void ModelLayer::shutdown() {
     impl_->running = false;
 }
 
+std::shared_ptr<mira::IModelProvider> ModelLayer::follow_up_provider() const {
+    if (!impl_ || !impl_->transport || !impl_->running)
+        return {};
+    auto provider =
+        std::make_shared<mira::OpenAiCompatibleProvider>(impl_->profile, impl_->transport, nullptr);
+    auto observed = std::make_shared<detail::ObservedProvider>(std::move(provider));
+    if (impl_->config.context_window_tokens)
+        observed->context_window = impl_->config.context_window_tokens;
+    observed->usage_observer = impl_->config.usage_observer;
+    return observed;
+}
+
 DialogCompletion ModelLayer::complete_turn(
     DesktopAccess access, const std::string &user_text, const mira::OperationContext &context,
     const std::string &reasoning, DialogPreviewSink preview, DialogProcessSink process,
     const mirage::desktop::CancelToken &cancel, DialogModelActivitySink activity,
     DialogThinkingPreviewSink thinking_preview, const std::string &product_session_id,
-    std::span<const DialogHistoryTurn> settled_history) {
+    std::span<const DialogHistoryTurn> settled_history, const WorkflowLearningStore *learning,
+    const mira::ManagedFollowUpBinding *follow_up) {
     DialogCompletion completion;
     if (!impl_ || (!reasoning.empty() && !accepts_reasoning(impl_->config, reasoning))) {
         completion.failed = true;
@@ -834,11 +852,13 @@ DialogCompletion ModelLayer::complete_turn(
     if (trace_session.is_nil())
         trace_session = mira::SessionId::generate();
     if (turn_context.session.is_nil())
-        turn_context.session = trace_session;
-    auto recalled =
-        detail::select_dialog_history(trace_session, settled_history, user_text,
-                                      impl_->profile->capabilities.limits.max_context_tokens);
-    detail::DialogEventTraceScope trace(*impl_->gateway, impl_->trace_runtime, trace_session);
+        turn_context.session = mira::SessionId::generate();
+    // The journal already owns the stable task id. Trace sequence numbers restart each turn.
+    const auto stream = learning && !product_session_id.empty()
+                            ? mira::SessionId{turn_context.task.value}
+                            : trace_session;
+    detail::DialogEventTraceScope trace(*impl_->gateway, impl_->trace_runtime, stream, turn_context,
+                                        user_text);
     detail::ConversationCapture capture(std::move(process));
     detail::CaptureScope capture_scope(*impl_->observed, capture, std::move(activity));
     const bool desktop_allowed = access != DesktopAccess::Denied;
@@ -858,11 +878,17 @@ DialogCompletion ModelLayer::complete_turn(
     // model-input supplier (single-threaded within this turn).
     detail::ControlledInputTools controlled_input(impl_->executor, turn_desktop, turn_context,
                                                   cancel, impl_->controlled_input_worker);
-    const std::string session_key = turn_context.session.to_string();
+    // Product history keys can be opaque. Keep tool state independent of the
+    // shared execution session and keep raw keys out of retention paths.
+    const auto history_id = product_session_id.empty()
+                                ? std::nullopt
+                                : std::optional{mira::digest_string(product_session_id)};
+    const auto session_key = history_id ? history_id->to_string() : trace_session.to_string();
+    impl_->observed->history_key = session_key;
     const auto screen_capability = turn_desktop.environment
                                        ? turn_desktop.environment->screen_capability()
                                        : mirage::desktop::ScreenCapability::Unavailable;
-    bool tools_attempted = false, desktop_task_used = false;
+    bool desktop_task_used = false;
     std::unique_ptr<detail::DesktopImageTurn> image_turn;
     auto finish = [&] {
         const auto input_error = controlled_input.finish();
@@ -879,8 +905,14 @@ DialogCompletion ModelLayer::complete_turn(
         verification.project(capture.parts);
         completion.timings = capture.timings;
         completion.parts = std::move(capture.parts);
-        completion.event_trace = trace.trace->snapshot();
+        completion.event_trace = trace.trace->snapshot(trace_session);
         completion.settlement_event_id = trace.trace->settlement_event_id();
+        if (const auto input = trace.trace->verified_input_id(); learning && !input.empty()) {
+            if (auto binding =
+                    learning->speaker_binding(product_session_id, turn_context.task.to_string(),
+                                              input, completion.settlement_event_id, user_text))
+                completion.speaker_source = conversation::SpeakerSource{input, *binding};
+        }
         if (completion.ok && !completion.cancelled)
             completion.application_experience = verification.verified_application_step();
         // DEC-085: the classified tool failures ride the completion for the
@@ -891,19 +923,17 @@ DialogCompletion ModelLayer::complete_turn(
             conversation::retain_terminal_reply(completion.parts, completion.reply_text);
         return completion;
     };
-    auto registry = std::make_shared<mira::BuiltinToolRegistry>();
     const DesktopAtomToolset::Decorator decorate = [&capture, &verification, &controlled_input,
                                                     &tracker = impl_->failure_tracker, session_key,
-                                                    screen_capability, &tools_attempted,
-                                                    &image_turn, &desktop_task_used,
+                                                    screen_capability, &image_turn,
+                                                    &desktop_task_used,
                                                     &desktop_context = turn_desktop,
                                                     cancel](const std::string &name,
                                                             mira::BuiltinToolHandler handler) {
         return [name, handler = std::move(handler), &capture, &verification, &controlled_input,
-                &tracker, session_key, screen_capability, &tools_attempted, &image_turn,
-                &desktop_task_used, &desktop_context,
+                &tracker, session_key, screen_capability, &image_turn, &desktop_task_used,
+                &desktop_context,
                 cancel](const auto &arguments, const auto &ctx) -> mira::Result<mira::JsonValue> {
-            tools_attempted = true;
             const bool release = name == "desktop.input_session.release" ||
                                  name == "desktop.window_switch.release" ||
                                  name == "desktop.input_session.observe" ||
@@ -981,24 +1011,10 @@ DialogCompletion ModelLayer::complete_turn(
             return result;
         };
     };
-    if (desktop_allowed) {
-        DesktopAtomToolset::register_harness_tools(*registry, turn_desktop, tools_allowed, cancel,
-                                                   decorate);
-        detail::register_ocr_tool(*registry, turn_desktop, cancel, decorate);
-        if (tools_allowed)
-            controlled_input.register_tools(*registry, decorate);
-        // M10-07 (DEC-095): the four basic tools ride the same capture /
-        // verification decorator; enablement is the service's decision
-        // (desktop.basic_tools), and registration is capability-honest.
-        // `tools_allowed` carries the turn's session access mode (DEC-080):
-        // read rides every agent-capable mode, write/edit/exec need full access.
-        if (turn_desktop.basic_tools.enabled) {
-            register_basic_agent_tools(*registry, turn_desktop, impl_->basic_state(session_key),
-                                       turn_desktop.basic_tools, cancel, decorate, tools_allowed);
-        }
-        if (tools_allowed)
-            verification.register_tool(*registry, decorate);
-    }
+    mira::HostToolModule basic;
+    if (desktop_allowed && turn_desktop.basic_tools.enabled)
+        basic = basic_agent_tool_module(turn_desktop, impl_->basic_state(session_key), cancel,
+                                        decorate, history_id);
     const bool native_ocr = turn_desktop.ocr_image && turn_desktop.environment &&
                             turn_desktop.environment->screen() &&
                             turn_desktop.environment->screen()->desktop_observation_only();
@@ -1018,11 +1034,41 @@ DialogCompletion ModelLayer::complete_turn(
         image_turn->set_budget_remaining([&observed = impl_->observed, session_key] {
             return observed ? observed->anchored_remaining(session_key) : std::nullopt;
         });
-        image_turn->register_tool(*registry, decorate, tools_allowed);
         verification.set_shared_observation(
             [&image_turn](const auto &kind, const auto &text, const auto &ctx) {
                 return image_turn->observe_shared(kind, text, ctx);
             });
+    }
+    const auto supply_turn = [&](DesktopToolSink sink) {
+        if (!desktop_allowed)
+            return;
+        detail::register_ocr_tool(sink, turn_desktop, cancel, decorate);
+        controlled_input.register_tools(sink, decorate);
+        verification.register_tool(sink, decorate);
+        if (image_turn)
+            image_turn->register_tool(sink, decorate, tools_allowed);
+        if (tools_allowed && image_turn)
+            image_turn->register_ime_tool(
+                sink,
+                detail::make_ime_planner(*impl_->gateway, impl_->profile->id,
+                                         impl_->profile->capabilities.limits.max_output_tokens),
+                decorate);
+    };
+    auto catalog = DesktopAtomToolset::harness_catalog(turn_desktop, cancel, decorate,
+                                                       std::move(basic), supply_turn);
+    std::shared_ptr<mira::BuiltinToolRegistry> registry;
+    const auto external =
+        desktop_allowed && !product_session_id.empty() ? impl_->config.deployment_tools : nullptr;
+    try {
+        registry = DesktopAtomToolset::harness_view(
+            catalog, tools_allowed, external ? external->catalog : nullptr,
+            [external, product_session_id](auto module, const auto &tool, const auto *args) {
+                return external && external->authorize(product_session_id, module, tool, args);
+            });
+    } catch (const std::exception &) {
+        completion.failed = true;
+        completion.error = "tool catalog projection failed";
+        return finish();
     }
     std::uint64_t active_offer = 0, next_offer = 0;
     impl_->observed->consumed = [&](const auto &request, const auto &ctx) {
@@ -1077,12 +1123,6 @@ DialogCompletion ModelLayer::complete_turn(
             return finish();
         }
     }
-    if (tools_allowed && image_turn)
-        image_turn->register_ime_tool(
-            *registry,
-            detail::make_ime_planner(*impl_->gateway, impl_->profile->id,
-                                     impl_->profile->capabilities.limits.max_output_tokens),
-            decorate);
     mira::ConversationLoopConfig config;
     // M9-03 (DEC-090, MIRA-20261015-002): normal desktop tasks no longer
     // stop at an accumulated model-step or tool-call count. Continuous mode
@@ -1549,14 +1589,11 @@ DialogCompletion ModelLayer::complete_turn(
                 "prefer "
                 "desktop.accessibility.semantic_snapshot with max_depth and subtree=@eN drill-down "
                 "over screenshots.\n";
-        // DEC-081: current registry facts outrank examples and prior tool history.
-        spec.goal += "\nAvailable tools for THIS turn (closed set):";
         bool shared_click_available = false;
         bool keyboard_available = false;
         bool ime_fill_available = false;
         bool typing_available = false;
         for (const auto &tool : registry->exposed_tools()) {
-            spec.goal += " " + detail::model_tool_name(tool.wire_name);
             shared_click_available |= tool.wire_name == "desktop.session.click";
             ime_fill_available |= tool.wire_name == "desktop.input.fill";
             typing_available |= tool.wire_name == "desktop.session.type_text" ||
@@ -1564,7 +1601,6 @@ DialogCompletion ModelLayer::complete_turn(
             keyboard_available |=
                 tool.wire_name == "desktop.input.key" || tool.wire_name == "desktop.session.key";
         }
-        spec.goal += ". Never call a name absent from this list, even if earlier turns used it.\n";
         if (typing_available)
             spec.goal +=
                 "Text entry tasks should first use the currently exposed typing route. Prefer one "
@@ -1669,71 +1705,75 @@ DialogCompletion ModelLayer::complete_turn(
             "this task cannot send another message: Enter is refused and its send button is Stop. "
             "Never click Stop as if it were Send. Use a separate idle conversation only when "
             "that matches the user's requested target; otherwise explain this limitation.\n";
-        detail::alias_host_tool_names(spec.goal, registry->exposed_tools());
     } else {
         spec.goal = "Respond to the user. Desktop access is disabled.\n";
     }
-    spec.goal += "Current user request:\n";
-    // New-pin admission counts the whole pinned input — this turn's goal
-    // text is its dominant fixed member — plus the full exposed toolset
-    // inside `window − reserved output − pinned margin`. With a declared
-    // window the per-call bound therefore leaves the measured prefix, a
-    // replay allowance until the compaction watermark, the compaction-band
-    // budget floor, and the toolset free; the compaction request below
-    // reserves the same toolset allowance for watermark-shaped history.
-    // Undeclared windows lean on the pinned 128000 default, which funds
-    // baseline, prefix and toolset together.
-    std::uint64_t tool_allowance = 0;
-    if (impl_->config.context_window_tokens != 0) {
-        // The funded input budget must hold the measured prefix, the
-        // post-compaction replay pinned near the 0.45 checkpoint band of the
-        // transformer's own budget (which itself funds the toolset), supply
-        // evidence and assembly overheads, and the full exposed toolset —
-        // worst shape: budget ≥ ~1.82 × (prefix + supply) + ~2.64 × toolset.
-        const auto prefix_tokens = (spec.goal.size() + 3) / 4 + 24;
-        for (const auto &tool : registry->exposed_tools()) {
-            if (const auto estimate =
-                    impl_->admission_counter->estimate_tool(tool, impl_->profile->id))
-                tool_allowance += estimate.value().upper_bound;
-        }
-        const auto required_budget = std::max<std::uint64_t>(
-            kAdmissionBudgetFloorTokens,
-            ((prefix_tokens + kAdmissionSupplyOverheadTokens) * 1820 + 999) / 1000 +
-                (tool_allowance * 2640 + 999) / 1000);
-        const auto window = impl_->config.context_window_tokens;
-        const auto required = kAdmissionMarginTokens + kAdmissionSlackTokens + required_budget;
-        const auto funded = window > required ? window - required : 0;
-        config.max_output_tokens_per_turn =
-            std::min(config.max_output_tokens_per_turn,
-                     std::max<std::uint64_t>(funded, kMinAdmissibleOutputTokens));
+    config.inference.stream = static_cast<bool>(preview) || static_cast<bool>(thinking_preview);
+    if (preview)
+        config.inference.preview_sink = [&preview](const auto &id, const auto &value) {
+            preview(id.to_string(), value.text, value.truncated);
+        };
+    if (thinking_preview)
+        config.inference.thinking_preview_sink = [&thinking_preview](const auto &id,
+                                                                     const auto &value) {
+            thinking_preview(id.to_string(), value.text, value.truncated);
+        };
+    mira::ManagedTurnExecution turn{
+        spec, config, trace.trace, trace.runtime, trace.session, std::move(registry), supply_input};
+    if (follow_up)
+        turn.follow_up.emplace(*follow_up);
+    // DEC-088 capability 1: the persistent desktop source owns the
+    // cross-dialog-turn reuse count; the pinned loop renders the note from
+    // the third consecutive identical capture.
+    if (impl_->config.supply_input_reuse_identity) {
+        turn.identity = [&image_turn](const mira::AgentLoopSpec &identity_spec) {
+            return image_turn ? image_turn->input_reuse_identity(identity_spec)
+                              : std::optional<mira::InputReuseMeta>{};
+        };
     }
-    const bool stream_requested = static_cast<bool>(preview) || static_cast<bool>(thinking_preview);
-    auto invoke_loop = [&](const bool stream) -> mira::Result<mira::ConversationLoopResult> {
-        mira::ConversationLoopConfig loop_config = config;
-        loop_config.inference.stream = stream;
-        if (stream && preview)
-            loop_config.inference.preview_sink = [&preview](const auto &id, const auto &value) {
-                preview(id.to_string(), value.text, value.truncated);
-            };
-        if (stream && thinking_preview)
-            loop_config.inference.thinking_preview_sink = [&thinking_preview](const auto &id,
-                                                                              const auto &value) {
-                thinking_preview(id.to_string(), value.text, value.truncated);
-            };
-        mira::ConversationLoop loop(*impl_->gateway, loop_config);
-        if (auto queued = loop.enqueue_user_message(user_text); !queued)
-            return queued.error();
-        loop.set_event_store(trace.trace, trace.runtime, trace.session);
-        loop.set_tool_registry(registry);
-        loop.set_model_input_supplier(supply_input);
-        // DEC-088 capability 1: the persistent desktop source owns the
-        // cross-dialog-turn reuse count; the pinned loop renders the note from
-        // the third consecutive identical capture.
-        if (impl_->config.supply_input_reuse_identity) {
-            loop.set_model_input_identity([&image_turn](const mira::AgentLoopSpec &identity_spec) {
-                return image_turn ? image_turn->input_reuse_identity(identity_spec)
-                                  : std::optional<mira::InputReuseMeta>{};
-            });
+    turn.prepare_presentation = [&](mira::ManagedTurnPresentation view) -> mira::Result<void> {
+        // DEC-081 / DEC-161: Mira has now added the authenticated per-turn tools.
+        detail::alias_host_tool_names(view.goal, view.tools);
+        if (!view.tools.empty()) {
+            view.goal += "\nAvailable tools for THIS turn (closed set):";
+            for (const auto &tool : view.tools)
+                view.goal += " " + detail::model_tool_name(tool.wire_name);
+            view.goal += ". Never call a name absent from the current request's tool schemas. "
+                         "When discovery controls are exposed, use them to load tools first.\n";
+        }
+        view.goal += "Current user request:\n";
+        // New-pin admission counts the whole pinned input — this turn's goal
+        // text is its dominant fixed member — plus the full exposed toolset
+        // inside `window − reserved output − pinned margin`. With a declared
+        // window the per-call bound therefore leaves the measured prefix, a
+        // replay allowance until the compaction watermark, the compaction-band
+        // budget floor, and the toolset free; the compaction request below
+        // reserves the same toolset allowance for watermark-shaped history.
+        // Undeclared windows lean on the pinned 128000 default, which funds
+        // baseline, prefix and toolset together.
+        std::uint64_t tool_allowance = 0;
+        if (impl_->config.context_window_tokens != 0) {
+            // The funded input budget must hold the measured prefix, the
+            // post-compaction replay pinned near the 0.45 checkpoint band of the
+            // transformer's own budget (which itself funds the toolset), supply
+            // evidence and assembly overheads, and the full exposed toolset —
+            // worst shape: budget ≥ ~1.82 × (prefix + supply) + ~2.64 × toolset.
+            const auto prefix_tokens = (view.goal.size() + 3) / 4 + 24;
+            for (const auto &tool : view.tools) {
+                if (const auto estimate =
+                        impl_->admission_counter->estimate_tool(tool, impl_->profile->id))
+                    tool_allowance += estimate.value().upper_bound;
+            }
+            const auto required_budget = std::max<std::uint64_t>(
+                kAdmissionBudgetFloorTokens,
+                ((prefix_tokens + kAdmissionSupplyOverheadTokens) * 1820 + 999) / 1000 +
+                    (tool_allowance * 2640 + 999) / 1000);
+            const auto window = impl_->config.context_window_tokens;
+            const auto required = kAdmissionMarginTokens + kAdmissionSlackTokens + required_budget;
+            const auto funded = window > required ? window - required : 0;
+            view.max_output_tokens =
+                std::min(view.max_output_tokens,
+                         std::max<std::uint64_t>(funded, kMinAdmissibleOutputTokens));
         }
         // M9-03: Continuous mode commits the transformed replay, so the host
         // owns a bounded retained history and the loop's max_history_items /
@@ -1750,54 +1790,93 @@ DialogCompletion ModelLayer::complete_turn(
             auto counter = std::make_shared<mira::ConservativeTokenCounter>();
             auto manager = std::make_shared<mira::StandardContextManager>(std::move(counter));
             detail::DesktopContextBuilder builder(
-                std::move(manager), {impl_->config.context_window_tokens,
-                                     config.max_output_tokens_per_turn + tool_allowance});
+                std::move(manager),
+                {impl_->config.context_window_tokens, view.max_output_tokens + tool_allowance});
             const detail::DesktopContextBuilder::RequestKeys keys{
                 spec.task_id, spec.session_id, spec.task_epoch, impl_->profile->id};
-            loop.set_history_transformer(
+            view.history =
                 [builder = std::move(builder), keys, bytes = config.max_history_bytes](
                     const auto &history) -> mira::Result<std::vector<mira::ModelInputItem>> {
-                    auto replay = builder.transform(history, keys);
-                    if (!replay) {
-                        return replay;
-                    }
-                    return detail::retain_recent_groups(replay.value(), kRetainedHistoryItems,
-                                                        bytes);
-                });
+                auto replay = builder.transform(history, keys);
+                if (!replay) {
+                    return replay;
+                }
+                return detail::retain_recent_groups(replay.value(), kRetainedHistoryItems, bytes);
+            };
         } else {
-            loop.set_history_transformer([bytes = config.max_history_bytes](const auto &history) {
+            view.history = [bytes = config.max_history_bytes](const auto &history) {
                 return mira::Result<std::vector<mira::ModelInputItem>>(
                     detail::retain_recent_groups(history, kRetainedHistoryItems, bytes));
-            });
+            };
         }
-        try {
-            return loop.run(spec, turn_context);
-        } catch (...) {
-            mira::Error error;
-            error.code = mira::ErrorCode::PlatformError;
-            error.domain = "mirage.harness";
-            error.safe_message = "harness execution failed";
-            return error;
-        }
+        return {};
     };
-    detail::DialogRecallScope recall(*impl_->gateway, spec.task_id, std::move(recalled));
-    auto result = invoke_loop(stream_requested);
-    // DEC-085: a stream-lifecycle protocol violation failed the model call
-    // itself. The pinned loop surfaces model-call failures as a Failed
-    // outcome value (safe_summary carries the reason), not as an Error
-    // return — so both shapes must be checked. When it happened before any
-    // tool executed (no dispatched side effects), retry the turn once with
-    // streaming disabled: the pinned parser state is per-request, so a clean
-    // non-streaming call is the bounded recovery path instead of surfacing
-    // the raw violation.
-    const bool stream_violation_failure =
-        !result ? result.error().safe_message.find("invalid Messages SSE lifecycle") !=
-                      std::string::npos
-                : result.value().outcome == mira::ConversationOutcome::Failed &&
-                      result.value().safe_summary.find("invalid Messages SSE lifecycle") !=
-                          std::string::npos;
-    if (stream_requested && !tools_attempted && stream_violation_failure)
-        result = invoke_loop(false);
+    std::vector<mira::SettledConversationTurn> journal;
+    journal.reserve(settled_history.size());
+    for (const auto &entry : settled_history) {
+        const auto event = mira::EventId::parse(entry.settlement_event_id);
+        constexpr auto max_ms = std::chrono::duration_cast<std::chrono::milliseconds>(
+                                    mira::WallTimePoint::max().time_since_epoch())
+                                    .count();
+        if ((!entry.settlement_event_id.empty() && (!event || event->is_nil())) ||
+            entry.recorded_at_ms < 0 || entry.recorded_at_ms > max_ms) {
+            completion.failed = true;
+            completion.error = "invalid recorded conversation source";
+            return finish();
+        }
+        journal.push_back({entry.sequence, entry.user_text, entry.reply_text,
+                           mira::WallTimePoint{std::chrono::milliseconds{entry.recorded_at_ms}},
+                           event.value_or(mira::EventId{})});
+    }
+    turn.settled_history = journal;
+    if (learning && !product_session_id.empty()) {
+        turn.tool_experience =
+            [&](mira::EventId source) -> std::optional<mira::ConversationToolExperience> {
+            const auto match = std::ranges::find(settled_history, source.to_string(),
+                                                 &DialogHistoryTurn::settlement_event_id);
+            if (match == settled_history.end() || match->turn_id.empty())
+                return std::nullopt;
+            if (const auto &speaker = match->speaker_source;
+                speaker && learning->speaker_binding(
+                               product_session_id, match->turn_id, speaker->input_event_id,
+                               match->settlement_event_id, match->user_text) != speaker->binding)
+                return std::nullopt;
+            std::string error;
+            auto evidence =
+                learning->tool_experience(product_session_id, match->turn_id,
+                                          match->settlement_event_id, match->user_text, error);
+            if (!error.empty())
+                std::cerr << "mirage-service: tool experience unavailable: " << error << '\n';
+            return evidence;
+        };
+    }
+    // The serialized turn owns both the recall service and the gateway sink.
+    std::unique_ptr<mira::MemoryAgentService> memory;
+    if (learning) {
+        auto recalled = learning->recall_preferences(impl_->executor, turn, turn_context);
+        if (!recalled) {
+            completion.cancelled = cancel.cancelled() || turn_context.cancelled();
+            completion.failed = !completion.cancelled;
+            completion.error = "local preference recall failed";
+            return finish();
+        }
+        memory = std::move(recalled.value());
+        turn.memory = memory.get();
+        if (memory) {
+            if (!product_session_id.empty())
+                learning->bind_social(turn);
+            turn.record_memory_use = [&](const auto &use) {
+                return learning->record_preference_use(use, turn_context);
+            };
+            turn.diagnostic_sink = [](std::string value) {
+                if (value.find("failed") != std::string::npos ||
+                    value.find("buffer is full") != std::string::npos)
+                    std::cerr << "mirage-service: conversation memory settlement unavailable\n";
+            };
+        }
+    }
+    auto result = mira::ManagedConversation::execute_turn(*impl_->gateway, std::move(turn),
+                                                          user_text, turn_context);
     auto annotate = [&](std::string &message) {
         if (!desktop_allowed)
             return;

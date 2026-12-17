@@ -98,6 +98,24 @@ class ConversationCapture {
         conversation::bound_parts(parts);
     }
     void response(const mira::ModelRequest &request, const mira::ModelResponse &response) {
+        // Mira-owned tools bypass host handlers. Use canonical results from the
+        // next request only for still-pending rows. Never echo recalled data.
+        for (const auto &item : request.input)
+            for (const auto &content : item.content) {
+                const auto *result = std::get_if<mira::ToolResultPart>(&content);
+                if (!result)
+                    continue;
+                const auto entry = calls_.find(result->provider_call_id.value);
+                if (entry == calls_.end() || entry->second.second != result->tool_id)
+                    continue;
+                const auto row =
+                    std::ranges::find(parts, entry->second.first, &conversation::Part::id);
+                if (row != parts.end() && row->status == "pending") {
+                    row->status = result->failed ? "failed" : "complete";
+                    row->output = result->failed ? "工具调用失败" : "工具调用完成";
+                }
+            }
+        calls_.clear();
         const auto prefix = request.request_id.to_string() + ".";
         // A retried request replaces its display attempt, retaining stable row identities.
         std::erase_if(parts, [&](const auto &part) { return part.id.starts_with(prefix); });
@@ -124,6 +142,7 @@ class ConversationCapture {
                 part.kind = "tool";
                 part.status = "pending";
                 part.name = call->provider_name;
+                calls_.emplace(call->provider_call_id.value, std::pair{id, call->tool_id});
                 if ((call->provider_name == "desktop.input.type_text" ||
                      call->provider_name == "desktop.session.type_text")) {
                     // Typed payloads remain in the canonical model exchange;
@@ -248,6 +267,7 @@ class ConversationCapture {
     }
 
   private:
+    std::map<std::string, std::pair<std::string, mira::ToolId>> calls_;
     DialogProcessSink sink_;
 };
 
@@ -261,6 +281,7 @@ class ObservedProvider final : public mira::IModelProvider {
     std::function<void(const mira::ModelRequest &, const mira::OperationContext &)> consumed;
     ConversationCapture *capture = nullptr; // scoped to the serialized caller task
     DialogModelActivitySink activity;
+    std::string history_key; // bounded to the serialized CaptureScope
     // Diagnostics sink for provider-reported usage (counts only, no
     // content); invoked from record_usage_anchor's quality gate.
     std::function<void(const mira::ModelUsage &)> usage_observer;
@@ -376,7 +397,8 @@ class ObservedProvider final : public mira::IModelProvider {
         std::uint64_t used = estimate;
         {
             std::lock_guard<std::mutex> guard(anchor_mutex_);
-            if (const auto anchor = anchors_.find(context.session.to_string());
+            if (const auto anchor = anchors_.find(
+                    (history_key.empty() ? context.session.to_string() : history_key));
                 anchor != anchors_.end()) {
                 const auto growth = estimate > anchor->second.local_estimate
                                         ? estimate - anchor->second.local_estimate
@@ -405,7 +427,7 @@ class ObservedProvider final : public mira::IModelProvider {
         if (anchors_.size() >= 512)
             anchors_.clear();
         anchors_.insert_or_assign(
-            context.session.to_string(),
+            (history_key.empty() ? context.session.to_string() : history_key),
             UsageAnchor{*usage.input_tokens, mira::estimate_input_tokens(request)});
         if (usage_observer)
             usage_observer(usage);
@@ -430,6 +452,7 @@ struct CaptureScope {
         provider.request_guard = {};
         provider.consumed = {};
         provider.capture = nullptr;
+        provider.history_key.clear();
         provider.activity = {};
     }
 };

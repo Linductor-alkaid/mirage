@@ -88,7 +88,7 @@
 
 | 编号 | 主题 | 类型/分级 | 状态 | 本轮证据 | 上游 |
 | --- | --- | --- | --- | --- | --- |
-| MIRA-20261119-002 | 会话词法检索不识别中文词项 | P2：多语言召回缺口 | Open | 现用 pin 的词法腿只识别 ASCII；Mirage 在会话适配层补充有界中文词项 | 本地登记，待上游提供等价分词 |
+| MIRA-20261119-002 | 会话词法检索不识别中文词项 | P2：多语言召回缺口 | Resolved | `6b21d7a` 由 Mira 检索中文历史，已删除宿主投影 | [M15-29k7](../plans/m15-supervised-rpa-experience.md) |
 | MIRA-20261119-001 | 会话召回的原生角色前置与工作槽回收 | P2：记忆产品接线缺口 | Open（部分消费） | 原生角色前置已在 Linux 对话与桌面 Agent 验收；常驻 MemoryAgentService owner 待接入 | [Mira PR #132](https://github.com/Linductor-alkaid/mira/pull/132)；[M15-26](../plans/m15-supervised-rpa-experience.md) |
 | MIRA-20261112-002 | Workflow 恢复的 provider/future 异常结算与关停 | P2：恢复异常生命周期缺口 | Resolved（Linux 消费） | 移除临时 provider 包装；pin a70f10a 的异常结算、诊断和关停通过 Host/IPC 回归 | [Mira PR #132](https://github.com/Linductor-alkaid/mira/pull/132)；[M15-26](../plans/m15-supervised-rpa-experience.md) |
 | MIRA-20261112-003 | 异步恢复 wait 返回旧缓存，无法可靠关联新尝试 | P2：多轮恢复接线缺口 | Resolved（Linux 消费） | 使用上游 attempt_id 关联接纳、超时再试和预算耗尽，旧 IPC 编码保持兼容 | [Mira PR #132](https://github.com/Linductor-alkaid/mira/pull/132)；[M15-26](../plans/m15-supervised-rpa-experience.md) |
@@ -1276,7 +1276,7 @@ Mirage 维护者在 PR 合并与 pin 同步后，按以下边界验收产品消�
 | 消费点 | 复用与验收 |
 | --- | --- |
 | [ModelLayer](../../integration/mira/src/model_layer.cpp) | 原生角色历史替换同一历史的文本前置；保持桌面工具群组、缓存和会话隔离。Runtime Service 获得长期记忆 owner 后用已排空工作释放替代累积绑定。 |
-| [恢复模型适配](../../integration/mira/src/workflow_recovery_model.cpp)和[恢复控制](../../runtime/service/src/workflow_recovery_control.cpp) | 按 attempt handle 结算；复验 provider 异常、连续恢复和关停后收掉多轮回执限制及重合异常防护。产品仍裁决恢复权限和触发条件。 |
+| [恢复模型适配](../../integration/mira/src/model_layer.cpp)和[恢复控制](../../runtime/service/src/workflow_recovery_control.cpp) | 按 attempt handle 结算；复验 provider 异常、连续恢复和关停后收掉多轮回执限制及重合异常防护。产品仍裁决恢复权限和触发条件。 |
 | [桌面 PNG](../../integration/mira/src/desktop_png.cpp) | 核对 Linux/Windows 构建与打包依赖和三方言供图后，用共享编码器替换 DEFLATE/PNG 实现。产品保留帧选择、裁剪、脱敏与工件写入。 |
 | [普通任务经验](../../integration/mira/src/agent_task_experience.cpp) | 有获准实参和真实验证事件的会话接 Mira 轨迹入口与编译器。缺证据的历史继续报不可提取，产品保留审阅。 |
 | [视觉记忆写入](../../integration/mira/src/visual_memory_write.cpp) | 接入独占目录和事件日志的字节准入，复验重开时提交状态。跨存储引用保护、回收及完整归档继续由 M31 跟踪。 |
@@ -1288,7 +1288,7 @@ QoS 标注与 AdaptiveScheduler 按既有采用条件跟踪。混合检索和 em
 
 ## MIRA-20261119-002：会话词法检索不识别中文词项
 
-- 状态 Open，本地登记。负责人 Mira/Mirage 维护者。关联 M15-25 和 DEC-157。
+- 状态 Resolved。负责人 Mira/Mirage 维护者。关联 M15-25、M15-29k7 和 DEC-157。
 - 已核对 pin `39db9bc` 的 `mira/context_retrieval.hpp`、Context API、M17 检索测试与
   `InMemoryContextIndex::retrieve`。其词法腿仅识别 ASCII 字母、数字与下划线。
   SQLite `unicode61` 属于另一套持久记录后端，连续中文也不会被切成可匹配的相邻词项。
@@ -1297,7 +1297,9 @@ QoS 标注与 AdaptiveScheduler 按既有采用条件跟踪。混合检索和 em
 - 期望：Mira 公共检索实现对 UTF-8 的中文连续文本提供可重现、有预算的词法匹配；
   核对同一主题共享词项、无共同词项、混合中英文、非法输入、预算、作用域隔离及
   原始片段的无损回流。获得已验证的 embedding 时继续复用混合检索。
-- 临时方案：`integration/mira/src/dialog_history.cpp` 在一个会话适配边界对当前查询
+- 旧临时方案（已删除）：`integration/mira/src/dialog_history.cpp` 在一个会话适配边界对当前查询
   和历史投影补充有限汉字词项。临时词项与投影随本轮释放，排序、内容门禁和预算继续
   使用 pinned Mira。分词近似将近义词识别留给语义召回。上游支持同等中文词法行为并
   经 Mirage 话题切换回归后，移除本地补充投影。
+
+- 2026-12-16，Mira `6b21d7a` 提供原生中文检索和按轮注入。移除本地分词后，Linux `runtime_service_test` 覆盖 50 轮后中英文话题切换和授权隔离。`unified_conversation_acceptance.py` 在 201 轮后重启，核对模型请求包含第 4 轮火星记录，排除已淘汰的同主题第 1 轮和第 5 轮木星记录。

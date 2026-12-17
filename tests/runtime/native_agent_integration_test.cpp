@@ -4,6 +4,7 @@
 #include "runtime_bridge.hpp"
 #include <algorithm>
 #include <atomic>
+#include <cerrno>
 #include <cstdio>
 #include <cstdlib>
 #include <fstream>
@@ -28,6 +29,35 @@
 #include <mirage/runtime/runtime_service.hpp>
 #include <mutex>
 #include <poll.h>
+#include <sys/stat.h>
+
+// Fail the directory sync after rename, never the temporary file sync.
+struct PendingSync {
+    std::filesystem::path document;
+    std::string message;
+    std::shared_ptr<kairo::comm::PhaseGate> pause = {};
+};
+static std::atomic<std::shared_ptr<const PendingSync>> fail_directory_sync;
+extern "C" int __real_fsync(int);
+extern "C" int __wrap_fsync(int fd) {
+    auto target = fail_directory_sync.load();
+    struct stat info {};
+    if (target && ::fstat(fd, &info) == 0 && S_ISDIR(info.st_mode)) {
+        // A preceding terminal event may still be flushing the same directory.
+        std::ifstream input(target->document);
+        std::string body{std::istreambuf_iterator<char>{input}, {}};
+        if (body.find(target->message) != std::string::npos &&
+            fail_directory_sync.compare_exchange_strong(target, nullptr)) {
+            if (target->pause) {
+                (void)target->pause->advance_to(1);
+                (void)target->pause->wait_for(2, std::chrono::seconds{5});
+            }
+            errno = EIO;
+            return -1;
+        }
+    }
+    return __real_fsync(fd);
+}
 
 namespace ipc = mirage::runtime::ipc;
 namespace integration = mirage::integration;
@@ -73,7 +103,15 @@ class Provider final : public mira::IModelProvider {
             failure.safe_message = "scripted unrecoverable provider failure";
             return failure;
         }
-        last_tools.store(static_cast<int>(request.tools.size()));
+        const std::string_view expected[] = {
+            "retain_social_preference",   "retain_social_relationship", "recall_social_preference",
+            "recall_social_relationship", "recall_social_neighbors",    "recall_shared_mentors"};
+        only_social_tools.store(request.tools.size() == std::size(expected) &&
+                                std::ranges::all_of(expected, [&](auto name) {
+                                    return std::ranges::any_of(
+                                        request.tools,
+                                        [&](const auto &tool) { return tool.wire_name == name; });
+                                }));
         last_output_tokens.store(request.generation.max_output_tokens.value_or(0));
         saw_high.store(request.generation.reasoning_effort == mira::ReasoningEffort::High);
         saw_adaptive.store(request.generation.thinking == mira::ThinkingMode::Adaptive);
@@ -181,7 +219,8 @@ class Provider final : public mira::IModelProvider {
     kairo::comm::LatestMailbox<std::string> wire{"test-model-wire"};
     mira::ModelProfile profile_;
     mira::TransportTrace trace_;
-    std::atomic_int calls{0}, last_tools{0};
+    std::atomic_int calls{0};
+    std::atomic_bool only_social_tools{false};
     std::atomic<std::uint64_t> last_output_tokens{0};
     std::atomic_bool saw_high{false}, old_reply{false}, last_caller_cancelled{false};
     std::atomic_bool report_usage{true};
@@ -272,6 +311,70 @@ bool reserve_save_blocker(const std::filesystem::path &path) {
     }
     return false;
 }
+// Hold the primary connection's ACK past the actual UI deadline. The only
+// follow-up allowed on the second connection is a body-free receipt lookup.
+bool recover_chat_ack(const std::string &path, bool retained) {
+    std::string diagnostic;
+    auto listener = ipc::IpcListener::bind(path, diagnostic);
+    if (!listener.valid())
+        return false;
+    mirage::native_ui::RuntimeBridge bridge([] {}, path);
+    ipc::IpcStream peers[2];
+    for (auto &peer : peers) {
+        if (!mirage::testing::poll_fd(listener.handle(), POLLIN, 2s))
+            return false;
+        peer = listener.accept(diagnostic);
+        if (!peer.valid())
+            return false;
+    }
+    auto deadline = std::chrono::steady_clock::now() + 2s;
+    while (!bridge.connected() && std::chrono::steady_clock::now() < deadline)
+        (void)::poll(nullptr, 0, 1);
+    const ipc::SessionChatRequest chat{"test-session", "private draft", "read_only"};
+    if (!bridge.call(chat, "send", 7))
+        return false;
+    pollfd ready[] = {{static_cast<int>(peers[0].handle()), POLLIN, 0},
+                      {static_cast<int>(peers[1].handle()), POLLIN, 0}};
+    if (::poll(ready, 2, 2000) != 1)
+        return false;
+    const int primary = (ready[0].revents & POLLIN) ? 0 : 1;
+    std::string pending, lookup;
+    const auto sent =
+        ipc::decode_request(mirage::testing::read_frame(peers[primary], pending, 2s).message);
+    const auto *submission = std::get_if<ipc::SessionChatRequest>(&sent.body);
+    if (!sent.ok || !submission || submission->message_id != chat.message_id)
+        return false;
+    auto &secondary = peers[1 - primary];
+    const auto frame = mirage::testing::read_frame(secondary, lookup, 7s);
+    const auto query = ipc::decode_request(frame.message);
+    const auto *receipt = std::get_if<ipc::ChatReceiptRequest>(&query.body);
+    if (!query.ok || !receipt || receipt->session_id != chat.session_id ||
+        receipt->message_id != chat.message_id ||
+        frame.message.find(chat.text) != std::string::npos)
+        return false;
+    ipc::Response response;
+    response.id = query.id;
+    response.ok = retained;
+    if (retained)
+        response.payload = ipc::DialogTurnAccepted{"original"};
+    else
+        response.error = {"not_found", "not retained"};
+    if (!mirage::testing::write_all(secondary, ipc::make_frame(ipc::encode_response(response)), 2s))
+        return false;
+    deadline = std::chrono::steady_clock::now() + 2s;
+    mirage::native_ui::RuntimeMessage message;
+    while (std::chrono::steady_clock::now() < deadline) {
+        if (bridge.receive(message) && message.tag == "send") {
+            const auto *ack = std::get_if<ipc::DialogTurnAccepted>(&message.response.payload);
+            return message.local_id == 7 && message.response.ok == retained &&
+                   (retained ? ack && ack->turn_id == "original"
+                             : message.response.error.code == "chat_ack_unknown");
+        }
+        (void)::poll(nullptr, 0, 1);
+    }
+    return false;
+}
+
 int main(int argc, char **argv) {
     if (argc == 2 && std::string(argv[1]) == "--probe-live") {
         auto read = [](const char *name) {
@@ -450,6 +553,8 @@ int main(int argc, char **argv) {
         owner.shutdown(true);
     }
     mirage::testing::TempDir dir;
+    MIRAGE_CHECK(recover_chat_ack((dir.root() / "ack.sock").string(), true));
+    MIRAGE_CHECK(recover_chat_ack((dir.root() / "unknown.sock").string(), false));
     auto environment = std::make_shared<HarnessEnvironment>();
     auto binding = std::make_shared<integration::MiraEnvironmentBinding>(environment);
     std::shared_ptr<Provider> provider;
@@ -690,7 +795,7 @@ int main(int argc, char **argv) {
              R"({"v":1,"id":9,"op":"session.chat","session_id":"session","text":"goal","agent":true})")
              .ok);
     const auto restricted = ipc::decode_request(
-        R"({"v":1,"id":9,"op":"session.chat","session_id":"session","text":"goal"})");
+        R"({"v":1,"id":9,"op":"session.chat","session_id":"session","text":"goal","message_id":"abcdabcdabcdabcdabcdabcdabcdabcd"})");
     MIRAGE_CHECK(restricted.ok &&
                  std::get<ipc::SessionChatRequest>(restricted.body).access == "chat_only");
     const auto roundtrip = ipc::decode_request(
@@ -800,13 +905,26 @@ int main(int argc, char **argv) {
     MIRAGE_CHECK(!invalid_replacement.ok && invalid_replacement.error.code == "invalid_state");
     const auto unchanged = client.call(ipc::ChatHistoryRequest{session, 40}, 2s);
     MIRAGE_CHECK(std::get<ipc::DialogHistory>(unchanged.payload).turns.back().turn_id == obsolete);
-    const auto replacement = client.call(
-        ipc::SessionChatRequest{session, "修改后的输入", "read_only", "", obsolete}, 2s);
+    const ipc::SessionChatRequest revision{session, "修改后的输入", "read_only", "", obsolete};
+    const auto replacement = client.call(revision, 2s);
     MIRAGE_CHECK(replacement.ok &&
                  std::get<ipc::DialogTurnAccepted>(replacement.payload).replaces_turn_id ==
                      obsolete);
     auto replaced = wait_turn(client, session);
     MIRAGE_CHECK(replaced && replaced->status == "ok" && replaced->turn_id != obsolete);
+    const auto retry = client.call(revision, 2s);
+    MIRAGE_CHECK(retry.ok &&
+                 std::get<ipc::DialogTurnAccepted>(retry.payload).turn_id == replaced->turn_id &&
+                 std::get<ipc::DialogTurnAccepted>(retry.payload).replaces_turn_id == obsolete);
+    for (auto field :
+         {&ipc::SessionChatRequest::text, &ipc::SessionChatRequest::access,
+          &ipc::SessionChatRequest::reasoning, &ipc::SessionChatRequest::replace_turn_id}) {
+        auto conflict = revision;
+        conflict.*field = field == &ipc::SessionChatRequest::access ? "default" : "high";
+        const auto rejected = client.call(conflict, 2s);
+        MIRAGE_CHECK(!rejected.ok && rejected.error.code == "invalid_argument" &&
+                     rejected.error.message == "chat message identity conflict");
+    }
     std::string wire;
     MIRAGE_CHECK(provider->wire.try_load(wire));
     MIRAGE_CHECK(wire.find("修改后的输入") != std::string::npos &&
@@ -821,14 +939,25 @@ int main(int argc, char **argv) {
     const auto save_blocker =
         config.session_state_directory /
         ("session-state.json.tmp." + std::to_string(static_cast<long>(::getpid())));
-    const bool replacement_blocked = reserve_save_blocker(save_blocker);
+    const auto admission_blocker =
+        config.session_state_directory / "sessions" /
+        (session + ".json.tmp." + std::to_string(static_cast<long>(::getpid())));
+    const bool replacement_blocked = reserve_save_blocker(admission_blocker);
     MIRAGE_CHECK(replacement_blocked);
     if (!replacement_blocked)
         return mirage::testing::finish("native_agent_integration_test");
+    const auto before_refusal = provider->calls.load();
     const auto persist_refused = client.call(
         ipc::SessionChatRequest{session, "不应替换", "read_only", "", replaced->turn_id}, 2s);
     MIRAGE_CHECK(!persist_refused.ok && persist_refused.error.code == "unavailable");
-    MIRAGE_CHECK(std::filesystem::remove(save_blocker));
+    const ipc::SessionChatRequest blocked_append{session, "不应追加", "read_only"};
+    const auto append_refused = client.call(blocked_append, 2s);
+    MIRAGE_CHECK(
+        client.call(ipc::ChatReceiptRequest{session, blocked_append.message_id}, 2s).error.code ==
+        "not_found");
+    MIRAGE_CHECK(!append_refused.ok && append_refused.error.code == "unavailable");
+    MIRAGE_CHECK(std::filesystem::remove(admission_blocker));
+    MIRAGE_CHECK(provider->calls.load() == before_refusal);
     const auto after_failure = client.call(ipc::ChatHistoryRequest{session, 40}, 2s);
     MIRAGE_CHECK(std::get<ipc::DialogHistory>(after_failure.payload).turns.back().turn_id ==
                  replaced->turn_id);
@@ -838,6 +967,22 @@ int main(int argc, char **argv) {
         ipc::SessionChatRequest{session, "活动修改", "read_only", "", replaced->turn_id}, 2s);
     MIRAGE_CHECK(active_revision.ok);
     MIRAGE_CHECK(
+        client.call(ipc::ChatReceiptRequest{session, revision.message_id}, 2s).error.code ==
+        "not_found");
+    const auto pending_disk = persistence::SessionStateStore(config.session_state_directory).load();
+    const auto pending_session =
+        std::find_if(pending_disk.state.sessions.begin(), pending_disk.state.sessions.end(),
+                     [&](const auto &stored) { return stored.id == session; });
+    MIRAGE_CHECK(pending_disk.ok && pending_session != pending_disk.state.sessions.end());
+    if (pending_session != pending_disk.state.sessions.end() && active_revision.ok) {
+        const auto &turns = pending_session->chat_turns;
+        MIRAGE_CHECK(turns.size() == 2 &&
+                     turns.back().turn_id ==
+                         std::get<ipc::DialogTurnAccepted>(active_revision.payload).turn_id &&
+                     turns.back().user_text == "活动修改" && turns.back().status == "failed" &&
+                     turns.back().sequence == replaced->sequence + 1 && turns.back().parts.empty());
+    }
+    MIRAGE_CHECK(
         !client
              .call(ipc::SessionChatRequest{session, "并发修改", "read_only", "", replaced->turn_id},
                    2s)
@@ -846,6 +991,80 @@ int main(int argc, char **argv) {
     MIRAGE_CHECK(wait_turn(client, session)->status == "failed");
     provider->hold.store(false);
     provider->report_usage.store(true);
+    // The published input is already visible. Retain one failed receipt, even
+    // if the caller retries the same message after a storage error.
+    const auto before_uncertain = provider->calls.load();
+    const ipc::SessionChatRequest uncertain{session, "核对收件状态", "read_only"};
+    fail_directory_sync.store(std::make_shared<const PendingSync>(
+        config.session_state_directory / "sessions" / (session + ".json"), uncertain.message_id));
+    const auto lost_sync = client.call(uncertain, 2s);
+    MIRAGE_CHECK(!lost_sync.ok && lost_sync.error.code == "unavailable" &&
+                 !fail_directory_sync.load());
+    const auto retained_receipt =
+        client.call(ipc::ChatReceiptRequest{session, uncertain.message_id}, 2s);
+    const auto retained_retry = client.call(uncertain, 2s);
+    const auto retained_turn = wait_turn(client, session);
+    MIRAGE_CHECK(retained_receipt.ok && retained_retry.ok && retained_turn &&
+                 retained_turn->status == "failed" &&
+                 retained_turn->error.find("reconciliation") != std::string::npos &&
+                 std::get<ipc::DialogTurnAccepted>(retained_receipt.payload).turn_id ==
+                     retained_turn->turn_id &&
+                 std::get<ipc::DialogTurnAccepted>(retained_retry.payload).turn_id ==
+                     retained_turn->turn_id &&
+                 provider->calls.load() == before_uncertain);
+    const auto retained_state =
+        persistence::SessionStateStore(config.session_state_directory).load();
+    MIRAGE_CHECK(retained_state.ok && retained_turn &&
+                 std::any_of(retained_state.state.sessions.begin(),
+                             retained_state.state.sessions.end(), [&](const auto &entry) {
+                                 return entry.id == session && !entry.chat_turns.empty() &&
+                                        entry.chat_turns.back().turn_id == retained_turn->turn_id &&
+                                        entry.chat_turns.back().status == "failed";
+                             }));
+    // Fail only the terminal save, after admission and a real wait tool call.
+    for (const bool after_rename : {false, true}) {
+        provider->hold.store(true);
+        provider->force_tool.store(true);
+        const auto before = provider->calls.load();
+        const ipc::SessionChatRequest request{session, "核对工具结果", "default"};
+        const auto ack = client.call(request, 2s);
+        MIRAGE_CHECK(ack.ok);
+        const auto gate = std::make_shared<kairo::comm::PhaseGate>("terminal-sync");
+        if (after_rename) {
+            fail_directory_sync.store(std::make_shared<const PendingSync>(
+                config.session_state_directory / "sessions" / (session + ".json"),
+                request.message_id, gate));
+        } else {
+            MIRAGE_CHECK(reserve_save_blocker(admission_blocker));
+        }
+        provider->hold.store(false);
+        if (after_rename) {
+            MIRAGE_CHECK(gate->wait_for(1, 3s));
+            const auto snapshot = client.call(ipc::ChatHistoryRequest{session, 1}, 2s);
+            MIRAGE_CHECK(snapshot.ok &&
+                         std::get<ipc::DialogHistory>(snapshot.payload).turns.back().status ==
+                             "pending");
+            const auto late_cancel = client.call(ipc::CancelChatRequest{session}, 2s);
+            MIRAGE_CHECK(!late_cancel.ok && late_cancel.error.code == "invalid_state");
+            const auto receipt =
+                client.call(ipc::ChatReceiptRequest{session, request.message_id}, 2s);
+            MIRAGE_CHECK(ack.ok && receipt.ok &&
+                         std::get<ipc::DialogTurnAccepted>(receipt.payload).turn_id ==
+                             std::get<ipc::DialogTurnAccepted>(ack.payload).turn_id);
+            (void)gate->advance_to(2);
+        }
+        const auto result = wait_turn(client, session);
+        MIRAGE_CHECK(result && result->status == "failed" && result->reply_text.empty() &&
+                     result->error.find("verify") != std::string::npos);
+        if (!after_rename)
+            MIRAGE_CHECK(std::filesystem::remove(admission_blocker));
+        const auto terminal_retry = client.call(request, 2s);
+        MIRAGE_CHECK(ack.ok && terminal_retry.ok && result &&
+                     std::get<ipc::DialogTurnAccepted>(ack.payload).turn_id == result->turn_id &&
+                     std::get<ipc::DialogTurnAccepted>(terminal_retry.payload).turn_id ==
+                         result->turn_id &&
+                     provider->calls.load() == before + 2);
+    }
     provider->bad_tool.store(true);
     MIRAGE_CHECK(client.call(ipc::SessionChatRequest{session, "非法提案", "default"}, 2s).ok);
     turn = wait_turn(client, session);
@@ -961,13 +1180,13 @@ int main(int argc, char **argv) {
                            2s)
                      .ok);
     turn = wait_turn(client, session);
-    MIRAGE_CHECK(turn && turn->status == "ok" && provider->last_tools.load() == 0 &&
+    MIRAGE_CHECK(turn && turn->status == "ok" && provider->only_social_tools.load() &&
                  provider->saw_high.load());
     // DEC-080: the service enforces dialog mode even against agent=true.
     MIRAGE_CHECK(
         client.call(ipc::SessionChatRequest{session, "纯对话权限验证", "chat_only"}, 2s).ok);
     turn = wait_turn(client, session);
-    MIRAGE_CHECK(turn && turn->status == "ok" && provider->last_tools.load() == 0 &&
+    MIRAGE_CHECK(turn && turn->status == "ok" && provider->only_social_tools.load() &&
                  !provider->saw_image.load());
     auto duplicates = settings;
     duplicates.models.back().display_name = duplicates.models.front().display_name;
@@ -1055,7 +1274,8 @@ int main(int argc, char **argv) {
     MIRAGE_CHECK(wakes.load() > wake_before_activity);
     bridge.set_activity(false);
     provider->hold.store(true);
-    MIRAGE_CHECK(bridge.call(ipc::SessionChatRequest{session, "真实事件", "default"}, "send", 7));
+    const ipc::SessionChatRequest initial_submission{session, "真实事件", "default"};
+    MIRAGE_CHECK(bridge.call(initial_submission, "send", 7));
     bool got_event = false, got_ack = false, got_preview = false;
     deadline = std::chrono::steady_clock::now() + 4s;
     while (std::chrono::steady_clock::now() < deadline && (!got_preview || !got_ack)) {
@@ -1163,23 +1383,32 @@ int main(int argc, char **argv) {
         client.call(ipc::SessionChatRequest{session, "取消后继续会话", "read_only"}, 2s).ok);
     MIRAGE_CHECK(wait_turn(client, session)->status == "ok");
     // Intentionally stop draining the UI inbox: overflow must be observable and recoverable.
-    bool admitted = true;
     const auto overflow_deadline = std::chrono::steady_clock::now() + 12s;
-    for (int item = 0; item < 168; ++item) {
-        bool accepted = false;
-        while (std::chrono::steady_clock::now() < overflow_deadline && !accepted) {
-            accepted = bridge.call(ipc::GetModelRequest{}, "overflow");
-            if (!accepted)
-                (void)::poll(nullptr, 0, 1); // Respect the 16 in-flight request budget.
+    const auto submit = [&](const ipc::Request &request, const char *tag, std::uint64_t id = 0) {
+        while (std::chrono::steady_clock::now() < overflow_deadline) {
+            if (bridge.call(request, tag, id))
+                return true;
+            (void)::poll(nullptr, 0, 1);
         }
-        admitted = accepted && admitted;
+        return false;
+    };
+    for (int item = 0; item < 168; ++item)
+        MIRAGE_CHECK(submit(ipc::GetModelRequest{}, "overflow"));
+    MIRAGE_CHECK(bridge.take_gap());
+    // Keep the ordinary inbox full. All calls below share the serial context.
+    // Admitting another full batch forces every preceding receipt to have been
+    // posted before the UI reads anything, independent of worker timing.
+    constexpr std::uint64_t capacity = 16;
+    for (std::uint64_t id = 0; id < capacity; ++id)
+        MIRAGE_CHECK(submit(initial_submission, "send", id));
+    for (std::uint64_t id = 0; id < capacity; ++id)
+        MIRAGE_CHECK(submit(ipc::GetModelRequest{}, "overflow"));
+    MIRAGE_CHECK(!bridge.call(initial_submission, "send", capacity));
+    for (std::uint64_t id = 0; id < capacity; ++id) {
+        MIRAGE_CHECK(bridge.receive(message));
+        MIRAGE_CHECK(message.tag == "send" && message.local_id == id && message.response.ok &&
+                     std::holds_alternative<ipc::DialogTurnAccepted>(message.response.payload));
     }
-    bool overflow_seen = bridge.take_gap();
-    while (std::chrono::steady_clock::now() < overflow_deadline && !overflow_seen) {
-        (void)::poll(nullptr, 0, 1);
-        overflow_seen = bridge.take_gap();
-    }
-    MIRAGE_CHECK(admitted && overflow_seen);
     while (bridge.receive(message)) {
     }
     bool recovery_admitted = false;
@@ -1510,7 +1739,7 @@ int main(int argc, char **argv) {
     // The fixture input is fixed and the pinned estimator is deterministic,
     // so the bound is stable.
     MIRAGE_CHECK(default_dialog && default_dialog->status == "ok" &&
-                 provider->saw_adaptive.load() && provider->last_tools.load() == 0 &&
+                 provider->saw_adaptive.load() && provider->only_social_tools.load() &&
                  provider->last_output_tokens.load() == 23072 &&
                  provider->profile_.capabilities.limits.max_output_tokens == 23072 &&
                  default_dialog->reply_text == "Mira 已完成通用工具调用。" &&

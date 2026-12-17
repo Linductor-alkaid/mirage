@@ -1096,8 +1096,16 @@ void drain_runtime() {
             if (!message.response.ok) {
                 s.runtime_notice = display_error(message.response.error.message);
                 if (session) {
-                    session->submitting = false;
-                    session->deleting = false;
+                    if (message.tag == "send" || message.tag == "open_send")
+                        session->submitting = false;
+                    if (message.tag == "delete")
+                        session->deleting = false;
+                    if (message.tag == "send" &&
+                        message.response.error.code == "chat_ack_unknown") {
+                        history(session->id);
+                        s.runtime_notice =
+                            "未能确认消息是否已接纳，草稿已保留。再次发送前请核对历史和外部操作。";
+                    }
                 }
                 if (message.tag == "save" || message.tag == "discard") {
                     s.saving_model = false;
@@ -1214,7 +1222,8 @@ void drain_runtime() {
                                       accepted->replaces_turn_id);
                     s.chat.acknowledge_submission(session->id);
                 }
-                s.runtime_notice = "请求已接纳，等待 Mira 回复。";
+                if (session && session->running)
+                    s.runtime_notice = "请求已接纳，等待 Mira 回复。";
                 history(message.local_id);
             }
         } else if (message.kind == RuntimeMessage::Kind::Diagnostic) {

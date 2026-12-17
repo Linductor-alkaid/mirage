@@ -191,6 +191,37 @@ void window_enumeration_and_activation(XvfbDisplay &server, TestClient &client) 
     MIRAGE_CHECK(windows.list_windows(mirage::desktop::WindowListLimits{{64}}, {})
                      .ok); // generous budget passes
 
+    MIRAGE_CHECK(refused.windows.empty());
+    CancelToken cancelled;
+    cancelled.request_cancel();
+    MIRAGE_CHECK(windows.list_windows({}, cancelled).error.code == "cancelled");
+
+    // Emulate EWMH on this private Xvfb. Missing and explicitly empty
+    // client lists must not be confused, even if root children exist.
+    const Atom clients = XInternAtom(client.get(), "_NET_CLIENT_LIST", False);
+    const Atom stacking = XInternAtom(client.get(), "_NET_CLIENT_LIST_STACKING", False);
+    const auto publish = [&](Atom property, const std::vector<Window> &ids, Atom type = XA_WINDOW) {
+        XChangeProperty(client.get(), client.root(), property, type, 32, PropModeReplace,
+                        reinterpret_cast<const unsigned char *>(ids.data()),
+                        static_cast<int>(ids.size()));
+        XSync(client.get(), False);
+        return windows.list_windows();
+    };
+    const auto fallback = publish(clients, {first});
+    MIRAGE_CHECK(fallback.ok && fallback.windows.size() == 1 &&
+                 fallback.windows.front().id == hex_id(first));
+    const auto preferred = publish(stacking, {second, first});
+    MIRAGE_CHECK(preferred.ok && preferred.windows.size() == 2 &&
+                 preferred.windows.front().id == hex_id(second));
+    const auto empty = publish(stacking, {});
+    MIRAGE_CHECK(empty.ok && empty.windows.empty());
+    MIRAGE_CHECK(publish(stacking, {second}, XA_CARDINAL).error.code == "io_error");
+    MIRAGE_CHECK(publish(stacking, std::vector<Window>(4097, first)).error.code ==
+                 "result_too_large");
+    XDeleteProperty(client.get(), client.root(), stacking);
+    XDeleteProperty(client.get(), client.root(), clients);
+    XSync(client.get(), False);
+
     // No WM on Xvfb: activation takes the input-focus fallback and is
     // observable through front_window.
     const auto none = windows.front_window();

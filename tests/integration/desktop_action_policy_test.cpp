@@ -289,14 +289,15 @@ void autonomous_recovery() {
 void registration(const Json &golden) {
     Fixture f;
     Verification v(f.tools, f.ctx, {});
-    mira::BuiltinToolRegistry registry;
     auto decorate = [&](const std::string &name, mira::BuiltinToolHandler handler) {
         return [&, name, handler](const auto &args, const auto &ctx) {
             return Verification::mutation(name) ? v.execute(name, args, ctx, handler)
                                                 : handler(args, ctx);
         };
     };
-    i::DesktopAtomToolset::register_harness_tools(registry, f.tools, true, {}, decorate);
+    auto registry_view = i::DesktopAtomToolset::harness_view(
+        i::DesktopAtomToolset::harness_catalog(f.tools, {}, decorate), true);
+    auto &registry = *registry_view;
     v.register_tool(registry, decorate);
     for (const auto &spec : registry.exposed_tools()) {
         if (Verification::mutation(spec.wire_name)) {

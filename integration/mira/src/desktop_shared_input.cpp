@@ -41,7 +41,7 @@ mira::Error rejected(std::string code, bool effects = false, bool released = tru
     return e;
 }
 } // namespace
-void DesktopImageTurn::register_shared_input(mira::BuiltinToolRegistry &registry,
+void DesktopImageTurn::register_shared_input(DesktopToolSink registry,
                                              const DesktopAtomToolset::Decorator &decorate) {
     for (const auto *operation : {"click", "key", "type_text", "scroll", "drag"}) {
         mira::BuiltinToolSpec spec;

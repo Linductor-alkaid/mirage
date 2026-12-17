@@ -10,6 +10,15 @@
 
 namespace mirage::runtime::detail {
 
+/// Serial lane. A queued cancellation bypasses the worker's settlement path.
+HostOutcome cancel_dialog_driver(const std::shared_ptr<ServiceCore> &core,
+                                 const std::string &session, const std::string &turn);
+
+/// External owner only, after stopping intake. Request every stop before
+/// waiting for queued dialog settlement. The owner still consumes all futures.
+bool stop_drivers(const std::shared_ptr<ServiceCore> &core,
+                  const decltype(ServiceCore::drivers) &drivers);
+
 /// Body of one M1 task driver, running as a cancellable executor task
 /// (DEC-007 item 5/7). Walks the task's scripted steps in order; every
 /// desktop action is bracketed with the host operation surface
@@ -48,9 +57,13 @@ void publish_permission_request_best_effort(const std::shared_ptr<ServiceCore> &
 /// Worker-thread-safe session state persist (M5-08, DEC-021 backlog ①):
 /// snapshots the session registry, dialog threads and raw journal appends
 /// into the state document. Called after journal appends; never throws.
-bool persist_session_state(const std::shared_ptr<ServiceCore> &core,
-                           const std::string &omit_session = {}, bool keep_identity = false,
-                           bool caller_holds_state_lock = false);
+persistence::SaveResult persist_session_state(const std::shared_ptr<ServiceCore> &core,
+                                              const std::string &omit_session = {},
+                                              bool keep_identity = false,
+                                              bool caller_holds_state_lock = false,
+                                              const std::string &only_session = {},
+                                              const DialogTurnRecord *terminal = nullptr,
+                                              const DialogTurnRecord *append = nullptr);
 
 /// Driver-thread entry for the DEC-021 session event set (session.updated /
 /// session.message / session.turn / session.output): the same serial-domain

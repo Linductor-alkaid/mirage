@@ -8,7 +8,7 @@ ContentTaskResult DesktopImageTurn::settle_content_task() {
     content_task_.sync(content_evidence_, content_scope_);
     return content_task_.result();
 }
-void DesktopImageTurn::register_content_task_tool(mira::BuiltinToolRegistry &registry,
+void DesktopImageTurn::register_content_task_tool(DesktopToolSink registry,
                                                   const DesktopAtomToolset::Decorator &decorate) {
     using Json = mira::JsonValue;
     mira::BuiltinToolSpec spec;

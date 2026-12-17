@@ -11,6 +11,13 @@
 
 ## 1. 项目概述
 
+2026-12-15，按 [DEC-161](../decisions/DEC-161-host-tool-catalog.md) 将会话桌面原子与文件、进程工具合并准入。
+`basic_agent_tool_module` 从平台构造 `mirage.basic`，`DesktopAtomToolset::harness_catalog` 添加 `mirage.desktop`。
+生产 `ModelLayer` 每轮构造一次目录，以 `harness_view` 绑定当轮权限。观察引用随轮次过期，工具身份由 Mira 按模块清单派生。
+图像供应、OCR、受控输入、输入法和动作验证通过 `DesktopToolSink` 向同一桌面模块提交规格和处理函数。
+只读会话仅允许明确列出的观察与文件读取。原生截图规格移除交互请求参数，执行视图也会拒绝带 `interaction` 的调用。
+动作回执与采集资源由当轮持有，`wait` 由 Mira 提供。受管会话的生产生命周期迁移由 M15-29 跟踪。
+
 2026-10-22 后续：M9-05/07/18 消费 Mirador master `2a9f483` 的 Experimental
 关系、token/覆盖采纳与时间状态/事件，复用视觉 worker，对共享帧的当前 oriented
 融合快照执行。显式完整刷新才允许采纳，空间 ROI-only 选区已移至昂贵阶段前；
@@ -900,8 +907,9 @@ M1 阶段 Local IPC 的落地形态由 [DEC-007](../decisions/DEC-007-local-ipc-
   可运行投影）、`workflow.save`（草稿 = pinned `not_validated` 版本，可解析
   不可运行）、`workflow.publish`（pinned DryRun 门禁入库，内容寻址 + 幂等）、
   `workflow.delete`（产品目录条目移除；pinned 版本历史追加式不可变）、
-  `workflow.atom.catalog`（宿主 BuiltIn 注册表 exposed view 承载，DEC-022：
-  不自建第二套目录模型）、`workflow.runs`（运行状态快照事实源）、
+  `workflow.atom.catalog`（按 [DEC-161](../decisions/DEC-161-host-tool-catalog.md) 将桌面原子以 `mirage.workflow` 模块准入，由 Mira 执行视图承载。
+  工作流可按服务单独授权使用已准入的只读部署工具，共享连接和撤销状态。
+  动态发布的工作流在同一视图内提供调用入口，平台授权在执行时复核）、`workflow.runs`（运行状态快照事实源）、
   `workflow.run`（库路径准入 + 异步驱动）、`workflow.cancel`（幂等取消）。
   hello 以 `workflows` 能力成员通告。
 - **运行监控事件化**：`workflow.run_updated`（run_id、workflow_id、状态、纪

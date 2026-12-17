@@ -1071,7 +1071,7 @@ mira::Result<JsonValue> DesktopActionVerification::recheck(const std::string &ac
     return summary(*record);
 }
 
-void DesktopActionVerification::register_tool(mira::BuiltinToolRegistry &registry,
+void DesktopActionVerification::register_tool(DesktopToolSink registry,
                                               const DesktopAtomToolset::Decorator &decorate) {
     if (!desktop_.environment || !desktop_.actions || !desktop_.environment->window())
         return;

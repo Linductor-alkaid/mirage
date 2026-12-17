@@ -7,11 +7,13 @@
 // these internal headers and their translation units.
 
 #include "pet_text_feed.hpp"
+#include <algorithm>
 #include <chrono>
 #include <cstddef>
 #include <map>
 #include <mutex>
 #include <string>
+#include <utility>
 #include <vector>
 
 #include <mirage/desktop/cancellation.hpp>
@@ -102,12 +104,8 @@ struct TaskRegistry {
     }
 };
 
-/// Session registry (DEC-021): every session the service knows — the
-/// primary session opened at start() and the ones admitted through
-/// session.open — with its registration wall-clock time. Service-memory
-/// state; the pinned runtime stays the session-state authority (session.list
-/// projects live views). Nonzero `capacity` opts into a count limit (DEC-101).
-/// All access happens under `mutex`.
+/// Product histories, including the default view and restored views (DEC-161).
+/// Access under mutex. Nonzero capacity limits the number of views.
 struct SessionRegistry {
     std::mutex mutex;
     std::map<std::string, std::int64_t> created_at_ms;
@@ -181,12 +179,13 @@ struct DialogTurnRecord {
     // DEC-084 volatile display metadata, protected by the existing dialog owner.
     bool model_in_flight = false;
     std::string pet_tool_phase; // running desktop tool only; empty when no tool is executing
+    // Visible as pending until persistence finishes, but no longer cancellable.
+    bool saving_terminal = false;
     bool cancel_requested = false;
     bool was_cancelled = false;
     std::optional<ipc::ContextUsage> context_usage;
     std::string turn_id;
-    std::string agent_task_id;
-    std::string replaces_turn_id;
+    conversation::Submission submission;
     /// "pending" / "ok" / "failed"
     std::string status = "pending";
     std::string user_text;
@@ -200,6 +199,8 @@ struct DialogTurnRecord {
     std::vector<conversation::Part> parts = {};
     std::uint64_t process_sequence = 0;
     conversation::Timings timings = {};
+    std::optional<conversation::SpeakerSource> speaker_source{};
+    std::string settlement_event_id{}; // Survives optional diagnostic trimming.
     std::string event_trace;
 };
 
@@ -219,6 +220,15 @@ struct SessionDialogLog {
     /// turn's id); a second session.chat is refused invalid_state.
     std::string in_flight_turn_id;
     std::size_t max_turns = 200;
+    const DialogTurnRecord *active_turn() const {
+        if (in_flight_turn_id.empty())
+            return nullptr;
+        auto it = std::ranges::find(turns, in_flight_turn_id, &DialogTurnRecord::turn_id);
+        return it == turns.end() ? nullptr : &*it;
+    }
+    DialogTurnRecord *active_turn() {
+        return const_cast<DialogTurnRecord *>(std::as_const(*this).active_turn());
+    }
 };
 
 /// Dialog registry (DEC-027/101): nonzero `capacity` opts into a session

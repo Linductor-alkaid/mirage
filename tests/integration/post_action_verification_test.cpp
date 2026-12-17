@@ -576,8 +576,9 @@ void contracts(kairo::Executor &executor) {
     check(!uncertain.execute("desktop.input.key", args, ctx, failure) && dispatches == 1);
     check(!uncertain.settle());
     // A browser-like semantic tree can exceed the former 512-node cap.
-    mira::BuiltinToolRegistry tree_registry;
-    i::DesktopAtomToolset::register_harness_tools(tree_registry, tools, false, {}, {});
+    auto tree_registry_view = i::DesktopAtomToolset::harness_view(
+        i::DesktopAtomToolset::harness_catalog(tools, {}, {}), false);
+    auto &tree_registry = *tree_registry_view;
     const auto trees = tree_registry.exposed_tools();
     const auto tree_spec = std::find_if(trees.begin(), trees.end(), [](const auto &t) {
         return t.wire_name == "desktop.accessibility.semantic_snapshot";

@@ -195,7 +195,7 @@ void DesktopImageTurn::clear() {
     withhold_image_ = false;
 }
 
-void DesktopImageTurn::register_tool(mira::BuiltinToolRegistry &registry,
+void DesktopImageTurn::register_tool(DesktopToolSink registry,
                                      const DesktopAtomToolset::Decorator &decorate,
                                      bool allow_mutations) {
     if (desktop_.require_task_purpose)
@@ -371,7 +371,7 @@ void DesktopImageTurn::register_tool(mira::BuiltinToolRegistry &registry,
     }
 }
 
-void DesktopImageTurn::register_native_ocr(mira::BuiltinToolRegistry &registry,
+void DesktopImageTurn::register_native_ocr(DesktopToolSink registry,
                                            const DesktopAtomToolset::Decorator &decorate) {
     if (!desktop_.ocr_image)
         return;

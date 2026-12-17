@@ -1,10 +1,25 @@
 #include <algorithm>
 #include <limits>
+#include <mira/core_contracts.hpp>
 #include <mira/json.hpp>
 #include <mirage/conversation.hpp>
 #include <unordered_set>
 
 namespace mirage::conversation {
+std::string generate_id() { return mira::Id128::generate().to_string(); }
+bool valid_message_id(std::string_view value) {
+    return value.size() == 32 &&
+           value.find_first_not_of("0123456789abcdef") == std::string_view::npos;
+}
+bool valid_access(std::string_view value) {
+    return value == "default" || value == "read_only" || value == "chat_only";
+}
+bool valid_reasoning(std::string_view value) {
+    return value.empty() || value == "minimal" || value == "low" || value == "medium" ||
+           value == "high" || value == "none" || value == "adaptive" || value == "xhigh" ||
+           value == "max";
+}
+
 std::optional<DesktopEvidence> desktop_evidence(const Part &part) {
     if (part.kind != "tool" || (part.status != "complete" && part.status != "failed") ||
         !part.name.starts_with("desktop.") || part.output.size() > max_part_text)

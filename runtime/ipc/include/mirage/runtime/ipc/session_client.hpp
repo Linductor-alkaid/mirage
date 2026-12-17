@@ -75,7 +75,8 @@ class SessionClient {
     /// code when the session is not connected / dies / the call times out.
     /// (DEC-094): A timeout marks the session SyncStale but does not close
     /// the transport — events may still arrive. The caller decides whether
-    /// to keep using the event stream or reconnect.
+    /// to keep using the event stream or reconnect. SessionChatRequest expiry
+    /// returns local chat_ack_timeout. Query ChatReceiptRequest before retrying.
     std::future<Response> call(const Request &body, std::chrono::milliseconds timeout);
 
     /// Query current health (thread-safe).

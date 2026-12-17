@@ -160,10 +160,8 @@ struct ListPermissionsRequest {};
 /// opened at service start. The snapshot face of the session event stream.
 struct ListSessionsRequest {};
 
-/// Opens one more session on the hosted pinned runtime (DEC-021), bound to
-/// the same desktop environment. Fails with the stable `unavailable` error
-/// when the service-side session capacity is exhausted; pinned rejections
-/// surface in the passthrough shape.
+/// Creates a product history for receipts, display and tool permissions.
+/// No runtime session is opened. Capacity exhaustion reports unavailable.
 struct OpenSessionRequest {};
 
 /// Requests one session's conversation history (DEC-021): the pinned
@@ -176,15 +174,8 @@ struct SessionHistoryRequest {
     std::optional<int> limit;
 };
 
-/// Closes one session and removes its product registry entry (DEC-026
-/// backlog item 2, M5-06): the pinned close cancels the session's
-/// non-terminal tasks and settles it Closed, and the service drops the
-/// registry entry so session.list no longer reports it (the freed capacity
-/// is reusable). The primary session is product equipment opened at start
-/// and anchors task.submit's default binding — closing it is refused with
-/// the stable `invalid_state` error. Unknown ids are a stable not_found;
-/// the pinned close is idempotent (an already Closed session replays as a
-/// NoOp).
+/// Closes a product history and cancels its tasks. Closing the default
+/// history reports invalid_state. Unknown identities report not_found.
 struct CloseSessionRequest {
     std::string session_id;
 };
@@ -202,13 +193,21 @@ struct DeleteSessionRequest {
 /// the reply rides the notification / `session.chat.history` snapshot.
 /// Errors: `unavailable` (model layer not configured), `not_found` (unknown
 /// session), `invalid_state` (a turn is already in flight for this
-/// session), `invalid_argument` (text over the service budget).
+/// session), `invalid_argument` (message identity conflict).
+/// Empty session_id in chat, receipt, history and cancellation requests
+/// omits the wire field and uses the default product history (DEC-161).
 struct SessionChatRequest {
     std::string session_id;
     std::string text;
     std::string access = "chat_only"; ///< No desktop access unless explicitly requested.
     std::string reasoning = "";       ///< empty/default or minimal/low/medium/high
     std::string replace_turn_id = {}; ///< DEC-039: replace exactly the latest settled turn
+    // Generate once per new submission. Copies and retries retain this identity.
+    std::string message_id = conversation::generate_id();
+};
+struct ChatReceiptRequest {
+    std::string session_id;
+    std::string message_id;
 };
 struct CancelChatRequest {
     std::string session_id;
@@ -361,6 +360,15 @@ struct WorkflowCancelRunRequest {
     std::string run_id;
 };
 
+/// Explicit same-user control. The service resolves the profile and exact scope.
+struct DisableSocialMemoryRequest {
+    bool confirm = false;
+};
+struct ForgetUserMemoryRequest {
+    std::string operation_id;
+    bool confirm = false;
+};
+
 /// DEC-147: read-only product learning capacity; does not open a disabled store.
 struct WorkflowLearningStatusRequest {
     std::string experience_turn_id = {}; // Empty requests capacity only.
@@ -425,14 +433,15 @@ using Request = std::variant<
     CancelTaskRequest, PauseTaskRequest, ResumeTaskRequest, ShutdownRequest, ProductControlRequest,
     SubscribeEventsRequest, UnsubscribeEventsRequest, RespondPermissionRequest,
     ListPermissionsRequest, ListSessionsRequest, OpenSessionRequest, SessionHistoryRequest,
-    CloseSessionRequest, DeleteSessionRequest, SessionChatRequest, ChatHistoryRequest,
-    WorkflowListRequest, WorkflowSaveRequest, WorkflowPublishRequest, WorkflowDeleteRequest,
-    WorkflowAtomCatalogRequest, WorkflowRunsRequest, WorkflowRunRequest, WorkflowCancelRunRequest,
-    WorkflowGetRequest, WorkflowLearningStatusRequest, WorkflowRecoveryRequest,
-    CompileWorkflowExperienceRequest, ImportWorkflowExperienceRequest, DesktopObserveRequest,
-    GetPolicyRequest, SetPolicyRequest, GetModelRequest, SetModelRequest, ListModelsRequest,
-    CancelChatRequest, GetVisionRequest, SetVisionRequest, GetDesktopAuthorizationRequest,
-    SetDesktopAuthorizationRequest>;
+    CloseSessionRequest, DeleteSessionRequest, SessionChatRequest, ChatReceiptRequest,
+    ChatHistoryRequest, WorkflowListRequest, WorkflowSaveRequest, WorkflowPublishRequest,
+    WorkflowDeleteRequest, WorkflowAtomCatalogRequest, WorkflowRunsRequest, WorkflowRunRequest,
+    WorkflowCancelRunRequest, WorkflowGetRequest, WorkflowLearningStatusRequest,
+    WorkflowRecoveryRequest, CompileWorkflowExperienceRequest, ImportWorkflowExperienceRequest,
+    DesktopObserveRequest, GetPolicyRequest, SetPolicyRequest, GetModelRequest, SetModelRequest,
+    ListModelsRequest, CancelChatRequest, GetVisionRequest, SetVisionRequest,
+    GetDesktopAuthorizationRequest, SetDesktopAuthorizationRequest, DisableSocialMemoryRequest,
+    ForgetUserMemoryRequest>;
 
 // ---------------------------------------------------------------------------
 // Responses
@@ -812,6 +821,12 @@ struct WorkflowDefinitionView {
     std::string definition_json;
 };
 
+struct SocialMemoryDisabled {};
+struct UserMemoryForgotten {
+    std::string operation_id;
+    bool replayed = false;
+};
+
 /// DEC-147 capacity, or DEC-156 capacity plus one explicitly requested metadata record.
 struct WorkflowLearningStatus {
     bool enabled = false;
@@ -943,7 +958,7 @@ using ResponsePayload =
                  WorkflowRunStarted, WorkflowRunCancelled, WorkflowDefinitionView,
                  WorkflowExperienceDraft, WorkflowLearningStatus, WorkflowRecoveryStatus,
                  ObservationView, PolicyView, ModelConfiguration, ModelList, VisionConfiguration,
-                 DesktopAuthorizationConfiguration>;
+                 DesktopAuthorizationConfiguration, SocialMemoryDisabled, UserMemoryForgotten>;
 
 /// Stable error surface (DEC-007 item 4). `code` is from the mirage.ipc
 /// domain ("protocol_error", "unsupported", "invalid_argument", "not_found",

@@ -20,18 +20,25 @@ class Executor;
 
 namespace mira {
 class IModelProvider;
+struct PendingFollowUp;
+struct ManagedFollowUpBinding;
 struct ModelProfile;
 struct OperationContext;
 } // namespace mira
 
 namespace mirage::integration {
 struct WorkflowRecoveryModel;
+class WorkflowLearningStore;
+struct DeploymentTools;
 
-inline constexpr std::size_t dialog_memory_turns = 40;
 struct DialogHistoryTurn {
     std::uint64_t sequence = 0;
     std::string user_text;
     std::optional<std::string> reply_text;
+    std::int64_t recorded_at_ms = 0;
+    std::string settlement_event_id{};
+    std::string turn_id{};
+    std::optional<conversation::SpeakerSource> speaker_source{};
 };
 
 enum class DesktopAccess { Denied, ReadOnly, Full };
@@ -92,6 +99,9 @@ struct ModelLayerConfig {
     /// into per-request curves; unset keeps the layer silent.
     std::function<void(const mira::ModelUsage &)> usage_observer;
 
+    /// In-process injection only. The service owner controls connections and grants.
+    std::shared_ptr<const DeploymentTools> deployment_tools;
+
     /// Fail-closed validation for an enabled layer: a known dialect and a
     /// model selector are mandatory; the endpoint origin is required only
     /// when the pinned socket stack is assembled (an override provider does
@@ -130,6 +140,7 @@ struct ToolFailure {
 /// counters are uint64 (M9-03): a Continuous desktop task has no
 /// accumulated step or tool cutoff, so the counts never saturate.
 struct DialogCompletion {
+    std::shared_ptr<const mira::PendingFollowUp> pending_follow_up{};
     bool ok = false;
     bool failed = false;
     bool cancelled = false;
@@ -164,6 +175,7 @@ struct DialogCompletion {
     /// Bounded local diagnostics. No prompt, OCR text, or image bytes.
     std::string event_trace;
     std::string settlement_event_id;
+    std::optional<conversation::SpeakerSource> speaker_source{};
     std::optional<AgentApplicationExperience> application_experience;
 };
 
@@ -246,6 +258,9 @@ class ModelLayer {
     bool reserve_workflow_recovery();
     void release_workflow_recovery();
 
+    /// Independent text provider using this layer's transport. Drain before shutdown.
+    std::shared_ptr<mira::IModelProvider> follow_up_provider() const;
+
     /// All messages use Mira ConversationLoop. Access limits desktop tools only.
     /// supports_images enables display discovery and authorized capture;
     /// completion reports supply drops/degradations as failures.
@@ -253,15 +268,14 @@ class ModelLayer {
     /// lease settlement. Unverified/uncertain effects prevent success; passing
     /// evidence establishes declared local conditions, not arbitrary intent.
     /// The caller bridges task cancellation into cancel for provider calls.
-    DialogCompletion complete_turn(DesktopAccess access, const std::string &user_text,
-                                   const mira::OperationContext &context,
-                                   const std::string &reasoning = "",
-                                   DialogPreviewSink preview = {}, DialogProcessSink process = {},
-                                   const mirage::desktop::CancelToken &cancel = {},
-                                   DialogModelActivitySink activity = {},
-                                   DialogThinkingPreviewSink thinking_preview = {},
-                                   const std::string &product_session_id = {},
-                                   std::span<const DialogHistoryTurn> history = {});
+    DialogCompletion complete_turn(
+        DesktopAccess access, const std::string &user_text, const mira::OperationContext &context,
+        const std::string &reasoning = "", DialogPreviewSink preview = {},
+        DialogProcessSink process = {}, const mirage::desktop::CancelToken &cancel = {},
+        DialogModelActivitySink activity = {}, DialogThinkingPreviewSink thinking_preview = {},
+        const std::string &product_session_id = {}, std::span<const DialogHistoryTurn> history = {},
+        const WorkflowLearningStore *learning = nullptr,
+        const mira::ManagedFollowUpBinding *follow_up = nullptr);
 
     /// Ordered teardown: waits out any in-flight dialog completion (bounded
     /// by the profile transport deadlines), then settles the transport's

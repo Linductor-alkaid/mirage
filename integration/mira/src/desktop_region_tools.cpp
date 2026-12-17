@@ -36,7 +36,7 @@ mira::Error failure(const std::string &code, bool effect = false, bool released 
 Json string_schema() { return Json{Json::Object{{"type", "string"}, {"maxLength", 1024}}}; }
 } // namespace
 
-void DesktopImageTurn::register_region_tool(mira::BuiltinToolRegistry &registry,
+void DesktopImageTurn::register_region_tool(DesktopToolSink registry,
                                             const DesktopAtomToolset::Decorator &decorate,
                                             bool mutations) {
     auto *input = desktop_.environment->input();

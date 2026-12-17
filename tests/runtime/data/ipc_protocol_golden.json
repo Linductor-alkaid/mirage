@@ -1,10 +1,10 @@
 {
   "meta": {
     "schema": "mirage-ipc-protocol-golden-vectors",
-    "version": 29,
+    "version": 31,
     "protocol_version": 1,
     "source_of_truth": "docs/design/mirage-ipc-protocol-v1.md",
-    "decision": "DEC-012 (Accepted), DEC-007, DEC-020 (Accepted), DEC-021 (Accepted), DEC-023 (Accepted), DEC-025 (Accepted), DEC-026 (Accepted), DEC-038 (Accepted), DEC-039 (Accepted), DEC-045 (Accepted), DEC-051 (Accepted), DEC-066 (Accepted), DEC-080 (Accepted), DEC-084 (M8-01 first increment), DEC-089 (Accepted), DEC-139 (Accepted), DEC-140 (Accepted), DEC-141 (Accepted), DEC-148 (Accepted), DEC-152 (Accepted), DEC-153 (Accepted)",
+    "decision": "DEC-012 (Accepted), DEC-007, DEC-020 (Accepted), DEC-021 (Accepted), DEC-023 (Accepted), DEC-025 (Accepted), DEC-026 (Accepted), DEC-038 (Accepted), DEC-039 (Accepted), DEC-045 (Accepted), DEC-051 (Accepted), DEC-066 (Accepted), DEC-080 (Accepted), DEC-084 (M8-01 first increment), DEC-089 (Accepted), DEC-139 (Accepted), DEC-140 (Accepted), DEC-141 (Accepted), DEC-148 (Accepted), DEC-152 (Accepted), DEC-153 (Accepted), DEC-161 (Accepted)",
     "consumers": [
       "tests/runtime/ipc_protocol_golden_test.cpp"
     ],
@@ -39,7 +39,9 @@
       "v26 (M15-12 / DEC-141): workflow.experience.import embeds a bounded candidate review response; existing v25 vectors unchanged. Import creates only a NotValidated draft after content identity checks.",
       "v27 (M15-19 / DEC-148): explicit workflow.recovery start/status/cancel/lesson metadata; previous canonical vectors unchanged.",
       "v28 (DEC-152/153): merge optional temporal_motion configuration and preference-only vision.set from local temporal branch v24/v25; preserve upstream v24-v27 and all prior canonical vectors.",
-      "v29 (DEC-158): recovery start and settled status expose an optional attempt_id; legacy encodings stay byte-identical."
+      "v29 (DEC-158): recovery start and settled status expose an optional attempt_id; legacy encodings stay byte-identical.",
+      "v30 (DEC-161): session.chat requires message_id. session.chat.receipt is read-only.",
+      "v31 (DEC-161): omitting session_id uses the default product history for chat, receipt, history and cancel."
     ]
   },
   "requests": [
@@ -343,14 +345,35 @@
       "canonical": "{\"v\":1,\"id\":31,\"op\":\"session.close\",\"session_id\":\"5a4b3c2d1e0f4938576a5b4c3d2e1f0a\"}"
     },
     {
+      "name": "default-history-chat",
+      "id": 123,
+      "body": {
+        "op": "session.chat",
+        "message_id": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+        "text": "hello"
+      },
+      "canonical": "{\"v\":1,\"id\":123,\"op\":\"session.chat\",\"message_id\":\"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\",\"text\":\"hello\"}"
+    },
+    {
       "name": "session-chat",
       "id": 32,
       "body": {
         "op": "session.chat",
+        "message_id": "1234567890abcdef1234567890abcdef",
         "session_id": "5a4b3c2d1e0f4938576a5b4c3d2e1f0a",
         "text": "列出当前桌面上打开的应用"
       },
-      "canonical": "{\"v\":1,\"id\":32,\"op\":\"session.chat\",\"session_id\":\"5a4b3c2d1e0f4938576a5b4c3d2e1f0a\",\"text\":\"列出当前桌面上打开的应用\"}"
+      "canonical": "{\"v\":1,\"id\":32,\"op\":\"session.chat\",\"message_id\":\"1234567890abcdef1234567890abcdef\",\"session_id\":\"5a4b3c2d1e0f4938576a5b4c3d2e1f0a\",\"text\":\"列出当前桌面上打开的应用\"}"
+    },
+    {
+      "name": "session-chat-receipt",
+      "id": 111,
+      "body": {
+        "op": "session.chat.receipt",
+        "session_id": "session-1",
+        "message_id": "1234567890abcdef1234567890abcdef"
+      },
+      "canonical": "{\"v\":1,\"id\":111,\"op\":\"session.chat.receipt\",\"session_id\":\"session-1\",\"message_id\":\"1234567890abcdef1234567890abcdef\"}"
     },
     {
       "name": "session-chat-history",
@@ -428,11 +451,12 @@
       "id": 91,
       "body": {
         "op": "session.chat",
+        "message_id": "1234567890abcdef1234567890abcdef",
         "session_id": "session-1",
         "text": "revised input",
         "replace_turn_id": "old-turn"
       },
-      "canonical": "{\"v\":1,\"id\":91,\"op\":\"session.chat\",\"session_id\":\"session-1\",\"text\":\"revised input\",\"replace_turn_id\":\"old-turn\"}"
+      "canonical": "{\"v\":1,\"id\":91,\"op\":\"session.chat\",\"message_id\":\"1234567890abcdef1234567890abcdef\",\"session_id\":\"session-1\",\"text\":\"revised input\",\"replace_turn_id\":\"old-turn\"}"
     },
     {
       "name": "product-status",
@@ -577,11 +601,12 @@
       "id": 98,
       "body": {
         "op": "session.chat",
+        "message_id": "1234567890abcdef1234567890abcdef",
         "session_id": "session-1",
         "text": "只讨论，不读取桌面",
         "access": "chat_only"
       },
-      "canonical": "{\"v\":1,\"id\":98,\"op\":\"session.chat\",\"session_id\":\"session-1\",\"text\":\"只讨论，不读取桌面\"}"
+      "canonical": "{\"v\":1,\"id\":98,\"op\":\"session.chat\",\"message_id\":\"1234567890abcdef1234567890abcdef\",\"session_id\":\"session-1\",\"text\":\"只讨论，不读取桌面\"}"
     },
     {
       "name": "pet-status",
@@ -1002,19 +1027,34 @@
       "error": "session.close requires a non-empty 'session_id'"
     },
     {
-      "name": "session-chat-missing-session-id",
-      "payload": "{\"v\":1,\"id\":9,\"op\":\"session.chat\",\"text\":\"hi\"}",
-      "error": "session.chat requires a non-empty 'session_id'"
+      "name": "session-chat-empty-session-id",
+      "payload": "{\"v\":1,\"id\":9,\"op\":\"session.chat\",\"session_id\":\"\",\"text\":\"hi\"}",
+      "error": "session_id must be a non-empty string when present"
     },
     {
       "name": "session-chat-missing-text",
-      "payload": "{\"v\":1,\"id\":9,\"op\":\"session.chat\",\"session_id\":\"5a4b3c2d1e0f4938576a5b4c3d2e1f0a\"}",
+      "payload": "{\"v\":1,\"id\":9,\"op\":\"session.chat\",\"message_id\":\"1234567890abcdef1234567890abcdef\",\"session_id\":\"5a4b3c2d1e0f4938576a5b4c3d2e1f0a\"}",
       "error": "session.chat requires a non-empty 'text'"
     },
     {
-      "name": "chat-history-missing-session-id",
-      "payload": "{\"v\":1,\"id\":9,\"op\":\"session.chat.history\"}",
-      "error": "session.chat.history requires a non-empty 'session_id'"
+      "name": "session-chat-missing-identity",
+      "payload": "{\"v\":1,\"id\":111,\"op\":\"session.chat\",\"session_id\":\"s\",\"text\":\"hello\"}",
+      "error": "session.chat requires a 32-digit lowercase hex message_id"
+    },
+    {
+      "name": "session-chat-invalid-identity",
+      "payload": "{\"v\":1,\"id\":111,\"op\":\"session.chat\",\"session_id\":\"s\",\"text\":\"hello\",\"message_id\":\"1234567890ABCDEF1234567890ABCDEF\"}",
+      "error": "session.chat requires a 32-digit lowercase hex message_id"
+    },
+    {
+      "name": "session-chat-invalid-receipt",
+      "payload": "{\"v\":1,\"id\":111,\"op\":\"session.chat.receipt\",\"session_id\":\"s\",\"message_id\":\"\"}",
+      "error": "session.chat.receipt requires valid message_id"
+    },
+    {
+      "name": "chat-history-null-session-id",
+      "payload": "{\"v\":1,\"id\":9,\"op\":\"session.chat.history\",\"session_id\":null}",
+      "error": "session_id must be a non-empty string when present"
     },
     {
       "name": "chat-history-limit-zero",
@@ -1053,17 +1093,17 @@
     },
     {
       "name": "invalid-replacement-0",
-      "payload": "{\"v\":1,\"id\":91,\"op\":\"session.chat\",\"session_id\":\"session-1\",\"text\":\"test\",\"replace_turn_id\":\"\"}",
+      "payload": "{\"v\":1,\"id\":91,\"op\":\"session.chat\",\"message_id\":\"1234567890abcdef1234567890abcdef\",\"session_id\":\"session-1\",\"text\":\"test\",\"replace_turn_id\":\"\"}",
       "error": "replace_turn_id must be a non-empty bounded string"
     },
     {
       "name": "invalid-replacement-1",
-      "payload": "{\"v\":1,\"id\":91,\"op\":\"session.chat\",\"session_id\":\"session-1\",\"text\":\"test\",\"replace_turn_id\":7}",
+      "payload": "{\"v\":1,\"id\":91,\"op\":\"session.chat\",\"message_id\":\"1234567890abcdef1234567890abcdef\",\"session_id\":\"session-1\",\"text\":\"test\",\"replace_turn_id\":7}",
       "error": "replace_turn_id must be a non-empty bounded string"
     },
     {
       "name": "invalid-replacement-129",
-      "payload": "{\"v\":1,\"id\":91,\"op\":\"session.chat\",\"session_id\":\"session-1\",\"text\":\"test\",\"replace_turn_id\":\"xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\"}",
+      "payload": "{\"v\":1,\"id\":91,\"op\":\"session.chat\",\"message_id\":\"1234567890abcdef1234567890abcdef\",\"session_id\":\"session-1\",\"text\":\"test\",\"replace_turn_id\":\"xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\"}",
       "error": "replace_turn_id must be a non-empty bounded string"
     },
     {

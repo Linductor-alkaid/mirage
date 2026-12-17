@@ -5,6 +5,10 @@
 
 ## Unreleased
 
+- M15-29k2（DEC-161）`session.chat` 必须携带 `message_id`，客户端与服务须同步升级。
+  新增只读 `session.chat.receipt`。原生界面在接纳超时后补查一次，无法确认时保留草稿。
+  保留历史内的同一消息可取回原回执，旧历史仍可读。详见[发送示例](docs/examples/deployment-tools.md)。
+
 - M15-27（DEC-159）同步 Mira 开发版。`session.chat` 移除 `agent`，统一经过 `complete_turn`。
   `access` 缺省禁止桌面访问，客户端与服务须同步升级。草稿和对话正文取消独立 16 KiB 限制。
 

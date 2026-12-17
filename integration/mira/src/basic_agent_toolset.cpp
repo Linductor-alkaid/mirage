@@ -10,6 +10,7 @@
 #include <mirage/integration/basic_agent_toolset.hpp>
 
 #include <mira/json.hpp>
+#include <mira/tool_catalog.hpp>
 
 #include <algorithm>
 #include <cstdint>
@@ -18,7 +19,9 @@
 #include <optional>
 #include <stdexcept>
 #include <string>
+#include <string_view>
 #include <utility>
+#include <vector>
 
 namespace mirage::integration {
 namespace {
@@ -327,12 +330,13 @@ BasicToolSessionState::observation_of(const std::filesystem::path &path) const {
 // Tool registration
 // ---------------------------------------------------------------------------
 
-void register_basic_agent_tools(mira::BuiltinToolRegistry &registry,
-                                const DesktopToolContext &desktop, BasicToolSessionState &session,
-                                const BasicAgentToolsOptions &options, const CancelToken &cancel,
-                                const Decorator &decorate, const bool full_access) {
+mira::HostToolModule basic_agent_tool_module(const DesktopToolContext &desktop,
+                                             BasicToolSessionState &session,
+                                             const CancelToken &cancel, const Decorator &decorate,
+                                             std::optional<mira::Sha256Digest> history) {
+    const auto &options = desktop.basic_tools;
     if (!options.enabled || !desktop.environment) {
-        return;
+        return {};
     }
     auto *filesystem = desktop.environment->filesystem();
     auto *process = desktop.environment->process();
@@ -343,22 +347,32 @@ void register_basic_agent_tools(mira::BuiltinToolRegistry &registry,
     const AtomPermissionGate gate = desktop.gate;
     const AuthorizeFn authorize = desktop.authorize;
     auto *retention = desktop.output_retention;
+    const auto output_scope = [history](const mira::OperationContext &context) {
+        return history ? history->to_string() : context.session.to_string();
+    };
 
-    const auto register_tool = [&registry, &decorate](mira::BuiltinToolSpec spec,
-                                                      mira::BuiltinToolHandler handler) {
-        const std::string name = spec.wire_name;
-        const auto registered =
-            registry.register_tool(std::move(spec), decorate(name, std::move(handler)));
-        if (!registered) {
-            throw std::runtime_error("basic tool registration failed: " +
-                                     registered.error().safe_message);
-        }
+    mira::HostToolModule source;
+    auto &manifest = source.manifest;
+    manifest.module_id = "mirage.basic";
+    manifest.version = {1, 0, 0};
+    manifest.origin = mira::ToolModuleOrigin::HostProvided;
+    manifest.signer = "mirage";
+    manifest.resources = {1, mira::kDefaultToolBridgeLimits.max_result_bytes};
+    const auto add_tool = [&source, &decorate](mira::ModuleToolSpec spec,
+                                               mira::BuiltinToolHandler handler) {
+        spec.version = {1, 0, 0};
+        spec.result_schema.root = JsonValue{JsonValue::Object{{"type", "object"}}};
+        if (decorate)
+            handler = decorate(spec.name, std::move(handler));
+        source.handlers.emplace(spec.name, std::move(handler));
+        source.manifest.tools.push_back(std::move(spec));
     };
 
     // -- read ---------------------------------------------------------------
     if (filesystem != nullptr && caps.windowed_read) {
-        mira::BuiltinToolSpec spec;
-        spec.wire_name = "read";
+        mira::ModuleToolSpec spec;
+        spec.name = "read";
+        spec.side_effect = mira::ActionRisk::R0ReadOnly;
         spec.description =
             "Reads a bounded window of a UTF-8 text file, or of retained command output from a "
             "previous exec in this session (output_ref). 1-based line numbers; continue with "
@@ -377,9 +391,9 @@ void register_basic_agent_tools(mira::BuiltinToolRegistry &registry,
         properties.emplace_back("limit",
                                 integer_schema(1, static_cast<std::int64_t>(kReadWindowLines),
                                                "Maximum lines to return"));
-        spec.parameters_schema = mira::JsonSchema{object_schema(std::move(properties), {})};
+        spec.arguments_schema = mira::JsonSchema{object_schema(std::move(properties), {})};
         mira::BuiltinToolHandler handler =
-            [filesystem, retention, &session, options, gate, authorize,
+            [filesystem, retention, output_scope, &session, options, gate, authorize,
              cancel](const JsonValue &arguments,
                      const mira::OperationContext &context) -> Result<JsonValue> {
             if (context.cancelled() || cancel.cancelled()) {
@@ -432,7 +446,7 @@ void register_basic_agent_tools(mira::BuiltinToolRegistry &registry,
                                        "this session; retained refs cannot be read");
                 }
                 const TextWindowOutcome window =
-                    retention->read(context.session.to_string(), output_ref, offset, limits);
+                    retention->read(output_scope(context), output_ref, offset, limits);
                 if (!window.ok) {
                     return provider_failure(window.error);
                 }
@@ -479,14 +493,14 @@ void register_basic_agent_tools(mira::BuiltinToolRegistry &registry,
             result.emplace_back("has_crlf", json_bool(window.has_crlf));
             return JsonValue{std::move(result)};
         };
-        register_tool(std::move(spec), std::move(handler));
+        add_tool(std::move(spec), std::move(handler));
     }
 
     // -- write --------------------------------------------------------------
-    if (full_access && filesystem != nullptr && caps.write) {
-        mira::BuiltinToolSpec spec;
-        spec.wire_name = "write";
-        spec.has_side_effects = true;
+    if (filesystem != nullptr && caps.write) {
+        mira::ModuleToolSpec spec;
+        spec.name = "write";
+        spec.side_effect = mira::ActionRisk::R3Sensitive;
         spec.description =
             "Creates a file with the given content, or replaces an existing file that was fully "
             "read in this session. Refuses to overwrite unread files: read the target first, "
@@ -495,7 +509,7 @@ void register_basic_agent_tools(mira::BuiltinToolRegistry &registry,
         properties.emplace_back(
             "path", string_schema("File path (absolute, or relative to the session workspace)"));
         properties.emplace_back("content", string_schema("Full new file content (UTF-8)"));
-        spec.parameters_schema =
+        spec.arguments_schema =
             mira::JsonSchema{object_schema(std::move(properties), {"path", "content"})};
         mira::BuiltinToolHandler handler =
             [filesystem, &session, options, gate, authorize,
@@ -549,14 +563,14 @@ void register_basic_agent_tools(mira::BuiltinToolRegistry &registry,
                                 json_int(static_cast<std::int64_t>(outcome.bytes_written)));
             return JsonValue{std::move(result)};
         };
-        register_tool(std::move(spec), std::move(handler));
+        add_tool(std::move(spec), std::move(handler));
     }
 
     // -- edit ---------------------------------------------------------------
-    if (full_access && filesystem != nullptr && caps.edit) {
-        mira::BuiltinToolSpec spec;
-        spec.wire_name = "edit";
-        spec.has_side_effects = true;
+    if (filesystem != nullptr && caps.edit) {
+        mira::ModuleToolSpec spec;
+        spec.name = "edit";
+        spec.side_effect = mira::ActionRisk::R3Sensitive;
         spec.description =
             "Replaces an exact literal string in a file that was read in this session. The "
             "match must be unique unless replace_all is true; zero matches and ambiguous "
@@ -569,7 +583,7 @@ void register_basic_agent_tools(mira::BuiltinToolRegistry &registry,
         properties.emplace_back("new_string", string_schema("Replacement text (empty deletes)"));
         properties.emplace_back("replace_all",
                                 boolean_schema("Replace every occurrence (default false)"));
-        spec.parameters_schema = mira::JsonSchema{
+        spec.arguments_schema = mira::JsonSchema{
             object_schema(std::move(properties), {"path", "old_string", "new_string"})};
         mira::BuiltinToolHandler handler =
             [filesystem, &session, options, gate, authorize,
@@ -609,15 +623,15 @@ void register_basic_agent_tools(mira::BuiltinToolRegistry &registry,
                                 json_int(static_cast<std::int64_t>(outcome.replacements)));
             return JsonValue{std::move(result)};
         };
-        register_tool(std::move(spec), std::move(handler));
+        add_tool(std::move(spec), std::move(handler));
     }
 
     // -- exec ---------------------------------------------------------------
-    if (full_access && process != nullptr && process->supports_working_directory() &&
-        options.exec_enabled && !options.workspace.empty()) {
-        mira::BuiltinToolSpec spec;
-        spec.wire_name = "exec";
-        spec.has_side_effects = true;
+    if (process != nullptr && process->supports_working_directory() && options.exec_enabled &&
+        !options.workspace.empty()) {
+        mira::ModuleToolSpec spec;
+        spec.name = "exec";
+        spec.side_effect = mira::ActionRisk::R4Critical;
         spec.description =
             "Runs one shell command in the session workspace with the user's own permissions "
             "(no sandbox). A non-zero exit code is a result, not an error: check exit_code. "
@@ -633,10 +647,9 @@ void register_basic_agent_tools(mira::BuiltinToolRegistry &registry,
                            static_cast<std::int64_t>(
                                std::chrono::milliseconds(options.exec_timeout_max).count()),
                            "Wall-clock budget in milliseconds"));
-        spec.parameters_schema =
-            mira::JsonSchema{object_schema(std::move(properties), {"command"})};
+        spec.arguments_schema = mira::JsonSchema{object_schema(std::move(properties), {"command"})};
         mira::BuiltinToolHandler handler =
-            [process, retention, options, gate, authorize,
+            [process, retention, output_scope, options, gate, authorize,
              cancel](const JsonValue &arguments,
                      const mira::OperationContext &context) -> Result<JsonValue> {
             if (context.cancelled() || cancel.cancelled()) {
@@ -669,7 +682,7 @@ void register_basic_agent_tools(mira::BuiltinToolRegistry &registry,
             std::shared_ptr<BasicOutputStreams> streams;
             if (retention != nullptr) {
                 std::string refusal;
-                streams = retention->open(context.session.to_string(), &refusal);
+                streams = retention->open(output_scope(context), &refusal);
                 if (!streams) {
                     return basic_error(ErrorCode::ResourceExhausted,
                                        refusal +
@@ -728,8 +741,9 @@ void register_basic_agent_tools(mira::BuiltinToolRegistry &registry,
             }
             return JsonValue{std::move(result)};
         };
-        register_tool(std::move(spec), std::move(handler));
+        add_tool(std::move(spec), std::move(handler));
     }
+    return source;
 }
 
 } // namespace mirage::integration

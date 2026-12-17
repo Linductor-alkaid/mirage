@@ -1,5 +1,11 @@
 # Mirage 实施总计划
 
+2026-12-16，[M15-29k36 和 M15-29k](m15-supervised-rpa-experience.md) 已完成持久会话的工具接入。默认历史的回复保存后由 Mira 核对并登记承诺，独立到期任务可在重启后投递。M15 其他工作继续推进。
+
+2026-12-16，[M15-29k35](m15-supervised-rpa-experience.md) 工具提示和上下文预算已接入 Mira 装配后的轮次视图。
+
+2026-12-16，[M15-29k34](m15-supervised-rpa-experience.md) 已联验当前发言者的画像工具、跨历史召回、档案隔离与本地清除。
+
 2026-10-23：[M7-23](m7-yolo-integration.md) 本机构建补充已锁定 YOLO 权重，
 native-release 与 DEB 交付完成；Release 120/120、真实推理与包校验通过，
 见[验收记录](../compatibility/yolo-native-package-20261023.md)。既有跨平台收尾状态不变。
@@ -10,9 +16,23 @@ native-release 与 DEB 交付完成；Release 120/120、真实推理与包校验
 > 版本：0.1
 > 负责人：Mirage 维护者
 > 依据：[《Mirage：Linux - Windows 桌面端设计方案》](../design/Mirage：Linux%20-%20Windows%20桌面端设计方案.md)（下称"设计文档"）
-> 更新日期：2026-11-19（同步 Mira master 与记忆接线评估）
+> 更新日期：2026-12-16（同步消息重投去重和接纳回执查询）
 
 ## 当前状态
+
+2026-12-16，[M15-29k15 至 k17](m15-supervised-rpa-experience.md) 已验证受管入口文件读取后的记忆、承诺与撤权后到期跟进。生产服务拒绝保存终态期间的迟到取消，保留历史和回执查询。
+
+2026-12-16，[M15-29k14](m15-supervised-rpa-experience.md) 已验证持久历史在工具回复发布前保存终态。保存未确认时保留回执并提示核实外部动作。
+
+2026-12-16，[M15-29k13](m15-supervised-rpa-experience.md) 已用 Mira 核对已授权历史中的消息回执、重投和冲突，复用服务的产品历史。
+
+2026-12-16，[M15-29k12](m15-supervised-rpa-experience.md) 在工具任务启动前取消时结算 Mira 根任务。正常退出保留取消回执，关闭历史不会重建已移除的记录。
+
+2026-12-16，[M15-29k10/k11](m15-supervised-rpa-experience.md) 已接入 Mira 的接纳顺序和根任务 ID。消息保存及回执发布后才允许执行工具。客户端可按消息 ID 查回原轮次，并按轮次 ID 核对工具经验。
+
+2026-12-16，[M15-29j/k1/k2](m15-supervised-rpa-experience.md) 已交给 Mira 合并工具目录并执行当轮。在产品历史持久化启用时，确认接收前保存输入。重启可查中断记录，避免自动重放外部动作。同一会话保留历史内可按消息 ID 取回原回执。原生前端超时只补查一次，无法确认时保留草稿。记忆与持久交付仍在迁移。
+
+2026-12-15：[M15-29](m15-supervised-rpa-experience.md) 已在生产 `ModelLayer` 和真实服务 IPC 联验签名 HTTP MCP 部署目录，启动参数见[接入示例](../examples/deployment-tools.md)，生产受管会话迁移仍在进行。
 
 2026-11-19：Mira 旧分支的容量与恢复增量经
 [Mira #131](https://github.com/Linductor-alkaid/mira/pull/131) 合入上游 master，

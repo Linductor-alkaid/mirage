@@ -896,6 +896,14 @@ mirage_add_test(workflow_recovery_service_test
     TIMEOUT 120
     )
 
+mirage_add_test(queued_dialog_test
+    SOURCES runtime/queued_dialog_test.cpp
+    INCLUDE_DIRS ${CMAKE_SOURCE_DIR}/runtime/service/src ${CMAKE_SOURCE_DIR}/integration/mirador/src
+    LIBS Mirage::runtime_service Mirage::integration_mira Mirage::integration_mirador Mirage::persistence Mirage::kairo_consumer
+    LABELS "integration;runtime"
+    TIMEOUT 30
+    )
+
 mirage_add_test(runtime_service_test
     SOURCES runtime/runtime_service_test.cpp
     LIBS Mirage::runtime_service Mirage::integration_mira Mirage::platform Mirage::desktop Mirage::ipc Mirage::persistence Mirage::permission Mirage::kairo_consumer
@@ -1387,6 +1395,7 @@ if(UNIX)
         ${CMAKE_SOURCE_DIR}/apps/native)
     target_link_libraries(native_agent_integration_test PRIVATE Mirage::runtime_service
         Mirage::ipc Mirage::persistence Mirage::integration_mira Mirage::kairo_consumer)
+    target_link_options(native_agent_integration_test PRIVATE -Wl,--wrap=fsync)
     mirage_enable_warnings(native_agent_integration_test)
     add_test(NAME native_agent_integration_test COMMAND native_agent_integration_test)
     # Includes escaped multi-MiB persistence/recovery; fully instrumented Debug
@@ -1887,6 +1896,12 @@ mirage_add_test(basic_agent_toolset_test
     LABELS "integration;runtime"
     TIMEOUT 120
     )
+mirage_add_test(managed_desktop_tools_test
+    SOURCES integration/managed_desktop_tools_test.cpp
+    LIBS Mirage::integration_mira Mirage::platform Mirage::ipc Mira::memory_host Mirage::kairo_consumer
+    LABELS "integration;runtime"
+    TIMEOUT 120
+    )
 endif()
 
 # M10-06 (DEC-095): the disk-backed retained-command-output store against a
@@ -1916,6 +1931,19 @@ if(MIRAGE_WITH_YOLO AND TARGET ppocr_pipeline_test)
     target_compile_definitions(ppocr_pipeline_test PRIVATE MIRAGE_TEST_WITH_YOLO=1)
 endif()
 find_package(Python3 COMPONENTS Interpreter QUIET)
+if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND TARGET mirage-service AND Python3_Interpreter_FOUND
+   AND Python3_VERSION VERSION_GREATER_EQUAL 3.11)
+    add_test(NAME tool_history_acceptance COMMAND "${Python3_EXECUTABLE}" -B
+        "${CMAKE_CURRENT_SOURCE_DIR}/manual/unified_conversation_acceptance.py"
+        "$<TARGET_FILE:mirage-service>" --tool-history)
+    add_test(NAME tool_preferences_acceptance COMMAND "${Python3_EXECUTABLE}" -B
+        "${CMAKE_CURRENT_SOURCE_DIR}/manual/unified_conversation_acceptance.py"
+        "$<TARGET_FILE:mirage-service>" --tool-preferences "$<TARGET_FILE:workflow_learning_store_test>")
+    add_test(NAME tool_follow_up_acceptance COMMAND "${Python3_EXECUTABLE}" -B
+        "${CMAKE_CURRENT_SOURCE_DIR}/manual/unified_conversation_acceptance.py"
+        "$<TARGET_FILE:mirage-service>" --follow-up)
+    set_tests_properties(tool_history_acceptance tool_preferences_acceptance tool_follow_up_acceptance PROPERTIES LABELS "integration;runtime" TIMEOUT 60)
+endif()
 if(UNIX AND Python3_Interpreter_FOUND)
     add_test(NAME workflow_recovery_cli_test
         COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/runtime/workflow_recovery_cli_test.py"
@@ -2107,4 +2135,52 @@ mirage_add_test(workflow_catalog_store_test
     LABELS "unit;workflow;persistence"
     TIMEOUT 30)
 
+endif()
+
+# Reuse the pinned Mira server and offline signature. Test-only fixture, no keys at runtime.
+if(UNIX AND Python3_Interpreter_FOUND AND TARGET mira_openssl_transport)
+    get_target_property(mira_tls_features mira_openssl_transport INTERFACE_COMPILE_DEFINITIONS)
+    if("MIRA_HAS_ED25519_VERIFIER=1" IN_LIST mira_tls_features)
+        set(mcp_fixture_dir "${PROJECT_SOURCE_DIR}/third_party/mira/tests/m40")
+        add_executable(deployment_tools_test integration/deployment_tools_test.cpp)
+        mirage_enable_warnings(deployment_tools_test)
+        target_include_directories(deployment_tools_test PRIVATE "${mcp_fixture_dir}")
+        target_link_libraries(deployment_tools_test PRIVATE Mirage::integration_mira
+            Mira::net_transport Mira::openssl_transport Mirage::kairo_consumer)
+        add_test(NAME deployment_tools_test COMMAND "${Python3_EXECUTABLE}"
+            "${mcp_fixture_dir}/mcp_http_process_test.py" "$<TARGET_FILE:deployment_tools_test>" managed)
+        set_tests_properties(deployment_tools_test PROPERTIES LABELS "integration;runtime" TIMEOUT 60)
+        if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND TARGET mirage-service AND Python3_VERSION VERSION_GREATER_EQUAL 3.11)
+            add_test(NAME mcp_service_acceptance COMMAND "${Python3_EXECUTABLE}" -B
+                "${CMAKE_CURRENT_SOURCE_DIR}/manual/mcp_service_acceptance.py" "$<TARGET_FILE:mirage-service>")
+            set_tests_properties(mcp_service_acceptance PROPERTIES LABELS "integration;runtime" TIMEOUT 60)
+            if(MIRA_HAS_MCP_STDIO)
+                add_test(NAME mcp_stdio_recovery_acceptance COMMAND "${Python3_EXECUTABLE}" -B
+                    "${CMAKE_CURRENT_SOURCE_DIR}/manual/mcp_stdio_recovery_acceptance.py" "$<TARGET_FILE:mirage-service>")
+                set_tests_properties(mcp_stdio_recovery_acceptance PROPERTIES LABELS "integration;runtime" TIMEOUT 60)
+            endif()
+            if(TARGET mirage)
+                add_test(NAME mcp_launcher_acceptance COMMAND "${Python3_EXECUTABLE}" -B
+                    "${CMAKE_CURRENT_SOURCE_DIR}/manual/mcp_launcher_acceptance.py" "$<TARGET_FILE:mirage>")
+                if(MIRA_HAS_MCP_STDIO)
+                    add_test(NAME mcp_stdio_launcher_acceptance COMMAND "${Python3_EXECUTABLE}" -B
+                        "${CMAKE_CURRENT_SOURCE_DIR}/manual/mcp_launcher_acceptance.py" "$<TARGET_FILE:mirage>" --stdio)
+                    set_tests_properties(mcp_stdio_launcher_acceptance PROPERTIES LABELS "integration;runtime" TIMEOUT 100)
+                endif()
+                set_tests_properties(mcp_launcher_acceptance PROPERTIES LABELS "integration;runtime" TIMEOUT 100)
+            endif()
+            find_program(MIRAGE_OPENSSL_CLI openssl)
+            if(MIRAGE_OPENSSL_CLI AND TARGET mira_mcp_digest)
+                execute_process(COMMAND "${MIRAGE_OPENSSL_CLI}" version
+                    OUTPUT_VARIABLE mcp_openssl_version TIMEOUT 5)
+                if(mcp_openssl_version MATCHES "^OpenSSL [3-9][.]")
+                    add_dependencies(deployment_tools_test mira_mcp_digest)
+                    add_test(NAME mcp_offline_approval COMMAND "${Python3_EXECUTABLE}" -B
+                        "${CMAKE_CURRENT_SOURCE_DIR}/manual/mcp_service_acceptance.py" "$<TARGET_FILE:mirage-service>"
+                        "$<TARGET_FILE:mira_mcp_digest>" "${MIRAGE_OPENSSL_CLI}")
+                    set_tests_properties(mcp_offline_approval PROPERTIES LABELS "integration;runtime" TIMEOUT 60)
+                endif()
+            endif()
+        endif()
+    endif()
 endif()

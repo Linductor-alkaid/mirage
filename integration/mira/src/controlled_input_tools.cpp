@@ -94,8 +94,7 @@ mira::Error ControlledInputTools::state_error(const desktop::InputSessionReceipt
     }
     return error;
 }
-void ControlledInputTools::register_tools(mira::BuiltinToolRegistry &registry,
-                                          const Decorator &decorate) {
+void ControlledInputTools::register_tools(DesktopToolSink registry, const Decorator &decorate) {
     if (!desktop_.environment || !desktop_.actions || !desktop_.environment->window() ||
         !desktop_.environment->input() ||
         !desktop_.environment->input()->controlled_input_supported())

@@ -120,14 +120,11 @@ struct ServiceCore {
     /// journal, dialog threads and session registry persist here across
     /// restarts. Null when disabled (tests).
     std::unique_ptr<mirage::runtime::persistence::SessionStateStore> session_state_store;
-    /// Hydrated session ids (M5-08): sessions restored from the state
-    /// document whose pinned counterpart is gone. History stays product state;
-    /// native dialog can reopen a target below (DEC-039), while desktop task
-    /// submission does not restore the previous pinned session.
-    std::set<std::string> hydrated_sessions;
-    // DEC-039: serial-context-only, lazily reopened native harness sessions.
-    // At most one target per product session; never persisted.
-    std::map<std::string, std::string> harness_sessions;
+    // Default product history, independent of the runtime environment binding.
+    std::string primary_history;
+    std::shared_ptr<mira::IEnvironment> dispatch_environment;
+    mira::ConversationRoute follow_up_route;
+    std::unique_ptr<mira::ManagedConversation> follow_ups;
     /// Raw journal append inputs (DEC-021 hydration surface): shadow the
     /// journal's appends with the raw inputs so the persisted document can
     /// reproduce the projected view exactly (append_outcome composes its

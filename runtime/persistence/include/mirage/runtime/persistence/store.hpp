@@ -32,6 +32,8 @@ struct LoadResult {
 struct SaveResult {
     bool ok = false;
     std::string error;
+    /// Publication succeeded, but crash durability could not be confirmed.
+    bool durability_uncertain = false;
 };
 
 /// One bounded JSON document on disk, addressed as `directory`/`file_name`.
@@ -41,7 +43,7 @@ struct SaveResult {
 /// units (DEC-011 item 2). save() is atomic and durable per the POSIX
 /// discipline: the directory is created 0700, the body goes to a fresh
 /// 0600 temp file, fsync, rename over the target, fsync of the directory.
-/// A failed save leaves the previous file intact. load() refuses files
+/// After publication, a directory sync failure sets durability_uncertain. load() refuses files
 /// larger than the byte budget with TooLarge instead of truncating.
 ///
 /// Platform-selected implementations of this one surface:
@@ -58,13 +60,16 @@ class LocalStateStore {
                     std::size_t max_file_bytes);
 
     LoadResult load() const;
-    SaveResult save(std::string_view body) const;
+    SaveResult save(std::string_view body) const { return publish(body, true); }
+    /// Publish only if the path is still absent. Never replaces another writer's file.
+    SaveResult create(std::string_view body) const { return publish(body, false); }
 
     /// Full path of the managed document (diagnostics and tests).
     std::filesystem::path file_path() const;
     std::size_t max_file_bytes() const { return max_file_bytes_; }
 
   private:
+    SaveResult publish(std::string_view body, bool replace) const;
     std::filesystem::path directory_;
     std::string file_name_;
     std::size_t max_file_bytes_;

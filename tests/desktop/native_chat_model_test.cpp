@@ -189,6 +189,18 @@ int main() {
     MIRAGE_CHECK(hydrated_failure.current().messages.back().text ==
                  streaming.current().messages.back().text);
     MIRAGE_CHECK(hydrated_failure.current().messages.back().error == "核验失败");
+    ChatModel delayed;
+    auto &sending = delayed.current();
+    sending.submitting = true;
+    sending.submitted_text = "原消息";
+    sending.draft = "继续编辑的下一条消息";
+    delayed.apply_turn(sending.id, "early", "ok", "原消息", "已有回复", {}, {}, 1);
+    MIRAGE_CHECK(sending.submitting && !sending.running);
+    delayed.apply_turn(sending.id, "early", "pending", "原消息", {}, {});
+    delayed.acknowledge_submission(sending.id);
+    MIRAGE_CHECK(!sending.submitting && !sending.running && sending.messages.size() == 2 &&
+                 sending.messages.back().text == "已有回复" &&
+                 sending.draft == "继续编辑的下一条消息");
     ChatModel revised;
     const auto revision_session = revised.current().id;
     revised.apply_turn(revision_session, "base", "ok", "更早输入", "更早回答", {}, {}, 1);
