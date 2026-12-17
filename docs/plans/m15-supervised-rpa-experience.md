@@ -1145,3 +1145,5 @@ python3 -B tests/manual/unified_conversation_acceptance.py build/debug/apps/mira
 `tool_follow_up_acceptance` 覆盖空档案启动、保存失败后零承诺、重投、重启、主动提醒与前台输入交错、履约召回与其他历史隔离。独立服务脚本验证三档权限各 19 页长输入、工具回执和历史隔离。离线依赖、公共头、格式、变更文档链接和两份 IPC 示例通过。
 
 [部署说明](../examples/deployment-tools.md#默认历史中的跟进) 记录默认历史路由及删除行为。产品日志与目标库之间的中断仍需对账，见 Mira M37-08。Windows、真实模型和第三方 MCP 由两仓维护者待目标设备、授权服务及测试凭据就绪后补验。未操作用户桌面或真实档案，未执行远端 CI 或发布。
+
+2026-12-17，M15-29k36 复验。更新至 Mira `4044302` 后，离线依赖核对和 Linux Debug 构建通过。在临时 HOME、XDG 目录、Xvfb 和 D-Bus 中执行 `ctest --test-dir build/debug --output-on-failure -R '^(managed_desktop_tools_test|tool_(history|preferences|follow_up)_acceptance|deployment_tools_test|mcp_.*)$'` 通过 10/10。远端矩阵以 PR #129 更新依赖后的 CI 为准。

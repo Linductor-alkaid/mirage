@@ -1,7 +1,7 @@
 {
   "schema_version": 3,
   "project": "mirage",
-  "updated": "2026-12-16",
+  "updated": "2026-12-17",
   "notes": "Schema v3 (DEC-037): native EUI frontend replaces retired npm/CEF. All dependency gitlinks and nested pins remain mandatory. artifacts is empty; no Chromium binary is acquired or packaged. M7-23 optional ncnn runtime is audited under pinned Mirador. No model weights enter Git; verified PP-OCR and explicitly selected offline YOLO bundles may accompany product packages.",
   "dependencies": [
     {
@@ -9,7 +9,7 @@
       "source": "https://github.com/Linductor-alkaid/mira.git",
       "path": "third_party/mira",
       "version": "0.1.0",
-      "commit": "3209d0bcbc9e252783deda03001b18589a3099b1",
+      "commit": "4044302c17a1f12a2d3d53ac121a782abf1ae37c",
       "notes": "DEC-160: Mira owns Mirador sessions and pin. DEC-161: M40 native and host-transport MCP tool catalog.",
       "license": "AGPL-3.0",
       "consumption": "add_subdirectory；Mirage::core 经由别名 Mira::core 链接",
